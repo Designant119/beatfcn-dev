@@ -19,6 +19,16 @@ FIFTH_PRIOR_CAP = Decimal('16.50')
 SIXTH_PRIOR_CAP = Decimal('17.50')
 SEVENTH_PRIOR_CAP = Decimal('18.10')
 EIGHTH_PRIOR_CAP = Decimal('18.70')
+# Each increase's own target cap: that tier's prior cap + that tier's increase
+# (identical to the next tier's prior). The last tier is exactly the final CAP.
+INCREASED_CAP = Decimal('10.00')
+SECOND_INCREASED_CAP = Decimal('13.00')
+THIRD_INCREASED_CAP = Decimal('15.00')
+FOURTH_INCREASED_CAP = Decimal('16.50')
+FIFTH_INCREASED_CAP = Decimal('17.50')
+SIXTH_INCREASED_CAP = Decimal('18.10')
+SEVENTH_INCREASED_CAP = Decimal('18.70')
+EIGHTH_INCREASED_CAP = Decimal('19.70')
 KNOWN_GPUS = {'L40S': 'gpu_usd_s', 'A10G': 'gpu_usd_s_a10g'}
 FULL_CORPUS_EVIDENCE = 'reports/full-database-cloud-v1/owner-mert-pilot-cap-increase-2-20261031.md'
 
@@ -80,18 +90,18 @@ def authorize_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != PRIOR_CAP:
             raise ValueError('MERT/CUDA increase requires the original USD5 cap')
         amendment = dict(id='owner-mert-pilot-increase-5-20261031',
-            previous_cap_usd=str(PRIOR_CAP), increase_usd='5.00', new_usd_cap=str(CAP),
+            previous_cap_usd=str(PRIOR_CAP), increase_usd='5.00', new_usd_cap=str(INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             previous_evidence=dict(path=grant['owner_evidence'],
                 sha256=grant['owner_evidence_sha256']),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';additional explicit USD5 MERT/CUDA amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
-            increase_usd='5.00', new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            increase_usd='5.00', new_cap_usd=str(INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_second_increase(path, *, owner_evidence_path, root):
@@ -105,17 +115,17 @@ def authorize_second_increase(path, *, owner_evidence_path, root):
             raise ValueError('Second MERT/CUDA increase requires the USD10 cap')
         amendment = dict(id='owner-mert-pilot-second-increase-3-20261031',
             previous_cap_usd=str(SECOND_PRIOR_CAP), increase_usd='3.00',
-            new_usd_cap=str(CAP), evidence=owner_evidence_path,
+            new_usd_cap=str(SECOND_INCREASED_CAP), evidence=owner_evidence_path,
             evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(SECOND_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';second explicit USD3 MERT/CUDA amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='3.00', previous_cap_usd=str(SECOND_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(SECOND_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_third_increase(path, *, owner_evidence_path, root):
@@ -128,17 +138,17 @@ def authorize_third_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != THIRD_PRIOR_CAP:
             raise ValueError('Third MERT/CUDA increase requires the USD13 cap')
         amendment = dict(id='owner-mert-pilot-third-increase-2-20261031',
-            previous_cap_usd=str(THIRD_PRIOR_CAP), increase_usd='2.00', new_usd_cap=str(CAP),
+            previous_cap_usd=str(THIRD_PRIOR_CAP), increase_usd='2.00', new_usd_cap=str(THIRD_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(THIRD_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';third explicit USD2 full-database amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='2.00', previous_cap_usd=str(THIRD_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(THIRD_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_fourth_increase(path, *, owner_evidence_path, root):
@@ -151,17 +161,17 @@ def authorize_fourth_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != FOURTH_PRIOR_CAP:
             raise ValueError('Fourth MERT/CUDA increase requires the USD15 cap')
         amendment = dict(id='owner-mert-pilot-fourth-increase-1.5-20261031',
-            previous_cap_usd=str(FOURTH_PRIOR_CAP), increase_usd='1.50', new_usd_cap=str(CAP),
+            previous_cap_usd=str(FOURTH_PRIOR_CAP), increase_usd='1.50', new_usd_cap=str(FOURTH_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(FOURTH_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';fourth explicit USD1.5 post-OOM retry amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='1.50', previous_cap_usd=str(FOURTH_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(FOURTH_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_fifth_increase(path, *, owner_evidence_path, root):
@@ -174,17 +184,17 @@ def authorize_fifth_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != FIFTH_PRIOR_CAP:
             raise ValueError('Fifth MERT/CUDA increase requires the USD16.5 cap')
         amendment = dict(id='owner-mert-pilot-fifth-increase-1.0-20261031',
-            previous_cap_usd=str(FIFTH_PRIOR_CAP), increase_usd='1.00', new_usd_cap=str(CAP),
+            previous_cap_usd=str(FIFTH_PRIOR_CAP), increase_usd='1.00', new_usd_cap=str(FIFTH_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(FIFTH_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';fifth explicit USD1.0 final-attempt amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='1.00', previous_cap_usd=str(FIFTH_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(FIFTH_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_sixth_increase(path, *, owner_evidence_path, root):
@@ -197,17 +207,17 @@ def authorize_sixth_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != SIXTH_PRIOR_CAP:
             raise ValueError('Sixth MERT/CUDA increase requires the USD17.5 cap')
         amendment = dict(id='owner-mert-pilot-sixth-increase-0.6-20261031',
-            previous_cap_usd=str(SIXTH_PRIOR_CAP), increase_usd='0.60', new_usd_cap=str(CAP),
+            previous_cap_usd=str(SIXTH_PRIOR_CAP), increase_usd='0.60', new_usd_cap=str(SIXTH_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(SIXTH_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';sixth explicit USD0.6 instrumented-final amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='0.60', previous_cap_usd=str(SIXTH_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(SIXTH_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_seventh_increase(path, *, owner_evidence_path, root):
@@ -220,17 +230,17 @@ def authorize_seventh_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != SEVENTH_PRIOR_CAP:
             raise ValueError('Seventh MERT/CUDA increase requires the USD18.1 cap')
         amendment = dict(id='owner-mert-pilot-seventh-increase-0.6-20261031',
-            previous_cap_usd=str(SEVENTH_PRIOR_CAP), increase_usd='0.60', new_usd_cap=str(CAP),
+            previous_cap_usd=str(SEVENTH_PRIOR_CAP), increase_usd='0.60', new_usd_cap=str(SEVENTH_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(SEVENTH_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';seventh explicit USD0.6 final-completion amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='0.60', previous_cap_usd=str(SEVENTH_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(SEVENTH_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def authorize_eighth_increase(path, *, owner_evidence_path, root):
@@ -243,17 +253,17 @@ def authorize_eighth_increase(path, *, owner_evidence_path, root):
         if money(grant['new_usd_cap']) != EIGHTH_PRIOR_CAP:
             raise ValueError('Eighth MERT/CUDA increase requires the USD18.7 cap')
         amendment = dict(id='owner-mert-pilot-eighth-increase-1.0-20261031',
-            previous_cap_usd=str(EIGHTH_PRIOR_CAP), increase_usd='1.00', new_usd_cap=str(CAP),
+            previous_cap_usd=str(EIGHTH_PRIOR_CAP), increase_usd='1.00', new_usd_cap=str(EIGHTH_INCREASED_CAP),
             evidence=owner_evidence_path, evidence_sha256=digest(evidence),
             recorded_at_utc=datetime.now(timezone.utc).isoformat())
         grant.setdefault('cap_amendments', []).append(amendment)
-        grant.update(new_usd_cap=str(CAP), owner_evidence=owner_evidence_path,
+        grant.update(new_usd_cap=str(EIGHTH_INCREASED_CAP), owner_evidence=owner_evidence_path,
             owner_evidence_sha256=amendment['evidence_sha256'],
             funding=grant['funding'] + ';eighth explicit USD1.0 final re-dispatch amendment')
         totals(grant)
         event(ledger, 'data_preparation_cap_increased', grant_id=GRANT,
             increase_usd='1.00', previous_cap_usd=str(EIGHTH_PRIOR_CAP),
-            new_cap_usd=str(CAP), evidence=owner_evidence_path)
+            new_cap_usd=str(EIGHTH_INCREASED_CAP), evidence=owner_evidence_path)
 
 
 def gate(contract, root):
