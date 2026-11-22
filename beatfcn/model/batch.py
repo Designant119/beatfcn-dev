@@ -253,7 +253,12 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
         # rhythm context per Y row: the most recent onsets among known onsets BEFORE the core and the earlier
         # targets (never a later target; v2.1 §3.3 item 3), most recent first
         hist = sorted({float(t) for t in ex.known[:, 0] if t < 0})  # distinct onsets (chords share a time)
-        all_onsets = sorted(set(hist) | {tg['t_rel_us'] / F.SEC for tg in ex.groups})  # for hold ends: every onset <= the hold's
+        # Hold ends read every onset at or before the hold's own, and the sampler builds the same set in
+        # sample.generate_core (onsets_abs = targets | observed heads inside the core | holds). Without the
+        # observed heads inside the core this side saw a strictly smaller context than serving did, so the
+        # rhythm interval kernel was trained and then queried on two different distributions.
+        core_obs = sorted({float(t) for t in ex.known[:, 0] if 0 <= t < F.CORE_US})
+        all_onsets = sorted(set(hist) | set(core_obs) | {tg['t_rel_us'] / F.SEC for tg in ex.groups})
         for i in range(len(ex.groups) + 1):
             recent = hist[-PREV_ONSETS:][::-1]
             if recent:
