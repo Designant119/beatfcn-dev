@@ -180,6 +180,9 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
     if type(steps) is not int or steps < 1:
         raise ValueError('Exposure needs a positive integer number of steps')
     mix, dropout = normalize_mix(mix), normalize_dropout(dropout)
+    native_treatments = [item for item in mix if item['multiplier'] is None]
+    if unconditional_native and not native_treatments:
+        raise ValueError('unconditional_native needs one native treatment (multiplier=None) in the mix')
     deck = treatment_deck(mix)
     if mode_weights is not None:
         if mode_of is None:
@@ -223,7 +226,7 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
                 # With no condition the target must be what a human charter wrote:
                 # edited targets (x0/x0.5/x1.5/x2) under an empty condition teach a
                 # density prior that no request asked for (Phira drafts had 0.70x notes).
-                choice = next(item for item in mix if item['multiplier'] is None)
+                choice = native_treatments[0]
             fields['indices'].append(request)
             fields['epochs'].append(request_epoch)
             fields['rates'].append(choice['multiplier'])
