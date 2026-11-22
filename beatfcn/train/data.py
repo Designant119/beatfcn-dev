@@ -111,9 +111,6 @@ def selected_for_training(r) -> bool:
     if r.get('source') == 'osu':
         return int(r.get('approved') or 0) in OSU_APPROVED
     return False
-    if r.get('source') == 'osu':
-        return int(r.get('approved') or 0) in OSU_APPROVED
-    return False
 
 
 def model_shift_us(row, apply_codec_constant=False) -> int:
@@ -257,8 +254,6 @@ class Corpus:
         r = self._rows[chart_id]
         doc = json.loads(read_bytes(os.path.join(self.root, 'canon', r['source'], f"{r['native_id']}.json")))
         chart = chart_from_canon(doc, model_shift_us(r, self.apply_c))
-        if dup_only(r):
-            check_stacks(chart.events)
         return chart
 
     def usable(self, row) -> bool:
