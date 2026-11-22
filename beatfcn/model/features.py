@@ -163,8 +163,11 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
             raise ValueError('operation arm requires an explicit spatial projection, even when empty')
         if mode == 'phira':
             line_index = visible_line_index(observed, sample.evidence)
-            # Targets need rhythm-only placeholders, never a slot from hidden lines.
-            line_index = {**{e.location.line_id: -1 for e in sample.hidden}, **line_index}
+            # Targets need rhythm-only placeholders, never a slot from hidden lines. Lane events carry no
+            # line_id at all (LaneLoc has only lane/kind), so they must be filtered out the same way
+            # line_index_of and visible_line_index do; reading line_id off them raised AttributeError.
+            line_index = {**{e.location.line_id: -1 for e in sample.hidden if e.location.kind == 'line'},
+                          **line_index}
             observed.sort(key=lambda e: (e.onset_us, e.type, e.end_us, e.location.sort_key()))
     hidden = list(sample.hidden)
     runs = editable_runs(regions)
