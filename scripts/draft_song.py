@@ -66,6 +66,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import scripts.run_workflow_benchmark as wb  # noqa: E402
+from beatfcn.model import features as FE  # noqa: E402
 
 SCHEMA = 'beatfcn.draft-song.v1'
 MODES = ('mania_4k', 'phira')
@@ -259,6 +260,38 @@ def resolve_mel_normalization(declared, *, mel_stats=None, root=ROOT):
 
 
 # ------------------------------------------------------------------ features
+def compute_phrase_bounds(args, features_dir, audio_sha, duration_us):
+    """Foote checkerboard novelty over the stored MERT2 layers -> phrase boundaries (us).
+
+    Reuses the already-extracted L12/L23 features, so no second encoder pass.
+    Boundary strength is ordered by novelty, thinned by --phrase-gap, capped by --phrase-count.
+    """
+    import numpy as np
+    from beatfcn.audio.phrases import pool_features, self_similarity, foote_novelty, pick_boundaries
+    folder = Path(features_dir) / 'features' / audio_sha
+    l12 = np.load(folder / 'L12.npy', mmap_mode='r', allow_pickle=False)
+    l23 = np.load(folder / 'L23.npy', mmap_mode='r', allow_pickle=False)
+    times = np.load(folder / 'times_s.npy', allow_pickle=False)
+    n = min(l12.shape[0], l23.shape[0], times.shape[0])
+    layers = np.stack([np.asarray(l12[:n], dtype=np.float32),
+                       np.asarray(l23[:n], dtype=np.float32)])
+    x = pool_features(layers, stride=args.phrase_stride)
+    ssm = self_similarity(x)
+    nov = foote_novelty(ssm, radius=args.phrase_radius, sigma=args.phrase_sigma)
+    frame_s = times[np.arange(x.shape[0]) * args.phrase_stride]
+    bounds = pick_boundaries(nov, frame_s, min_gap_s=args.phrase_gap, max_count=args.phrase_count)
+    bounds_us = [int(round(t * 1e6)) for t in bounds if 0 < t * 1e6 < duration_us]
+    edges = [0.0] + bounds + [duration_us / 1e6]
+    record = dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
+                  stride=args.phrase_stride, radius_frames=args.phrase_radius, sigma=args.phrase_sigma,
+                  min_gap_s=args.phrase_gap, max_count=args.phrase_count,
+                  pooled_frames=int(x.shape[0]), bounds_s=[round(t, 3) for t in bounds],
+                  bounds_us=bounds_us,
+                  segments_s=[[round(edges[i], 3), round(edges[i + 1], 3)] for i in range(len(edges) - 1)],
+                  lengths_s=[round(edges[i + 1] - edges[i], 2) for i in range(len(edges) - 1)])
+    return bounds_us, record
+
+
 def resolve_mert_source(arg, root=ROOT):
     """(directory for FrozenMert2(local_source=...) or None for the pinned Hugging Face revision, identity, temp)."""
     from beatfcn.audio.mert2 import LOCAL_SOURCE_SHA256, REPO, REVISION
@@ -577,6 +610,14 @@ def parse_args(argv=None):
     p.add_argument('--out-dir', type=Path, required=True)
     p.add_argument('--model', type=Path, help='exported model (scripts/export_final_model.py) or training checkpoint')
     p.add_argument('--mode', choices=MODES)
+    p.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
+                   help='cut cores at MERT/Foole phrase boundaries instead of every CORE_US '
+                        '(uses the stored L12/L23 features; one core per phrase)')
+    p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
+    p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
+    p.add_argument('--phrase-stride', type=int, default=4, help='frame pooling stride (40 ms frames)')
+    p.add_argument('--phrase-radius', type=int, default=25, help='Foote kernel radius in pooled frames')
+    p.add_argument('--phrase-sigma', type=float, default=8.0, help='Foote kernel Gaussian sigma')
     p.add_argument('--timing', type=Path, help="the charter's 4K osu!mania .osu: timing points written verbatim, "
                    'fed to beat_features models as charter_timing_input')
     level = p.add_mutually_exclusive_group()
@@ -764,7 +805,13 @@ def run(args, *, extractor=None, decoder=None):
         temperature = wb.parse_temperature(args.temperature)
         seeds = [args.seed+k for k in range(args.consensus)]
         song_id = f'draft:{audio_sha[:16]}'
-        song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us)
+        phrase_bounds = ()
+        if args.phrase_bounds != 'none':
+            phrase_bounds, phrase_record = compute_phrase_bounds(
+                args, features_dir, audio_sha, duration_us)
+            receipt['phrases'] = phrase_record
+        song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
+                    phrase_bounds=tuple(phrase_bounds))
         args.kind_bias = kind_bias(args)
         if args.kind_bias and args.scheduler != 'continuous':
             raise SystemExit('--flick-ratio / --drag-ratio need --scheduler continuous')
@@ -794,7 +841,7 @@ def run(args, *, extractor=None, decoder=None):
                 onset='lower median', pattern='majority (ties: earliest sample)',
                 hold_tail='lower median of the voting members',
                 overlap='mania: holds containing a later same-lane head dropped (head kept as tap)'),
-            token_cap_per_core=args.token_cap, core_us=8_000_000, batch_size=args.batch_size,
+            token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=args.batch_size,
             max_wall_s=args.max_wall_s, history_reference=bool(args.history_reference), device=device,
             generation_loop=dict(fast=bool(FAST_DEFAULT and fast_supported(model)),
                                  cuda_graph=bool(CUDA_GRAPH_DEFAULT and device == 'cuda')),
