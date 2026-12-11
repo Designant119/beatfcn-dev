@@ -2,8 +2,8 @@
 
 用法（两种都行）:
     python -m scripts.verify_port \\
-        --src /path/to/noteforge-r5.pt --out /path/to/beatfcn-r5-ported.pt
-    NOTEFORGE_R5=/path/to/noteforge-r5.pt \\
+        --src /path/to/notalix-r5.pt --out /path/to/beatfcn-r5-ported.pt
+    NOTALIX_R5=/path/to/notalix-r5.pt \\
     BEATFCN_PORTED=/path/to/beatfcn-r5-ported.pt python -m scripts.verify_port
 
 验四件事，任一项不过就以退出码 1 结束，可以直接挂进 CI 或手动跑:
@@ -29,9 +29,9 @@ import torch
 
 from beatfcn.model.full_event_codec import FIELDS as EVENT_FIELDS, EventVocabulary
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-from scripts.port_noteforge import (CONTROL_KEEP, FIELD_LAYER, MODEL_CONTROL_FIELDS,
-                                    NOTEFORGE_CONTROLS, NOTEFORGE_FIELDS, VOCAB_LAYERS,
-                                    noteforge_sizes)
+from scripts.port_notalix import (CONTROL_KEEP, FIELD_LAYER, MODEL_CONTROL_FIELDS,
+                                  NOTALIX_CONTROLS, NOTALIX_FIELDS, VOCAB_LAYERS,
+                                  notalix_sizes)
 
 PAD = 2
 
@@ -43,17 +43,17 @@ def load(path, label):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='验移植母版是否逐层对齐 noteforge 源权重')
-    parser.add_argument('--src', default=os.environ.get('NOTEFORGE_R5', ''), help='noteforge r5 源权重路径')
+    parser = argparse.ArgumentParser(description='验移植母版是否逐层对齐 notalix 源权重')
+    parser.add_argument('--src', default=os.environ.get('NOTALIX_R5', ''), help='notalix r5 源权重路径')
     parser.add_argument('--out', default=os.environ.get('BEATFCN_PORTED', ''), help='移植后的母版路径')
     args = parser.parse_args()
     if not args.src or not args.out:
-        raise SystemExit('要么传 --src/--out，要么设 NOTEFORGE_R5 / BEATFCN_PORTED 环境变量')
+        raise SystemExit('要么传 --src/--out，要么设 NOTALIX_R5 / BEATFCN_PORTED 环境变量')
 
     src = load(Path(args.src), '源权重')
     ported = load(Path(args.out), '母版')
     src_state, out_state = src['model'], ported['model']
-    src_sizes = noteforge_sizes(src.get('vocabulary') or {})
+    src_sizes = notalix_sizes(src.get('vocabulary') or {})
     vocab = EventVocabulary(**ported.get('vocabulary', {}))
     dst_sizes = tuple(vocab.sizes)
     problems = []
@@ -70,13 +70,13 @@ def main():
           + ' / '.join(MODEL_CONTROL_FIELDS))
     print(f'    {"通过" if not bad_rows else "失败：" + "、".join(bad_rows)}'
           f'（源里被丢掉的是 {"、".join(
-              NOTEFORGE_CONTROLS[i] for i in range(len(NOTEFORGE_CONTROLS))
+              NOTALIX_CONTROLS[i] for i in range(len(NOTALIX_CONTROLS))
               if i not in CONTROL_KEEP)}，已退役）')
 
     # 2. field_embedding：按字段名逐行对齐
     bad_fields = []
     for dst_row, field in enumerate(EVENT_FIELDS):
-        src_row = NOTEFORGE_FIELDS.index(field)
+        src_row = NOTALIX_FIELDS.index(field)
         if not torch.equal(src_state[FIELD_LAYER][src_row], out_state[FIELD_LAYER][dst_row]):
             bad_fields.append(field)
     if bad_fields:
@@ -85,7 +85,7 @@ def main():
 
     # 3. 词表层：除退役 mania 外逐段一致，尾部 padding 一致
     src_off, off = {}, 0
-    for field, size in zip(NOTEFORGE_FIELDS, src_sizes):
+    for field, size in zip(NOTALIX_FIELDS, src_sizes):
         src_off[field] = off
         off += size
     dst_off, off = {}, 0
