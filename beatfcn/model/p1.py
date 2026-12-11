@@ -749,14 +749,15 @@ class P1Model(nn.Module):
         qa, qc = self.q_a(h), self.q_c(h)
         P = qa.shape[-1]
         h0c = FE.HALO_US // FE.CELL_US
-        core_cells = ptr_audio[:, h0c:h0c + CORE_CELLS]  # [B,200,8,P]
+        n_cells = bt['bin_ok'].shape[1] * FE.BIN_US // FE.CELL_US  # core length in 40 ms cells
+        core_cells = ptr_audio[:, h0c:h0c + n_cells]  # [B,n_cells,8,P]
         band = torch.einsum('byp,bcnp->bycn', qa.float(), core_cells.float()) / math.sqrt(P)  # fp32: no bf16 overflow
         cell_score = torch.logsumexp(band, -1)  # [B,Ny,200]
         prev_ms = _ms_floor(t_prev)  # [B,Ny] ms from core start (BOS: -1); floor like the collated targets
-        cell_ms = torch.arange(CORE_CELLS, device=dev) * MS_PER_CELL + MS_PER_CELL // 2
+        cell_ms = torch.arange(n_cells, device=dev) * MS_PER_CELL + MS_PER_CELL // 2
         delta = (cell_ms[None, None] - prev_ms[..., None]).clamp(min=0)
         bucket = (torch.log2(delta / 10 + 1) * 6).long().clamp(max=63)
-        state = bt['cell_state'][:, h0c:h0c + CORE_CELLS]
+        state = bt['cell_state'][:, h0c:h0c + n_cells]
         if self.c.time_head == 'linear':  # diagnostic: classify the cells from the hidden state alone
             cell_logits = self.time_linear(h).float() + self.state_bias(state).squeeze(-1)[:, None]
         else:
@@ -765,12 +766,12 @@ class P1Model(nn.Module):
                            + self._kernel(bt['prev_onsets'][:, row_start:row_start + Ny], tau))
         if self.c.selection and self._sel_core is not None:
             cell_logits = cell_logits + (torch.sigmoid(self.sel_lam) * 2 * torch.tanh(self._sel_core / 2))[:, None]
-        ms = torch.arange(CORE_CELLS, device=dev)[:, None] * MS_PER_CELL + torch.arange(MS_PER_CELL, device=dev)[None]  # [200,40]
-        ok = bt['bin_ok'].reshape(B, CORE_CELLS, MS_PER_CELL)[:, None] & (ms[None, None] > prev_ms[..., None, None])  # [B,Ny,200,40]
+        ms = torch.arange(n_cells, device=dev)[:, None] * MS_PER_CELL + torch.arange(MS_PER_CELL, device=dev)[None]  # [n_cells,40]
+        ok = bt['bin_ok'].reshape(B, n_cells, MS_PER_CELL)[:, None] & (ms[None, None] > prev_ms[..., None, None])  # [B,Ny,200,40]
         cell_mask = ok.any(-1)
         # COPY_TIME anchors
         a_ms = _ms_floor(bt['copy_t'])
-        a_cell = (h0c + (a_ms / MS_PER_CELL).long().clamp(0, CORE_CELLS - 1))
+        a_cell = (h0c + (a_ms / MS_PER_CELL).long().clamp(0, n_cells - 1))
         a_audio = ptr_audio.mean(2).gather(1, a_cell[..., None].expand(-1, -1, P))
         copy_logits = torch.einsum('byp,bap->bya', qc.float(), self.copy_key(a_audio).float()) / math.sqrt(P)
         copy_mask = bt['copy_valid'][:, None] & (a_ms[:, None] > prev_ms[..., None])
@@ -874,7 +875,8 @@ class P1Model(nn.Module):
         m = {}
         self._sel_core = None
         if self.c.selection:
-            s_core = self.selection_field(ptr_audio[:, h0c:h0c + CORE_CELLS], self._intent_h)
+            n_sel = bt['bin_ok'].shape[1] * FE.BIN_US // FE.CELL_US
+            s_core = self.selection_field(ptr_audio[:, h0c:h0c + n_sel], self._intent_h)
             self._sel_core = s_core
             lab = bt['cell_sel']  # [B,200] 1 head, 0 none, -1 unknown
             pos, neg = lab == 1, lab == 0

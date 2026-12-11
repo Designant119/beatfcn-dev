@@ -42,6 +42,7 @@ def generate_core(model: P1Model, ex: FE.CoreExample, song, observed_holds, runs
     work.groups = []
     holds = list(observed_holds)  # (onset_abs, end_abs, lane) incl. generated context holds
     c0 = ex.c0_us
+    n_cells = ex.bin_ok.shape[0] * FE.BIN_US // FE.CELL_US
     t_prev = -1
     ended = False
     timed_out = False
@@ -82,7 +83,7 @@ def generate_core(model: P1Model, ex: FE.CoreExample, song, observed_holds, runs
             hrow, pa, _ = model.encode_step(bt, cache)
         model._sel_core = None
         if model.c.selection:
-            model._sel_core = model.selection_field(pa[:, h0c:h0c + CORE_CELLS], model._intent_h)
+            model._sel_core = model.selection_field(pa[:, h0c:h0c + n_cells], model._intent_h)
         logits, mask, ok = model.time_logits(bt, hrow, pa,
                                            torch.tensor([[t_prev / 1e6 if t_prev >= 0 else -0.001]], device=device),
                                            row_start=G)
@@ -90,7 +91,7 @@ def generate_core(model: P1Model, ex: FE.CoreExample, song, observed_holds, runs
         if k == 0:
             ended = True
             break
-        if k <= CORE_CELLS:
+        if k <= n_cells:
             cell = k - 1
             tok = model._cell_tokens(pa, torch.tensor([[h0c + cell]], device=device))[:, 0]  # [1,3,8,P]
             ol = model.offset_logits(model.off_q(hrow[:, 0]), tok, bt['prev_onsets'][:, G],
@@ -98,7 +99,7 @@ def generate_core(model: P1Model, ex: FE.CoreExample, song, observed_holds, runs
             r = _pick(ol[0].cpu(), ok[0, 0, cell].cpu(), rng, temperature, top_p, greedy)
             t_rel, copy_idx = cell * FE.CELL_US + r * FE.MS, -1
         else:
-            copy_idx = k - 1 - CORE_CELLS
+            copy_idx = k - 1 - n_cells
             t_rel = int(ex.copy_times[copy_idx])
         t_abs = c0 + t_rel
         busy = np.zeros(4, bool)
