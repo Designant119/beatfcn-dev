@@ -13,6 +13,7 @@ profiles, structured-missing tasks.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field, replace
+import os
 import numpy as np
 from ..events.canonical import Event, MODE_TYPES, LaneLoc
 from ..events import controls as C
@@ -21,7 +22,7 @@ MS = 1000
 SEC = 1_000_000
 CELL_US = 40_000
 BIN_US = 10_000
-CORE_US = 8 * SEC
+CORE_US = int(os.environ.get('BEATFCN_CORE_US', 8 * SEC))
 HALO_US = 4 * SEC
 LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US  # 400
 CORE_BINS = CORE_US // BIN_US  # 800
