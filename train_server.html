@@ -571,14 +571,14 @@ sudo apt update &amp;&amp; sudo apt install -y ffmpeg</pre></div>
   <!-- ===== 05 训练 ===== -->
   <section class="view" id="v-l5">
     <div class="vhead"><span class="sid">05</span><h2>母版接着训，训完就能用</h2><span class="vtag">6-10 小时</span></div>
-    <p class="hint">起点已经现成了：<b>移植版母版（321.6M，noteforge 的 391 层 + 咱们的字表）</b>，直接接着训，不用从零来。主要练那 3 层词表（从白纸练会 1904 个字），391 层顺带微调。调好下面的参数，点「开始训练」；命令随控件实时生成，也可以自己复制去跑。训练跑在 tmux 的 <b>train</b> 会话里，关窗口不停，回来 <code class="mono">tmux attach -t train</code>。</p>
+    <p class="hint">起点已经现成了：<b>移植版母版（321.6M，notalix 的 391 层 + 咱们的字表）</b>，直接接着训，不用从零来。主要练那 3 层词表（从白纸练会 1904 个字），391 层顺带微调。调好下面的参数，点「开始训练」；命令随控件实时生成，也可以自己复制去跑。训练跑在 tmux 的 <b>train</b> 会话里，关窗口不停，回来 <code class="mono">tmux attach -t train</code>。</p>
 
     <div class="tpanel">
       <div class="tp-h">TRAIN PARAMS / 训练设置（照着中文选就行，括号里是原参数名）</div>
 
       <div class="tp-model">
-        <b>现在跑的是母版：noteforge 的 391 层 + 咱们的字表</b>
-        <small>母版 321.6M 已经生成好了（/data/beatfcn-r5-ported.pt）：391 层原样继承 noteforge，只有 3 层词表按字段名重新对齐，控制面板也从 8 行按名字重排成 7 行。</small>
+        <b>现在跑的是母版：notalix 的 391 层 + 咱们的字表</b>
+        <small>母版 321.6M 已经生成好了（/data/beatfcn-r5-ported.pt）：391 层原样继承 notalix，只有 3 层词表按字段名重新对齐，控制面板也从 8 行按名字重排成 7 行。</small>
         <small>训练要解决的就一件事：那 3 层从白纸练会，认识咱们的 1904 个字。391 层不用重训，顺带微调就行。</small>
         <small>训好之后，这个 322M 就是「咱们自己的 r5」——既能当成品用，也能当老师去蒸馏更小的（那时带蒸馏的配方才跑得动）。</small>
         <small>4090 24G：<b>母版训 1 条就够</b>（开梯度检查点）；想快可以试 2 条。要更小的模型，等母版训好走蒸馏，或直接用 C11 砍到 176.6M。</small>

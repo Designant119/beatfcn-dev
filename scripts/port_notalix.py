@@ -1,6 +1,10 @@
-"""把 noteforge 开源权重移植成 beatfcn 可直接加载的 checkpoint。
+"""把 notalix 开源权重移植成 beatfcn 可直接加载的 checkpoint。
 
-背景（2026-11-16 实测）：noteforge/models/noteforge-r5.pt 与 beatfcn 的
+（notalix 2026-12 之前叫 noteforge，改名只因撞名太多。已发布的 r5 权重文件
+ 内部 schema 字段仍是旧名 noteforge.finalmodelv1——那是上游 Release 的原始
+ 字节，改了就对不上 sha256，所以这里只认内容不认名字。）
+
+背景（2026-11-16 实测）：notalix/models/notalix-r5.pt 与 beatfcn 的
 FullEventModel 结构一致，395 个张量里 392 个形状严丝合缝（318,160,903 参数），
 没有任何单边多余的键。要处理的是词表相关的层：
 
@@ -9,7 +13,7 @@ FullEventModel 结构一致，395 个张量里 392 个形状严丝合缝（318,1
     field_embedding.weight   (10, 896)    -> beatfcn (9, 896)      重初始化
     control_ids.weight       (8, 896)     -> beatfcn (7, 896)      重排
 
-前三个差 81：noteforge 的 mania 字段带 81 格 4-lane pattern，beatfcn 把 lane
+前三个差 81：notalix 的 mania 字段带 81 格 4-lane pattern，beatfcn 把 lane
 预测整个退役了（lane 归编辑器管）。
 
 control_ids 差的是**行序**，这里有个踩过的坑（2026-11 真出过事故）：
@@ -26,15 +30,15 @@ control_ids 差的是**行序**，这里有个踩过的坑（2026-11 真出过�
 
 用法（在有 r5 权重的那台机器上跑，不要在小内存机器上跑）：
 
-    python -m scripts.port_noteforge \
-        --src /data/noteforge-r5.pt \
+    python -m scripts.port_notalix \
+        --src /data/notalix-r5.pt \
         --out /data/beatfcn-r5-ported.pt
 
     # 只核对形状、不写文件、不占内存（meta 设备）
-    python -m scripts.port_noteforge --src ... --check
+    python -m scripts.port_notalix --src ... --check
 
 产物是 beatfcn 格式的 checkpoint（schema=beatfcn.port.v1）：
-  - config 沿用 noteforge 的尺寸（d=896 / ffn=3584 / encoder_layers=3），
+  - config 沿用 notalix 的尺寸（d=896 / ffn=3584 / encoder_layers=3），
     只有 controls 改成 7 跟 beatfcn 的数据对齐；想变小再走 scripts/evolve_surgery.py。
   - vocabulary 是 beatfcn 的 1904 词表。
   - 重初始化的层用固定 seed，可复现。
@@ -56,22 +60,22 @@ from beatfcn.model.full_event_model import FullEventConfig, FullEventModel  # no
 SCHEMA = 'beatfcn.port.v1'
 
 # 控制面板的行序两边**完全不同**，不能按位置硬搬：
-#   noteforge: CONTROL_FIELDS = tuple(BAND_EDGES)         -> BAND_EDGES 的插入顺序
+#   notalix: CONTROL_FIELDS = tuple(BAND_EDGES)         -> BAND_EDGES 的插入顺序
 #   beatfcn:   train/event_conditions.py 的 CONTROL_FIELDS -> 也是 tuple(BAND_EDGES) 插入顺序
 #              model/features.py 的 CONTROL_FIELDS 是 tuple(sorted(...)) 字母序，那是特征工程
 #              那一侧用的，**不是**喂进模型 control_ids 的顺序。
 # 关键：encode_controls() 按 event_conditions.CONTROL_FIELDS 逐行写控制向量，模型
 # control_ids.weight 的每一行就是那个字段的嵌入，所以移植必须对齐**训练序**，
 # 对齐 features.py 的字母序会让七行全部错位（density 读到 chord 的嵌入那种）。
-NOTEFORGE_CONTROLS = ('density_notes_per_second', 'peak_notes_per_second', 'hold_head_ratio',
-                      'hold_occupancy_ratio', 'chord_ratio', 'jack_ratio', 'flick_ratio', 'drag_ratio')
-CONTROL_KEEP = tuple(NOTEFORGE_CONTROLS.index(f) for f in MODEL_CONTROL_FIELDS)
+NOTALIX_CONTROLS = ('density_notes_per_second', 'peak_notes_per_second', 'hold_head_ratio',
+                    'hold_occupancy_ratio', 'chord_ratio', 'jack_ratio', 'flick_ratio', 'drag_ratio')
+CONTROL_KEEP = tuple(NOTALIX_CONTROLS.index(f) for f in MODEL_CONTROL_FIELDS)
 
 # 词表层的对齐规则。两边只差一个已退役的 mania 字段，其余字段名与尺寸完全一致，
 # 所以不整层重初始化，而是按字段名把旧表的行搬到新表位置——除了 mania 的 81 格，
 # 1904 格里的每一个都原样继承（前 4 个字段连同后面的 member/kind/tail 一起对齐）。
-NOTEFORGE_FIELDS = ('group', 'head_block', 'head_cell', 'head_ms', 'mania', 'member',
-                    'kind', 'tail_block', 'tail_cell', 'tail_ms')
+NOTALIX_FIELDS = ('group', 'head_block', 'head_cell', 'head_ms', 'mania', 'member',
+                  'kind', 'tail_block', 'tail_cell', 'tail_ms')
 VOCAB_LAYERS = ('token_embedding.weight', 'output.weight')
 FIELD_LAYER = 'field_embedding.weight'
 
@@ -108,8 +112,8 @@ def compare(saved, controls=7):
     return shape_bad, reord_bad, only_weight, only_model, conf, vocab
 
 
-def noteforge_sizes(vocab_dict):
-    """noteforge 的词表分段（含已退役的 mania 81 格）。"""
+def notalix_sizes(vocab_dict):
+    """notalix 的词表分段（含已退役的 mania 81 格）。"""
     blocks = vocab_dict['max_duration_ms'] // 2000 + 1
     return (2, blocks + vocab_dict['max_copy_times'], 50, 40, 81, 2, 4, blocks, 50, 40)
 
@@ -142,7 +146,7 @@ def port(saved, seed=20261116, controls=7):
     if only_weight or only_model:
         raise SystemExit('两边存在单边参数，移植脚本只处理已知差异，请先人工核对：'
                          f'only_weight={only_weight[:5]} only_model={only_model[:5]}')
-    src_sizes = noteforge_sizes(dict(saved['vocabulary']))
+    src_sizes = notalix_sizes(dict(saved['vocabulary']))
     state, copied, reordered, remapped = {}, 0, [], []
     for key, value in saved['model'].items():
         if key in reord_bad:
@@ -150,10 +154,10 @@ def port(saved, seed=20261116, controls=7):
             reordered.append(key)
         elif key in shape_bad:
             if key in VOCAB_LAYERS:
-                state[key] = remap_rows(value, NOTEFORGE_FIELDS, src_sizes,
+                state[key] = remap_rows(value, NOTALIX_FIELDS, src_sizes,
                                         EVENT_FIELDS, tuple(vocab.sizes))
             elif key == FIELD_LAYER:
-                state[key] = remap_rows(value, NOTEFORGE_FIELDS, (1,) * len(NOTEFORGE_FIELDS),
+                state[key] = remap_rows(value, NOTALIX_FIELDS, (1,) * len(NOTALIX_FIELDS),
                                         EVENT_FIELDS, (1,) * len(EVENT_FIELDS), pad=0)
             else:
                 raise SystemExit(f'未知的形状不符层 {key}，移植规则需要更新')
