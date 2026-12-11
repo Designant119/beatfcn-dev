@@ -7,7 +7,7 @@ import time
 import torch
 
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, lane_conflicts
-from beatfcn.model.features import CORE_US as _CORE_US
+from beatfcn.model import features as FE
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.model.full_event_codec import EventRequest, encode_events, teacher_sequence
 from beatfcn.model.full_event_generate import ContinuousDecoder, generate_batch
@@ -188,7 +188,7 @@ def generate_complete_song_samples(model, features, songs, seeds, *, device, bat
 def _core_request(state):
     start = state['next_start_us']
     bound = next((b for b in (state.get('phrase_bounds') or ()) if b > start), None)
-    end = min(bound if bound is not None else start+_CORE_US, state['duration_us'])
+    end = min(bound if bound is not None else start+FE.CORE_US, state['duration_us'])
     events = [RhythmEvent(**e) for e in state['events']]
     carry = tuple(e for e in events if e.type == 'hold' and e.onset_us < start < e.end_us)
     return EventRequest(state['mode'], start, end, state['duration_us'], known_carry=carry)

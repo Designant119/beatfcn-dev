@@ -809,6 +809,12 @@ def run(args, *, extractor=None, decoder=None):
         if args.phrase_bounds != 'none':
             phrase_bounds, phrase_record = compute_phrase_bounds(
                 args, features_dir, audio_sha, duration_us)
+            edges = [0] + list(phrase_bounds) + [duration_us]
+            longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
+            if longest > FE.CORE_US:
+                FE.set_core_us(longest)
+                phrase_record['core_us'] = FE.CORE_US
+                phrase_record['core_us_reason'] = 'longest phrase exceeds the default core; window widened'
             receipt['phrases'] = phrase_record
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))

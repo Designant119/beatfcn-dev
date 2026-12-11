@@ -38,6 +38,23 @@ BLOCK_CELLS = 10  # whole-song stream block: 400 ms of song cells (FIRST_CANDIDA
 STREAM_BLOCK_US = BLOCK_CELLS * CELL_US
 STREAM_STRIDE = 2  # the block encoder reads every other cell (80 ms) of the last two taps: static memory x4 smaller
 MAX_STREAM_CELLS = 12000  # the song stream sees at most 8 min of song cells (a window centred on the core beyond)
+
+
+def set_core_us(us):
+    """Resize the core window at runtime.
+
+    A phrase-length core can be longer than the default 8 s, and every derived
+    constant (local cells, core bins) must follow it. Module-level names are
+    rebound here; readers that need the live value must go through ``FE.CORE_US``
+    rather than a ``from ... import CORE_US`` copy.
+    """
+    global CORE_US, LOCAL_CELLS, CORE_BINS
+    us = int(us)
+    if us < CELL_US:
+        raise ValueError('core length must be at least one cell')
+    CORE_US = us
+    LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US
+    CORE_BINS = CORE_US // BIN_US
 # context perturbation (exposure bias, v2.1 §3.3): applied to the GENERATED context only, never to observed events
 PERTURB = {'drop': 0.10, 'jitter_us': 8_000, 'jitter_max_us': 25_000, 'lane': 0.03, 'hold_to_tap': 0.02, 'insert': 0.05}
 MODES = ('mania_4k', 'phira')
