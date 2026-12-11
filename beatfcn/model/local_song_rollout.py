@@ -53,7 +53,7 @@ FIRST_CORE_TOKENS = 270  # median tokens per core, the sort key of a core with n
 def _check_rollout_request(model, songs, batch_size):
     if model.training or not songs or batch_size < 1:
         raise ValueError('Whole-song generation requires eval mode and a nonempty song panel')
-    allowed = {'chart_id', 'audio_sha256', 'mode', 'duration_us'}
+    allowed = {'chart_id', 'audio_sha256', 'mode', 'duration_us', 'phrase_bounds'}
     if any(set(s) != allowed for s in songs):
         raise ValueError('Rollout descriptors cannot include targets, labels, or hidden references')
     if len({s['audio_sha256'] for s in songs}) != len(songs):
@@ -187,7 +187,7 @@ def generate_complete_song_samples(model, features, songs, seeds, *, device, bat
 
 def _core_request(state):
     start = state['next_start_us']
-    bound = next((b for b in (state.get('segments') or ()) if b > start), None)
+    bound = next((b for b in (state.get('phrase_bounds') or ()) if b > start), None)
     end = min(bound if bound is not None else start+_CORE_US, state['duration_us'])
     events = [RhythmEvent(**e) for e in state['events']]
     carry = tuple(e for e in events if e.type == 'hold' and e.onset_us < start < e.end_us)
