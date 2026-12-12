@@ -677,9 +677,10 @@ def parse_args(argv=None):
     p.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
                    help='cut cores at MERT/Foole phrase boundaries instead of every CORE_US '
                         '(uses the stored L12/L23 features; one core per phrase)')
-    p.add_argument('--phrase-widen', action='store_true',
+    p.add_argument('--phrase-widen', action=argparse.BooleanOptionalAction, default=True,
                    help='widen the core to the longest phrase instead of walking it in core steps '
-                        '(only meaningful for a model retrained on long cores)')
+                        '(default on; pass --no-phrase-widen to keep the fixed core and walk long '
+                        'phrases in core-sized windows)')
     p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
     p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
     p.add_argument('--phrase-stride', type=int, default=4, help='frame pooling stride (40 ms frames)')
