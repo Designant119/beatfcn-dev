@@ -260,6 +260,47 @@ def resolve_mel_normalization(declared, *, mel_stats=None, root=ROOT):
 
 
 # ------------------------------------------------------------------ features
+def available_gb():
+    """MemAvailable in GiB, or None when /proc/meminfo is unreadable (non-Linux)."""
+    try:
+        with open('/proc/meminfo') as handle:
+            for line in handle:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        return None
+    return None
+
+
+def estimate_decode_gb(core_us, d=1024, heads=16, layers=16, weights_gb=1.32):
+    """Rough peak RSS of one decode at this core length.
+
+    Weights plus a single layer's attention/FFN working set plus the KV cache. Decoding runs
+    layer by layer, so the square term applies to one layer, not all sixteen.
+    """
+    local = (core_us + 2 * FE.HALO_US) // FE.CELL_US
+    kv = local * d * 2 * layers * 2 / 1e9
+    attn = local * local * heads * 4 / 1e9
+    ffn = local * 4096 * 4 * 2 / 1e9
+    return weights_gb + kv + attn + ffn
+
+
+def guard_decode_memory(core_us, *, params=None, reserve=0.95):
+    """Refuse a decode that cannot fit, with the numbers in the message.
+
+    ``params`` is the model's parameter count (fp32 in RAM): pass it so the estimate tracks the
+    checkpoint actually loaded instead of the 322M default.
+    """
+    weights = 1.32 if not params else params * 4 / 1e9
+    need, avail = estimate_decode_gb(core_us, weights_gb=weights), available_gb()
+    record = dict(estimate_gb=round(need, 2), available_gb=None if avail is None else round(avail, 2))
+    if avail is None or need <= avail * reserve:
+        return record
+    raise SystemExit(f'decode at {core_us/1e6:.1f}s needs about {need:.1f} GB, only {avail:.1f} GB available '
+                     f'(reserve {int(reserve*100)}%). Raise --phrase-count to split the song into shorter '
+                     'phrases, close other processes, or run on a machine with more RAM.')
+
+
 def compute_phrase_bounds(args, features_dir, audio_sha, duration_us):
     """Foote checkerboard novelty over the stored MERT2 layers -> phrase boundaries (us).
 
@@ -613,6 +654,9 @@ def parse_args(argv=None):
     p.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
                    help='cut cores at MERT/Foole phrase boundaries instead of every CORE_US '
                         '(uses the stored L12/L23 features; one core per phrase)')
+    p.add_argument('--phrase-widen', action='store_true',
+                   help='widen the core to the longest phrase instead of walking it in core steps '
+                        '(only meaningful for a model retrained on long cores)')
     p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
     p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
     p.add_argument('--phrase-stride', type=int, default=4, help='frame pooling stride (40 ms frames)')
@@ -804,6 +848,7 @@ def run(args, *, extractor=None, decoder=None):
         provider, guidance, condition = condition_request(args, model, cell_us)
         temperature = wb.parse_temperature(args.temperature)
         seeds = [args.seed+k for k in range(args.consensus)]
+        params = model_identity.get('parameters')
         song_id = f'draft:{audio_sha[:16]}'
         phrase_bounds = ()
         if args.phrase_bounds != 'none':
@@ -811,13 +856,18 @@ def run(args, *, extractor=None, decoder=None):
                 args, features_dir, audio_sha, duration_us)
             edges = [0] + list(phrase_bounds) + [duration_us]
             longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
-            if longest > FE.CORE_US:
+            phrase_record['longest_phrase_s'] = round(longest / 1e6, 2)
+            phrase_record['core_us'] = FE.CORE_US
+            phrase_record['memory'] = guard_decode_memory(FE.CORE_US, params=params)
+            if args.phrase_widen and longest > FE.CORE_US:
+                # Off by default: a window longer than the trained one needs a retrained model.
                 try:
                     FE.set_core_us(longest)
                 except ValueError as exc:
                     raise SystemExit(f'{audio_path}: {exc}') from exc
                 phrase_record['core_us'] = FE.CORE_US
-                phrase_record['core_us_reason'] = 'longest phrase exceeds the default core; window widened'
+                phrase_record['core_us_reason'] = 'widened to the longest phrase (--phrase-widen)'
+                phrase_record['memory'] = guard_decode_memory(FE.CORE_US, params=params)
             receipt['phrases'] = phrase_record
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))

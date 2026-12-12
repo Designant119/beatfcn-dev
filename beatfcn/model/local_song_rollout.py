@@ -187,8 +187,12 @@ def generate_complete_song_samples(model, features, songs, seeds, *, device, bat
 
 def _core_request(state):
     start = state['next_start_us']
+    # Never cross a phrase boundary; but also never exceed one core. A phrase longer than the
+    # core is walked in core-sized steps that all start inside it, so the cut only ever lands
+    # between two windows of the same phrase (never mid-sentence across a boundary).
     bound = next((b for b in (state.get('phrase_bounds') or ()) if b > start), None)
-    end = min(bound if bound is not None else start+FE.CORE_US, state['duration_us'])
+    cap = min(bound, state['duration_us']) if bound is not None else state['duration_us']
+    end = min(start + FE.CORE_US, cap)
     events = [RhythmEvent(**e) for e in state['events']]
     carry = tuple(e for e in events if e.type == 'hold' and e.onset_us < start < e.end_us)
     return EventRequest(state['mode'], start, end, state['duration_us'], known_carry=carry)
