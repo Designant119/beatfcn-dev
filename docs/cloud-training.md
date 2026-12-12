@@ -83,6 +83,21 @@ tail -f logs/<计划名>.log
 
 后台模式的 PID 会在启动时打印，停它就 `kill <pid>`。
 
+## 6. 数据准备
+
+训练要的 tape 和 MERT 特征，用 `scripts/data_prep.py` 在任意 Linux 机器上生成，不碰 Modal：
+
+| 命令 | 做什么 |
+| --- | --- |
+| `python -m scripts.data_prep ingest --data-root /data` | 下载并解析 osu/phira 语料 |
+| `python -m scripts.data_prep prepare --data-root /data --stage checkpoint --contract plan.json` | 下载 MERT 权重 |
+| `python -m scripts.data_prep prepare --data-root /data --stage targets --contract plan.json` | 把谱面切成训练目标 |
+| `python -m scripts.data_prep extract --data-root /data --contract jobs.json` | 用 GPU 跑 MERT 12/23 层提特征 |
+| `python -m scripts.data_prep tape --data-root /data` | 把目标和特征拼成训练 tape |
+| `python -m scripts.data_prep draft --audio new.mp3 --features-dir /data/new/feat` | 单曲提特征 |
+
+`prepare` 的四个阶段按 `checkpoint` → `targets` → `raw` → `mel` 的顺序跑，每步都可断点续跑，已完成的批次会跳过。
+
 ## 和 Modal 的对应关系
 
 | Modal 里做的事 | 现在 |
@@ -93,5 +108,5 @@ tail -f logs/<计划名>.log
 | `data.commit()` 同步输出 | 输出直接写本机磁盘，不用同步 |
 | 超时 `timeout=7200` | 机器不关机就一直跑，自己看日志 |
 
-`beatfcn/cloud/train_stage0_app.py` 和 11 个 Modal 训练/数据入口脚本已经删除，
+旧的 `beatfcn/cloud/` 已整体替换为 `beatfcn/data_prep/`，11 个 Modal 训练/数据入口脚本已经删除，
 新流程只走 `scripts/cloud_train_entry.py`。

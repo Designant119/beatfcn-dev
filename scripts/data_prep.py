@@ -1,0 +1,130 @@
+"""Local data preparation entry point. Replaces every ``modal run`` command.
+
+Subcommands:
+    ingest    download + parse the osu/phira corpus under --data-root
+    extract   run MERT layers 12/23 over a prepared job contract
+    prepare   build targets / verify raw content / verify mel / fetch checkpoint
+    tape      build the full-database native training tape
+    draft     extract features for one new song (draft_song --extract-only)
+
+Examples:
+    python -m scripts.data_prep ingest --data-root /data
+    python -m scripts.data_prep extract --data-root /data --contract jobs.json
+    python -m scripts.data_prep prepare --data-root /data --stage targets --contract plan.json
+    python -m scripts.data_prep tape --data-root /data
+    python -m scripts.data_prep draft --audio song.mp3 --features-dir /data/out/feat
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+
+def _write(path, value):
+    text = json.dumps(value, ensure_ascii=False, indent=1)
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text + '\n', encoding='utf-8')
+        print(f'written {path}')
+    else:
+        print(text)
+
+
+def _run_ingest(args):
+    from beatfcn.data_prep import ingest
+    return ingest.run(data_root=args.data_root, osu_shards=args.osu_shards,
+                      phira_limit=args.phira_limit, out=args.out, workers=args.workers)
+
+
+def _run_extract(args):
+    from beatfcn.data_prep import extract
+    contract = json.loads(Path(args.contract).read_text(encoding='utf-8'))
+    return extract.encode(contract, data_root=args.data_root, checkpoint=args.checkpoint,
+                          device=args.device, cpu_workers=args.cpu_workers)
+
+
+def _run_prepare(args):
+    from beatfcn.data_prep import prepare
+    prepare.set_root(args.data_root)
+    contract_json = Path(args.contract).read_text(encoding='utf-8')
+    run_id = args.run_id or f'local-{int(time.time())}'
+    stages = {'targets': prepare.prepare_targets, 'raw': prepare.verify_raw,
+              'mel': prepare.verify_mel, 'checkpoint': prepare.download_checkpoint}
+    return stages[args.stage](run_id, contract_json)
+
+
+def _run_tape(args):
+    from beatfcn.data_prep import tape
+    return tape.build(data_root=args.data_root, targets_root=args.targets_root,
+                      features_root=args.features_root, output=args.output,
+                      workers=args.workers, limit=args.limit)
+
+
+def _run_draft(args):
+    from beatfcn.data_prep import draft
+    return draft.extract(args.audio, args.features_dir, data_root=args.data_root,
+                         checkpoint=args.checkpoint, device=args.device,
+                         out_dir=args.out_dir, extra=args.extra)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Local, Modal-free data preparation')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    p = sub.add_parser('ingest', help='download and parse the corpus')
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--osu-shards', default='', help='comma list, empty means all 205')
+    p.add_argument('--phira-limit', type=int, default=0)
+    p.add_argument('--out', default=None)
+    p.add_argument('--workers', type=int, default=4)
+    p.set_defaults(func=_run_ingest)
+
+    p = sub.add_parser('extract', help='extract MERT features for a job contract')
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--contract', required=True, help='JSON file with output_root and jobs')
+    p.add_argument('--checkpoint', default=None)
+    p.add_argument('--device', default='cuda')
+    p.add_argument('--cpu-workers', type=int, default=8)
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=_run_extract)
+
+    p = sub.add_parser('prepare', help='targets / raw / mel / checkpoint stages')
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--stage', required=True, choices=['targets', 'raw', 'mel', 'checkpoint'])
+    p.add_argument('--contract', required=True)
+    p.add_argument('--run-id', default=None)
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=_run_prepare)
+
+    p = sub.add_parser('tape', help='build the native training tape')
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--targets-root', default=None)
+    p.add_argument('--features-root', default=None)
+    p.add_argument('--output', default=None)
+    p.add_argument('--workers', type=int, default=16)
+    p.add_argument('--limit', type=int, default=0)
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=_run_tape)
+
+    p = sub.add_parser('draft', help='extract features for one new song')
+    p.add_argument('--audio', required=True)
+    p.add_argument('--features-dir', required=True)
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--checkpoint', default=None)
+    p.add_argument('--device', default='cuda')
+    p.add_argument('--out-dir', default=None)
+    p.add_argument('--extra', nargs=argparse.REMAINDER, default=None,
+                   help='extra flags forwarded to draft_song')
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=_run_draft)
+
+    args = parser.parse_args(argv)
+    result = args.func(args)
+    if args.command != 'ingest':
+        _write(args.out, result)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

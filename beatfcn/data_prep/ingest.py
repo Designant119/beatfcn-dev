@@ -1,17 +1,21 @@
-"""Corpus ingestion on Modal (CPU only). Rules: design/DATA_RULES.md. Volume layout: DATA_RULES section 6.
+"""Corpus ingestion without Modal (CPU only). Rules: design/DATA_RULES.md.
 
-Run from the repo root:
-  .venv/bin/modal run --detach -m beatfcn.cloud.ingest_app --osu-shards 0,1 --phira-limit 50 --out <json>   # dry run
-  .venv/bin/modal run --detach -m beatfcn.cloud.ingest_app --out reports/ingest_stats.json               # full
-Every stage is idempotent: raw downloads, mel10 and per-item rows are skipped when present (rows carry
-ROW_VERSION); finalize/stamp are cheap and always recomputed.
+Layout under ``data_root`` follows DATA_RULES section 6. Every stage is
+idempotent: raw downloads, mel10 and per-item rows are skipped when present
+(rows carry ROW_VERSION); finalize/stamp are cheap and always recomputed.
+
+Local usage:
+    python -m scripts.data_prep ingest --data-root /data --osu-shards 0,1 --phira-limit 50
+    python -m scripts.data_prep ingest --data-root /data
 """
 from __future__ import annotations
+
 import json
-import re
 import os
+import re
 import time
-import modal
+from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 
 ROOT = '/data'
 HF_REPO = 'project-riz/osu-beatmaps'
@@ -19,20 +23,21 @@ HF_REV = 'b82117a5de13b7df5290482aed7cffc49cb76e6d'
 N_OSU_SHARDS = 205
 PHIRA_DL_CONTAINERS, PHIRA_DL_THREADS = 2, 4   # at most 8 requests in flight to phira.5wyxi.com
 UA = 'BeatFCN-research-ingest/1.0 (one-time corpus snapshot; bounded concurrency)'
-# (cpu physical cores, memory GiB) per stage, for the cost estimate
+# (cpu physical cores, memory GiB) per stage, for the legacy cost estimate
 RES = {'osu_shard': (1.0, 6), 'phira_download': (0.5, 1), 'phira_process': (1.0, 6), 'finalize': (2.0, 8),
        'stamp': (1.0, 2), 'volume_usage': (0.5, 1), 'run_all': (0.25, 1)}
 PRICE_CPU, PRICE_MEM = 0.0000131, 0.00000222
 
-app = modal.App('beatfcn-ingest')
-vol = modal.Volume.from_name('beatfcn-data', create_if_missing=True, version=2)
-image = (modal.Image.debian_slim(python_version='3.12')
-         .apt_install('ffmpeg')
-         .pip_install('torch==2.6.0', index_url='https://download.pytorch.org/whl/cpu')
-         .pip_install('numpy==2.2.6', 'pyyaml', 'jsonschema', 'requests')
-         .env({'OMP_NUM_THREADS': '2', 'PYTHONUNBUFFERED': '1'})
-         .add_local_python_source('beatfcn'))
-FN = dict(image=image, volumes={ROOT: vol}, scaledown_window=10)
+
+def set_root(path):
+    """Point every stage at a different corpus root (default /data)."""
+    global ROOT
+    ROOT = str(path)
+    return ROOT
+
+
+def _commit():
+    """No-op stand-in for modal.Volume.commit; kept for call-site parity."""
 
 
 def _p(*a):
@@ -49,7 +54,7 @@ def _row_file_ok(path, version):
 
 
 def _done(stage: str, res: dict, n: int | None = None) -> dict:
-    """Persist one call's timing to work/acct so cost accounting survives orchestrator restarts."""
+    """Persist one call's timing to work/acct so cost accounting survives restarts."""
     import uuid
     rec = {'stage': stage, 't0': res['t0'], 't1': res['t1'], 'cpu': RES[stage][0], 'mem_gib': RES[stage][1],
            'skipped': bool(res.get('skipped')), 'n': n}
@@ -57,7 +62,7 @@ def _done(stage: str, res: dict, n: int | None = None) -> dict:
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f'{int(res["t0"] * 1000)}_{uuid.uuid4().hex[:8]}.json'), 'w') as f:
         json.dump(rec, f)
-    vol.commit()
+    _commit()
     return res
 
 
@@ -74,6 +79,7 @@ def _recorded_cost() -> dict:
     return {k: {'calls': v['calls'], 'container_hours': round(v['container_s'] / 3600, 3),
                 'cost_usd': round(v['cost_usd'], 3)} for k, v in sorted(out.items())}
 
+
 def _dl_records() -> dict:
     import glob
     recs = [json.load(open(f)) for f in glob.glob(_p('work', 'phira_dl', '*.json'))]
@@ -82,6 +88,7 @@ def _dl_records() -> dict:
     secs = sorted(r['secs'] for r in recs)
     return {'n': len(recs), 'bytes': sum(r['bytes'] for r in recs), 'retries': sum(r['retries'] for r in recs),
             'secs_p50': round(secs[len(secs) // 2], 2), 'secs_p95': round(secs[int(len(secs) * .95)], 2)}
+
 
 def _shard_oid(i: int) -> str:
     import requests
@@ -128,8 +135,6 @@ def _download_verified(url: str, path: str, sha_hex: str) -> float:
 
 
 # ---------------------------------------------------------------- osu
-@app.function(cpu=RES['osu_shard'][0], memory=RES['osu_shard'][1] * 1024, timeout=4 * 3600, max_containers=64,
-              retries=1, **FN)
 def osu_shard(i: int) -> dict:
     import tarfile
     import tempfile
@@ -138,7 +143,6 @@ def osu_shard(i: int) -> dict:
     from beatfcn.ingest import pipeline as P
     torch.set_num_threads(2)
     t0 = time.time()
-    vol.reload()
     out = _p('work', 'rows', 'osu', f'{i:06d}.jsonl')
     if _row_file_ok(out, P.ROW_VERSION):
         return _done('osu_shard', {'shard': i, 'skipped': True, 't0': t0, 't1': time.time()})
@@ -205,21 +209,17 @@ def osu_shard(i: int) -> dict:
         body = json.dumps({'row_version': P.ROW_VERSION, 'empty_shard': i}) + '\n'
     P._atomic_write(out, body.encode())
     P._atomic_write(_p('work', 'osu_shard_stats', f'{i:06d}.json'), json.dumps(st).encode())
-    vol.commit()
+    _commit()
     return _done('osu_shard', {**st, 'rows': len(rows), 't0': t0, 't1': time.time()})
 
 
 # ---------------------------------------------------------------- phira
-@app.function(cpu=RES['phira_download'][0], memory=RES['phira_download'][1] * 1024, timeout=12 * 3600,
-              max_containers=PHIRA_DL_CONTAINERS, **FN)
 def phira_download(batch: list) -> dict:
     import random
     import threading
     import zipfile
-    from concurrent.futures import ThreadPoolExecutor
     import requests
     t0 = time.time()
-    vol.reload()
     sess = requests.Session()
     sess.headers['User-Agent'] = UA
     zdir = _p('raw', 'phira', 'zips')
@@ -266,20 +266,16 @@ def phira_download(batch: list) -> dict:
 
     with ThreadPoolExecutor(PHIRA_DL_THREADS) as ex:
         res = list(ex.map(one, batch))
-    vol.commit()
+    _commit()
     return _done('phira_download', {'items': res, 't0': t0, 't1': time.time()}, n=len(res))
 
 
-@app.function(cpu=RES['phira_process'][0], memory=RES['phira_process'][1] * 1024, timeout=4 * 3600,
-              max_containers=64, retries=1, **FN)
 def phira_process(batch: list) -> dict:
     import tempfile
-    from collections import Counter
     import torch
     from beatfcn.ingest import pipeline as P
     torch.set_num_threads(2)
     t0 = time.time()
-    vol.reload()
     done = Counter()
     with tempfile.TemporaryDirectory() as tmpdir:
         for c in batch:
@@ -298,17 +294,15 @@ def phira_process(batch: list) -> dict:
                                     'title': c.get('name') or ''}, 'process_error', f'{type(e).__name__}: {e}')
             P._atomic_write(out, (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode())
             done[row['status']] += 1
-    vol.commit()
+    _commit()
     return _done('phira_process', {'counts': dict(done), 't0': t0, 't1': time.time()})
 
 
 # ---------------------------------------------------------------- pass 2
-@app.function(cpu=RES['finalize'][0], memory=RES['finalize'][1] * 1024, timeout=3 * 3600, **FN)
 def finalize(phira_candidates: list, download_status: dict) -> dict:
     import glob
     from beatfcn.ingest import pipeline as P
     t0 = time.time()
-    vol.reload()
     rows = []
     for f in sorted(glob.glob(_p('work', 'rows', 'osu', '*.jsonl'))):
         for line in open(f):
@@ -347,15 +341,13 @@ def finalize(phira_candidates: list, download_status: dict) -> dict:
     stamps = {r['chart_id']: {k: r.get(k) for k in ('split', 'song_group', 'offset_decision', 'offset_disagreement',
                                                     'timing_unreliable', 'quarantined', 'quarantine_reasons', 'kept')}
               for r in rows if r['status'] == 'parsed'}
-    vol.commit()
+    _commit()
     return _done('finalize', {'stats': stats, 'stamps': stamps, 't0': t0, 't1': time.time()}, n=len(rows))
 
 
-@app.function(cpu=RES['stamp'][0], memory=RES['stamp'][1] * 1024, timeout=3600, max_containers=64, **FN)
 def stamp(items: list) -> dict:
     from beatfcn.ingest import pipeline as P
     t0 = time.time()
-    vol.reload()
     n = miss = 0
     for cid, st in items:
         src, nid = cid.split(':', 1)
@@ -370,21 +362,19 @@ def stamp(items: list) -> dict:
         d['ingest'] = st
         P._atomic_write(p, json.dumps(d, ensure_ascii=False, separators=(',', ':')).encode())
         n += 1
-    vol.commit()
+    _commit()
     return _done('stamp', {'stamped': n, 'missing': miss, 't0': t0, 't1': time.time()})
 
 
-@app.function(cpu=RES['volume_usage'][0], memory=RES['volume_usage'][1] * 1024, timeout=3600, **FN)
 def volume_usage() -> dict:
     t0 = time.time()
-    vol.reload()
     removed = 0
     for dp, _, fs in os.walk(ROOT):   # runs only after every writer stage has finished
         for f in fs:
             if f.endswith('.part'):
                 os.unlink(os.path.join(dp, f))
                 removed += 1
-    vol.commit()
+    _commit()
     use = {}
     for dp, _, fs in os.walk(ROOT):
         rel = os.path.relpath(dp, ROOT).split(os.sep)
@@ -409,40 +399,42 @@ def _acct(name, results):
             'cost_usd': round(secs * (cpu * PRICE_CPU + mem * PRICE_MEM), 3), 'cpu': cpu, 'mem_gib': mem}
 
 
-@app.function(cpu=RES['run_all'][0], memory=RES['run_all'][1] * 1024, timeout=24 * 3600, nonpreemptible=True, **FN)
-async def run_all(cands: list, shards: list) -> dict:
-    import asyncio
-    from collections import Counter
+def run_all(cands: list, shards: list, workers: int = 4) -> dict:
+    """Same stage graph as the Modal orchestrator, bounded by local threads."""
     T0 = time.time()
     stages, errors = {}, []
     os.makedirs(_p('manifest'), exist_ok=True)
     with open(_p('manifest', 'phira_candidates.jsonl'), 'w') as f:
         for c in cands:
             f.write(json.dumps(c, ensure_ascii=False) + '\n')
-    await vol.commit.aio()
 
-    async def osu_stage():
+    def osu_stage():
         t = time.time()
         res = []
-        async for r in osu_shard.map.aio(shards, return_exceptions=True):
-            if isinstance(r, BaseException):
-                errors.append(f'osu_shard: {r!r}'[:300])
-            else:
-                res.append(r)
-                print(f'[osu] shard {r["shard"]} done ({len(res)}/{len(shards)})', flush=True)
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [pool.submit(osu_shard, i) for i in shards]
+            for fut in futures:
+                try:
+                    r = fut.result()
+                    res.append(r)
+                    print(f'[osu] shard {r["shard"]} done ({len(res)}/{len(shards)})', flush=True)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f'osu_shard: {exc!r}'[:300])
         stages['osu_shard'] = {**_acct('osu_shard', res), 'wall_s': round(time.time() - t),
                                'failed_shards': len(shards) - len(res),
                                'skipped': sum(bool(r.get('skipped')) for r in res)}
 
     dl_status = {}
 
-    async def phira_stage():
+    def phira_stage():
         t = time.time()
         batches = [cands[k:k + 50] for k in range(0, len(cands), 50)]
         res = []
-        async for r in phira_download.map.aio(batches, return_exceptions=True):
-            if isinstance(r, BaseException):
-                errors.append(f'phira_download: {r!r}'[:300])
+        for batch in batches:
+            try:
+                r = phira_download(batch)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f'phira_download: {exc!r}'[:300])
                 continue
             res.append(r)
             for it in r['items']:
@@ -460,26 +452,32 @@ async def run_all(cands: list, shards: list) -> dict:
         t = time.time()
         ok = [c for c in cands if dl_status.get(str(c['id'])) in ('downloaded', 'cached')]
         res = []
-        async for r in phira_process.map.aio([ok[k:k + 25] for k in range(0, len(ok), 25)], return_exceptions=True):
-            if isinstance(r, BaseException):
-                errors.append(f'phira_process: {r!r}'[:300])
-            else:
-                res.append(r)
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [pool.submit(phira_process, ok[k:k + 25]) for k in range(0, len(ok), 25)]
+            for fut in futures:
+                try:
+                    res.append(fut.result())
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f'phira_process: {exc!r}'[:300])
         stages['phira_process'] = {**_acct('phira_process', res), 'wall_s': round(time.time() - t),
                                    'counts': dict(sum((Counter(r['counts']) for r in res), Counter()))}
         print(f'[phira] processed {stages["phira_process"]["counts"]}', flush=True)
 
-    await asyncio.gather(osu_stage(), phira_stage())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_osu = pool.submit(osu_stage)
+        f_phira = pool.submit(phira_stage)
+        f_osu.result()
+        f_phira.result()
     t = time.time()
-    fin = await finalize.remote.aio(cands, dl_status)
+    fin = finalize(cands, dl_status)
     stages['finalize'] = {**_acct('finalize', [fin]), 'wall_s': round(time.time() - t)}
     t = time.time()
     items = list(fin['stamps'].items())
-    res = [r async for r in stamp.map.aio([items[k:k + 300] for k in range(0, len(items), 300)])]
+    res = [stamp(items[k:k + 300]) for k in range(0, len(items), 300)]
     stages['stamp'] = {**_acct('stamp', res), 'wall_s': round(time.time() - t),
                        'stamped': sum(r['stamped'] for r in res), 'missing': sum(r['missing'] for r in res)}
     t = time.time()
-    vu = await volume_usage.remote.aio()
+    vu = volume_usage()
     stages['volume_usage'] = {**_acct('volume_usage', [vu]), 'wall_s': round(time.time() - t)}
     stages['run_all'] = {**_acct('run_all', [{'t0': T0, 't1': time.time()}]), 'wall_s': round(time.time() - T0)}
     stats = fin['stats']
@@ -492,21 +490,24 @@ async def run_all(cands: list, shards: list) -> dict:
     stats['recorded_cost_all_invocations'] = rec
     stats['total_container_hours'] = round(sum(s['container_hours'] for s in stages.values()), 3)
     stats['total_cost_usd_estimate'] = round(sum(s['cost_usd'] for s in stages.values()), 2)
-    stats['cost_note'] = ('sum over inputs of (cpu*$0.0000131/core-s + GiB*$0.00000222/s) at the reserved size; '
-                          'excludes container start-up and <=10 s idle scale-down per container')
+    stats['cost_note'] = ('legacy Modal price formula kept for comparison only; local runs cost no Modal credit')
     stats['errors'] = errors
     stats['wall_clock_s'] = round(time.time() - T0)
     with open(_p('manifest', 'stats.json'), 'w') as f:
         json.dump(stats, f, ensure_ascii=False, indent=1)
-    await vol.commit.aio()
+    _commit()
     return stats
 
 
-@app.local_entrypoint()
-def main(osu_shards: str = '', phira_limit: int = 0, out: str = 'reports/ingest_stats.json'):
+def run(data_root='/data', osu_shards='', phira_limit=0, out=None, workers=4):
+    """Local entry: ingest the corpus under ``data_root`` and write a stats JSON."""
     from beatfcn.train.data import selected_for_training
+    set_root(data_root)
+    cands_path = os.path.join(data_root, 'phira_all_charts.jsonl')
+    if not os.path.exists(cands_path):
+        cands_path = 'phira_all_charts.jsonl'
     cands = []
-    with open('phira_all_charts.jsonl') as f:
+    with open(cands_path) as f:
         for line in f:
             r = json.loads(line)
             if selected_for_training(dict(r, source='phira', difficulty_label=r.get('level'))):
@@ -517,9 +518,11 @@ def main(osu_shards: str = '', phira_limit: int = 0, out: str = 'reports/ingest_
         cands = cands[:phira_limit]
     shards = [int(x) for x in osu_shards.split(',')] if osu_shards else list(range(N_OSU_SHARDS))
     print(f'phira candidates {len(cands)}, osu shards {len(shards)}')
-    stats = run_all.remote(cands, shards)
+    stats = run_all(cands, shards, workers=workers)
+    out = out or os.path.join(data_root, 'manifest', 'stats.json')
     os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     with open(out, 'w') as f:
         json.dump(stats, f, ensure_ascii=False, indent=1)
     print(json.dumps({k: stats[k] for k in ('total_container_hours', 'total_cost_usd_estimate', 'wall_clock_s',
                                             'errors')}, indent=1))
+    return stats

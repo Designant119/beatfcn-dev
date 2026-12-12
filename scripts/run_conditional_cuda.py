@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from beatfcn.cloud.gpu_util import GpuUtil
+from beatfcn.data_prep.gpu_util import GpuUtil
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.model.full_event_codec import EventRequest, encode_events, teacher_sequence
 from beatfcn.model.full_event_generate import generate_batch, _EagerStep

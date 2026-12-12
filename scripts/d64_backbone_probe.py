@@ -9,7 +9,7 @@ import time
 import torch
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
 from beatfcn.model.full_event_codec import BOS, EventRequest, EventVocabulary
-from beatfcn.cloud.gpu_util import GpuUtil
+from beatfcn.data_prep.gpu_util import GpuUtil
 from scripts.probe_full_event_model import load_batch, metrics, generate
 
 
