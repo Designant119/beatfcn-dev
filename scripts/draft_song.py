@@ -748,9 +748,10 @@ def parse_args(argv=None):
     p.add_argument('--seed', type=int, default=0, help='samples use seeds seed..seed+N-1')
     p.add_argument('--device', choices=('cuda', 'mps', 'cpu'), help='default: cuda, else mps, else cpu')
     p.add_argument('--token-cap', type=int, default=4096,
-                   help='token cap per core; a long phrase needs more (default 4096 fits ~8 s at product density)')
+                   help='token cap per core; a long phrase needs more (4096 covers the product density '
+                        'at the legacy 8 s core, not at 49 s)')
     p.add_argument('--history-reference', action='store_true',
-                   help="each core sees the model's own previous 8 s (history_context-trained models only)")
+                   help="each core sees the model's own previous core (history_context-trained models only)")
     p.add_argument('--weights', choices=('auto', 'ema', 'raw'), default='auto', help='training checkpoints')
     p.add_argument('--plan', type=Path, help='training plan of a checkpoint (mel_normalization, counterfactual_cell_us)')
     p.add_argument('--mel-stats', type=Path, help='train-only mel statistics file (sha256 checked when declared)')
