@@ -320,7 +320,6 @@ def fit_core_to_memory(core_us, *, params=None, reserve=0.95):
     budget = eff * reserve
     if need <= budget:
         return core_us, dict(base, capped=False, swapped=bool(need > avail * reserve))
-    budget = budget
     a = 16 * 4 / 1e9                                  # local^2 term: heads * fp32
     b = (1024 * 2 * 16 * 2 + 4096 * 4 * 2) / 1e9      # local term: KV cache + FFN
     c = weights - budget
