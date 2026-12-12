@@ -108,13 +108,13 @@ class LocalEventPanel:
             self.sequence.append(teacher_sequence(tokens,request))
 
     @lru_cache(maxsize=6)
-    def _audio(self,sha,c0,duration):
+    def _audio(self,sha,c0,end_us,duration):
         layers=(9,16,24)
         base=self.root/'inputs/r09_positive_pairs/taps/v4_i8_L9-16-24'/sha
         raw=[np.load(base/f'L{l}.npy',mmap_mode='r') for l in layers]
-        lo,hi=max(0,c0//40_000-100),min(len(raw[0]),c0//40_000+300)
+        lo,hi=max(0,c0//40_000-100),min(len(raw[0]),end_us//40_000+100)
         mel=np.load(self.root/'inputs/d65_local/mel10'/(sha+'.npy'),mmap_mode='r')
-        if (c0+8_000_000)>min(duration,len(mel)*10_000):
+        if end_us>min(duration,len(mel)*10_000):
             raise ValueError('Requested target extends beyond existing mel coverage')
         local=np.stack([np.asarray(x[lo:hi],np.float32)*self.scales[f'scale_{l}'] for x,l in zip(raw,layers)])
         summary=self.root/'inputs/d65_local/song_summary'/(sha+'.npz')
@@ -126,7 +126,7 @@ class LocalEventPanel:
 
     def row(self,index,*,controls=None):
         r=self.records[index];q=r['request']
-        audio=self._audio(r['audio_sha256'],q['start_us'],q['duration_us'])
+        audio=self._audio(r['audio_sha256'],q['start_us'],q['end_us'],q['duration_us'])
         ref=np.zeros((1,len(REFERENCE_COLUMNS)),np.float32);ref[0,1]=(q['end_us']-q['start_us'])/1_200_000_000
         ref[0,REFERENCE_COLUMNS.index('unknown_region')]=1
         return dict(inputs={**audio,'reference':ref,'reference_times':np.zeros(1,np.float32),

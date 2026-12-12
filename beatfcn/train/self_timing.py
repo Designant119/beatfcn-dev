@@ -127,9 +127,11 @@ def load_head(path, device):
     return head.to(device).eval()
 
 
-def song_phases(model, head, features, audio_sha256, mode, duration_us, device, *, core_us=8_000_000, batch=16):
-    """Cold encode every 8 s core of a song; (times_s [T], pred [T, 8]) for the valid 10 ms frames."""
+def song_phases(model, head, features, audio_sha256, mode, duration_us, device, *, core_us=None, batch=16):
+    """Cold encode every core of a song; (times_s [T], pred [T, 8]) for the valid 10 ms frames."""
     import torch
+    from beatfcn.model import features as FE
+    core_us = FE.CORE_US if core_us is None else core_us
     from beatfcn.model.full_event_codec import EventRequest, encode_events, teacher_sequence
     from beatfcn.train.counterfactual_exposure import unconditional_inputs
     from beatfcn.train.local_panel import collate
