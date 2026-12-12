@@ -2,6 +2,7 @@
 from dataclasses import asdict
 from functools import partial
 import heapq
+import os
 import time
 
 import torch
@@ -48,6 +49,20 @@ SCHEDULERS = ('legacy', 'grouped', 'continuous')
 # the earliest songs are in flight and a partial run still yields complete consensus for early songs.
 GROUP_WINDOW_BATCHES = 2
 FIRST_CORE_TOKENS = 270  # median tokens per core, the sort key of a core with no previous core
+
+
+def _token_budget(token_cap, requests):
+    """Per-core token ceiling: the caller's cap, raised to fit a widened core.
+
+    A widened core needs proportionally more tokens (~10 per 40 ms cell is a safe
+    ceiling), so the automatic raise keeps a long phrase from being truncated.
+    ``BEATFCN_TOKEN_CAP_STRICT=1`` keeps the caller's cap verbatim so a test can
+    drive the truncation path.
+    """
+    if os.environ.get('BEATFCN_TOKEN_CAP_STRICT') == '1':
+        return token_cap
+    need = max(int(round((r.end_us - r.start_us) / FE.CELL_US)) * 10 for r in requests)
+    return max(token_cap, need)
 
 
 def _check_rollout_request(model, songs, batch_size):
@@ -357,9 +372,8 @@ def _rollout(model, features, states, row_seeds, *, device, batch_size, token_ca
                 raise ValueError('on_core_inputs returned a different batch size')
         tick = time.monotonic()
         if row_seeds is None:
-            # A widened core needs proportionally more tokens: ~10 per 40 ms cell is a safe ceiling.
-            need = max(int(round((r.end_us - r.start_us) / FE.CELL_US)) * 10 for r in requests)
-            predictions = generator(model, inputs, requests, max(token_cap, need), deadline=deadline, **extra)
+            predictions = generator(model, inputs, requests, _token_budget(token_cap, requests),
+                                    deadline=deadline, **extra)
         else:
             predictions = generator(model, inputs, requests, token_cap, deadline=deadline,
                                     row_seeds=[row_seeds[id(state)] for state in batch], **extra)
@@ -392,7 +406,8 @@ def _rollout_continuous(model, features, states, row_seeds, *, device, batch_siz
         by_song.setdefault(state['audio_sha256'], []).append(state)
     waiting = [rank for rank, s in enumerate(states) if not s['complete'] and s['failure'] is None]
     # The seat table fixes one ceiling for the whole run: size it to the widened core.
-    seats_cap = max(token_cap, int(round(FE.CORE_US / FE.CELL_US)) * 10)
+    seats_cap = (token_cap if os.environ.get('BEATFCN_TOKEN_CAP_STRICT') == '1'
+                 else max(token_cap, int(round(FE.CORE_US / FE.CELL_US)) * 10))
     decoder = ContinuousDecoder(model, max(1, min(batch_size, len(waiting))), seats_cap, **spec)
     # Seats may wait a few steps so refills encode together; costs about 1% occupancy on saved token counts.
     refill_batch = max(1, decoder.seats//20)
