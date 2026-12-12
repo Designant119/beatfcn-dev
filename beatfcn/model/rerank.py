@@ -102,7 +102,6 @@ def select_best(predictions, request, **kwargs):
 
 
 # ---------------------------------------------------------------- whole song
-CORE_US = 8_000_000
 
 
 class _Span:
@@ -113,9 +112,6 @@ class _Span:
 
 
 def score_song(state, *, weights=None, core_us=None):
-    if core_us is None:
-        from beatfcn.model import features as FE
-        core_us = FE.CORE_US
     """Reference-free whole-song score of one rollout state (``generate_complete_songs`` song).
 
     Per-SONG, not per-core, selection: cores are chained (a hold started in core
@@ -128,6 +124,9 @@ def score_song(state, *, weights=None, core_us=None):
     weight for every core that was never generated. Reads only the state's
     descriptor, generated events and probes -- never a human target.
     """
+    if core_us is None:
+        from beatfcn.model import features as FE
+        core_us = FE.CORE_US
     w = dict(DEFAULT_WEIGHTS, **(weights or {}))
     events = state.get('events') or []
     cores = state.get('cores') or []
