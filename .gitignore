@@ -25,3 +25,6 @@ data/
 包说明-先看我.txt
 # 试验产物（chart.json 那类，体积大且可重新生成）
 artifacts/
+
+# 云端训练日志（新入口 scripts/cloud_train_entry.py）
+logs/
