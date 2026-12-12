@@ -86,7 +86,9 @@ def encode_controls(mode, bands, scope, *, origin_us, values=None):
             if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
                 raise ValueError(f'Invalid exact value for {field}')
             top = C.BAND_EDGES[field][-1]
-            encoded = math.log1p(value) / math.log1p(top) if top > 1.0 else min(value, 1.0)
+            # Both branches must land in 0..1: the table maximum is the top of the
+            # range the model was trained on, so anything above it is clamped to 1.
+            encoded = min(math.log1p(value) / math.log1p(top), 1.0) if top > 1.0 else min(value, 1.0)
             out[i, :2] = encoded
             out[i, 2] = 1
     return out
