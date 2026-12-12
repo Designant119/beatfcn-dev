@@ -23,6 +23,7 @@ def song_summary(layer24, scale):
 
 
 def feature_window(layers, scales, mel, summary, samples, start_us, end_us):
+    from beatfcn.model import features as FE
     if not 0 <= start_us < end_us or end_us*SR > samples*1_000_000:
         raise ValueError('Requested target is outside decoded music')
     legacy_cells = samples//CELL_SAMPLES
@@ -31,7 +32,12 @@ def feature_window(layers, scales, mel, summary, samples, start_us, end_us):
     frames = (samples+CELL_SAMPLES-1)//CELL_SAMPLES*4
     if mel.shape != (frames, 128):
         raise ValueError('Complete mel does not cover the padded final cell')
-    lo, nominal_hi = max(0, start_us//40_000-100), start_us//40_000+300
+    # Context is one core plus the 4 s halo on each side, in 40 ms cells. Read the core
+    # live: the legacy +300 bound rejected every request longer than 12 s, which is
+    # exactly what a phrase-cut tape produces.
+    halo = FE.HALO_US // 40_000
+    core = -(-FE.CORE_US // 40_000)
+    lo, nominal_hi = max(0, start_us//40_000-halo), start_us//40_000+core+halo
     hi = min(legacy_cells, nominal_hi)
     if hi <= lo or end_us > nominal_hi*40_000:
         raise ValueError('Request exceeds the fixed audio context')
