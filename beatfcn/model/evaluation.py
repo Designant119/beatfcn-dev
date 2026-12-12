@@ -72,7 +72,7 @@ def legality_issues(request, additions, *, placement=False):
     return issues
 
 
-def generate_song(model, sample, song, *, line_index=None, seed=0, device='cpu', greedy=False,
+def generate_song(model, sample, song, *, segments=(), line_index=None, seed=0, device='cpu', greedy=False,
                   core_generator=generate_core, deadline=None, stage_a_arm=None, spatial_context=None):
     """Roll every editable core, carrying only the model's own prior predictions.
 
@@ -95,22 +95,28 @@ def generate_song(model, sample, song, *, line_index=None, seed=0, device='cpu',
         if req['mode']=='phira' and not line_index:
             line_index={'0':0}
     generated, cores, failure = [], [], None
-    for c0 in range(0, req['audio_duration_us'], F.CORE_US):
-        if not any(r['state']=='editable' and r['start_us'] < c0+F.CORE_US and c0 < r['end_us'] for r in req['regions']):
+    bounds = sorted(int(b) for b in (segments or ()) if 0 < int(b) < req['audio_duration_us'])
+    c0 = 0
+    while c0 < req['audio_duration_us']:
+        # Cut at the next phrase boundary when one is supplied; otherwise every CORE_US.
+        nxt = next((b for b in bounds if b > c0), None)
+        c1 = min(nxt if nxt is not None else c0 + F.CORE_US, req['audio_duration_us'])
+        if not any(r['state']=='editable' and r['start_us'] < c1 and c0 < r['end_us'] for r in req['regions']):
+            c0 = c1
             continue
         live=replace(sample, hidden=tuple(generated), model_view=ModelView(req['mode'],(),(),()))
         try:
             if deadline is not None and time.perf_counter() >= deadline:
                 raise ValueError('generation_deadline')
             ex=F.build_core(live, observed, c0, req['audio_duration_us'], line_index=line_index,
-                            stage_a_arm=stage_a_arm, spatial_context=spatial_context)
+                            stage_a_arm=stage_a_arm, spatial_context=spatial_context, core_us=c1 - c0)
             holds,runs,heads=core_context(live,ex,line_index)
             diagnostics={}
             groups=core_generator(model, ex, song, holds, runs, heads, seed=seed+c0//F.CORE_US,
                                   device=device, greedy=greedy, diagnostics=diagnostics,
                                   **({'deadline':deadline} if deadline is not None else {}))
             times=[g['t_rel_us'] for g in groups]
-            if any(b<=a for a,b in zip(times,times[1:])) or any(not 0<=t<F.CORE_US for t in times):
+            if any(b<=a for a,b in zip(times,times[1:])) or any(not 0<=t<c1 - c0 for t in times):
                 raise ValueError('nonmonotonic_or_out_of_core_groups')
             if any(not g['notes'] for g in groups):
                 raise ValueError('empty_group')
@@ -123,6 +129,7 @@ def generate_song(model, sample, song, *, line_index=None, seed=0, device='cpu',
         except (F.SkipExample, ValueError, KeyError, IndexError) as exc:
             failure={'c0_us':c0,'reason':f'{type(exc).__name__}:{exc}'}
             break
+        c0 = c1
     issues=legality_issues(req, generated, placement=model.c.phira_location)
     return {'events':generated,'cores':cores,'complete':failure is None,'failure':failure,
             'legality':issues,'placement_checked':req['mode']=='mania_4k' or model.c.phira_location}

@@ -56,7 +56,7 @@ def generate_core(model: P1Model, ex: FE.CoreExample, song, observed_holds, runs
                      'proposed_by_type': [0] * 4, 'emitted_by_type': [0] * 4,
                      'hold_end_success': 0, 'hold_end_failures': {}, 'hold_to_tap': 0,
                      'hold_stopped_group': 0, 'empty_group_attempts': 0}
-    for _ in range(FE.MAX_GROUPS):
+    for _ in range(FE.max_groups()):
         if deadline is not None and time.perf_counter() >= deadline:
             timed_out = True
             break

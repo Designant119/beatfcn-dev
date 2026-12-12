@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from . import features as F
-from .batch import CORE_CELLS, MS_PER_CELL, collate
+from .batch import MS_PER_CELL, collate
 from .generation_batch import GenerationBatch
 from .p1 import NEG, _ms_floor
 
@@ -74,14 +74,15 @@ def decisions(model, bt, hrow, pointer, group, row):
 
     h0 = F.HALO_US//F.CELL_US
     qa = model.q_a(hrow).float()
-    cells = pointer[:,h0:h0+CORE_CELLS].float()
+    n_cells = bt['bin_ok'].shape[1] * F.BIN_US // F.CELL_US
+    cells = pointer[:,h0:h0+n_cells].float()
     audio = torch.logsumexp(torch.einsum('byp,bcnp->bycn',qa,cells)/math.sqrt(qa.shape[-1]),-1)[0,0]
-    cell_ms = torch.arange(CORE_CELLS,device=dev)*MS_PER_CELL+MS_PER_CELL//2
+    cell_ms = torch.arange(n_cells,device=dev)*MS_PER_CELL+MS_PER_CELL//2
     bucket = (torch.log2((cell_ms[None,None]-_ms_floor(previous)[...,None]).clamp_min(0)/10+1)*6).long().clamp(max=63)
     relative = model.rel_bias(bucket).squeeze(-1)[0,0]
-    state_bias = model.state_bias(bt['cell_state'][:,h0:h0+CORE_CELLS]).squeeze(-1)[0]
+    state_bias = model.state_bias(bt['cell_state'][:,h0:h0+n_cells]).squeeze(-1)[0]
     kernel = model._kernel(bt['prev_onsets'][:,row:row+1],cell_ms.float()[None,None]/1000)[0,0]
-    if not torch.allclose(audio+relative+state_bias+kernel,logits[0,0,1:1+CORE_CELLS].float(),atol=1e-4,rtol=1e-4):
+    if not torch.allclose(audio+relative+state_bias+kernel,logits[0,0,1:1+n_cells].float(),atol=1e-4,rtol=1e-4):
         raise ValueError('pointer decomposition does not match real head')
     target = 1+group['t_rel_us']//F.CELL_US
     selected = int(time_prob.argmax())
