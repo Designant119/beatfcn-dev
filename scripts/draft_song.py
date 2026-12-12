@@ -633,8 +633,8 @@ def style_values(args):
     if peak is not None:
         if PEAK_FIELD not in C.MODE_FIELDS[args.mode]:
             raise SystemExit(f'--peak-density is not a control of mode {args.mode}')
-        if peak < 0:
-            raise SystemExit('--peak-density must be >= 0')
+        if not math.isfinite(peak) or peak < 0:
+            raise SystemExit('--peak-density must be a finite number >= 0')
         values[PEAK_FIELD] = float(peak)
     return values
 
@@ -682,6 +682,8 @@ def condition_request(args, model, cell_us):
         source = PRESET_SOURCE
     else:
         density = float(args.density)
+        if not density >= 0:
+            raise SystemExit('--density must be >= 0')
         record = dict(label='charter_intent_density', density=density)
         source = 'user: constant heads/s for every core'
     guidance = None if args.guidance is None or float(args.guidance) == 1. else float(args.guidance)
