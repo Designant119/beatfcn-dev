@@ -145,12 +145,12 @@ class BestOfTests(unittest.TestCase):
                     cores=[core(0, 8_000_000), core(8_000_000, 16_000_000)])
         cluster = dict(full, events=[tap(0), tap(10_000), tap(20_000)])
         broken = dict(full, complete=False, failure='core_token_limit', events=[tap(0)], cores=[core(0, 8_000_000, False)])
-        best, scores, parts = select_best_song([broken, cluster, full])
+        best, scores, parts = select_best_song([broken, cluster, full], core_us=8_000_000)
         self.assertEqual(best, 2)
         self.assertEqual(parts[0]['missing_cores'], 1)
         self.assertLess(scores[0], scores[2]-10)
-        self.assertEqual(select_best_song([full, dict(full)])[0], 0)
-        self.assertEqual(score_song(full)[1]['onset_term_cores'], 0)
+        self.assertEqual(select_best_song([full, dict(full)], core_us=8_000_000)[0], 0)
+        self.assertEqual(score_song(full, core_us=8_000_000)[1]['onset_term_cores'], 0)
 
     def test_three_readouts_share_machinery_and_oracle_uses_cer(self):
         song = dict(song_id='mania_4k:x', mode='mania_4k', duration_us=10_000_000)
