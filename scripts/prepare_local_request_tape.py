@@ -31,10 +31,12 @@ def requests_for_chart(events, mode, duration_us, split, bounds=()):
     heads = np.array([e.onset_us for e in events], np.int64)
     tokens, rows = [], []
     token_offset = 0
-    core_us = int(os.environ.get('BEATFCN_CORE_US', 8_000_000))
+    # No cap by default: a phrase is as long as the music says. A cap only exists
+    # when BEATFCN_CORE_US is exported explicitly (memory-limited runs).
+    core_us = int(os.environ['BEATFCN_CORE_US']) if os.environ.get('BEATFCN_CORE_US') else 0
     edges = [0, *[int(b) for b in (bounds or ()) if 0 < int(b) < duration_us], duration_us]
     for start, end in zip(edges, edges[1:]):
-        if end - start > core_us:
+        if core_us and end - start > core_us:
             # Never emit a request longer than the model's core.
             cuts = list(range(start, end, core_us)) + [end]
             spans = list(zip(cuts, cuts[1:]))

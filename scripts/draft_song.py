@@ -349,45 +349,11 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phr
     pass is the expensive half; re-picking is free, so a memory-capped run still cuts on musical
     changes rather than on a metronome.
     """
-    import numpy as np
-    from beatfcn.audio.phrases import pool_features, self_similarity, foote_novelty, pick_boundaries
-    folder = Path(features_dir) / 'features' / audio_sha
-    l12 = np.load(folder / 'L12.npy', mmap_mode='r', allow_pickle=False)
-    l23 = np.load(folder / 'L23.npy', mmap_mode='r', allow_pickle=False)
-    times = np.load(folder / 'times_s.npy', allow_pickle=False)
-    n = min(l12.shape[0], l23.shape[0], times.shape[0])
-    layers = np.stack([np.asarray(l12[:n], dtype=np.float32),
-                       np.asarray(l23[:n], dtype=np.float32)])
-    x = pool_features(layers, stride=args.phrase_stride)
-    ssm = self_similarity(x)
-    nov = foote_novelty(ssm, radius=args.phrase_radius, sigma=args.phrase_sigma)
-    frame_s = times[np.arange(x.shape[0]) * args.phrase_stride]
-
-    count, gap, refinements = args.phrase_count, args.phrase_gap, 0
-    bounds, longest = [], duration_us
-    for _ in range(8):
-        bounds = pick_boundaries(nov, frame_s, min_gap_s=gap, max_count=count)
-        edges = [0.0] + bounds + [duration_us / 1e6]
-        longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
-        if max_phrase_us is None or longest * 1e6 <= max_phrase_us:
-            break
-        # Not enough boundaries, or they are too close together to help: loosen both.
-        count, gap = int(count * 1.6) + 2, max(1.5, gap * 0.75)
-        refinements += 1
-    bounds_us = [int(round(t * 1e6)) for t in bounds if 0 < t * 1e6 < duration_us]
-    edges = [0.0] + bounds + [duration_us / 1e6]
-    record = dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
-                  stride=args.phrase_stride, radius_frames=args.phrase_radius, sigma=args.phrase_sigma,
-                  min_gap_s=gap, max_count=count, refinements=refinements,
-                  longest_phrase_s=round(longest, 2),
-                  pooled_frames=int(x.shape[0]), bounds_s=[round(t, 3) for t in bounds],
-                  bounds_us=bounds_us,
-                  segments_s=[[round(edges[i], 3), round(edges[i + 1], 3)] for i in range(len(edges) - 1)],
-                  lengths_s=[round(edges[i + 1] - edges[i], 2) for i in range(len(edges) - 1)])
-    if refinements:
-        record['refine_reason'] = (f'refined {refinements}x to keep every phrase under '
-                                   f'{max_phrase_us/1e6:.1f}s (memory cap)')
-    return bounds_us, record
+    from beatfcn.audio.phrases import bounds_from_features
+    return bounds_from_features(
+        features_dir, audio_sha, duration_us,
+        stride=args.phrase_stride, radius_frames=args.phrase_radius, sigma=args.phrase_sigma,
+        count=args.phrase_count, gap=args.phrase_gap, max_phrase_us=max_phrase_us)
 
 
 def resolve_mert_source(arg, root=ROOT):

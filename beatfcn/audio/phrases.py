@@ -101,3 +101,54 @@ def mert_phrase_bounds_s(wave, *, mert, sr, stride=4, radius_frames=25, sigma=8.
                              rel_threshold=rel_threshold)
     return bounds, dict(stride=stride, radius_frames=radius_frames, sigma=sigma,
                         pooled_frames=int(x.shape[0]), novelty=nov, times_s=frame_s)
+
+
+def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radius_frames=25,
+                         sigma=8.0, count=10, gap=6.0, max_phrase_us=None, max_rounds=8):
+    """Phrase boundaries (us) from an existing MERT feature cache; no encoder pass.
+
+    Same recipe as the decode-time path (L12+L23 -> mean -> mean-pool -> cosine SSM ->
+    Foote checkerboard), so a training tape and a decode agree on where a phrase starts.
+    ``max_phrase_us`` re-picks from the SAME novelty curve with more cuts and a tighter gap.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    folder = Path(features_dir) / 'features' / audio_sha
+    l12 = np.load(folder / 'L12.npy', mmap_mode='r', allow_pickle=False)
+    l23 = np.load(folder / 'L23.npy', mmap_mode='r', allow_pickle=False)
+    times = np.load(folder / 'times_s.npy', allow_pickle=False)
+    n = min(l12.shape[0], l23.shape[0], times.shape[0])
+    layers = np.stack([np.asarray(l12[:n], dtype=np.float32),
+                       np.asarray(l23[:n], dtype=np.float32)])
+    x = pool_features(layers, stride=stride)
+    ssm = self_similarity(x)
+    nov = foote_novelty(ssm, radius=radius_frames, sigma=sigma)
+    frame_s = times[np.arange(x.shape[0]) * stride]
+
+    picks, gap_used, refinements = [], gap, 0
+    longest = duration_us / 1e6
+    for _ in range(max_rounds):
+        picks = pick_boundaries(nov, frame_s, min_gap_s=gap_used, max_count=count)
+        edges = [0.0] + picks + [duration_us / 1e6]
+        longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
+        if max_phrase_us is None or longest * 1e6 <= max_phrase_us:
+            break
+        count, gap_used = int(count * 1.6) + 2, max(1.5, gap_used * 0.75)
+        refinements += 1
+    bounds_s = [float(t) for t in picks if 0 < t * 1e6 < duration_us]
+    edges = [0.0] + bounds_s + [duration_us / 1e6]
+    record = dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
+                  stride=stride, radius_frames=radius_frames, sigma=sigma,
+                  min_gap_s=gap_used, max_count=count, refinements=refinements,
+                  longest_phrase_s=round(longest, 2), pooled_frames=int(x.shape[0]),
+                  bounds_s=[round(t, 3) for t in bounds_s],
+                  bounds_us=[int(round(t * 1e6)) for t in bounds_s],
+                  segments_s=[[round(edges[i], 3), round(edges[i + 1], 3)] for i in range(len(edges) - 1)],
+                  lengths_s=[round(edges[i + 1] - edges[i], 2) for i in range(len(edges) - 1)])
+    if refinements:
+        record['refine_reason'] = (f'refined {refinements}x to keep every phrase under '
+                                   f'{max_phrase_us/1e6:.1f}s')
+    return record['bounds_us'], record
