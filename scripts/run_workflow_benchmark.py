@@ -1003,6 +1003,15 @@ def write_json_atomic(path, value):
     os.replace(tmp, path)
 
 
+def _expected_cores(song):
+    """Cores a song will decode: phrase edges when given, each split at the live core."""
+    from beatfcn.model import features as FE
+    d = int(song['duration_us'])
+    edges = [0] + sorted(int(b) for b in (song.get('phrase_bounds') or ())
+                         if 0 < int(b) < d) + [d]
+    return sum(max(1, math.ceil((b - a) / FE.CORE_US)) for a, b in zip(edges, edges[1:]))
+
+
 class ProgressWriter:
     """Incremental results of one run, so power-off or a kill loses at most the rows in flight.
 
@@ -1014,7 +1023,7 @@ class ProgressWriter:
     def __init__(self, out, songs, seeds, *, completed=None, interval_s=20.):
         self.dir, self.interval_s = Path(out), interval_s
         self.lock, self.stop = threading.Lock(), threading.Event()
-        self.total = sum(math.ceil(song['duration_us']/8_000_000) for song in songs) * len(seeds)
+        self.total = sum(_expected_cores(song) for song in songs) * len(seeds)
         self.pairs_total = len(songs) * len(seeds)
         self.written = {key for key, state in (completed or {}).items() if finished_pair(state)}
         self.seen = {key: len(state['cores']) for key, state in (completed or {}).items()}
