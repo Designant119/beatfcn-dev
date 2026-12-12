@@ -976,7 +976,7 @@ def run(args, *, extractor=None, decoder=None):
                 onset='lower median', pattern='majority (ties: earliest sample)',
                 hold_tail='lower median of the voting members',
                 overlap='mania: holds containing a later same-lane head dropped (head kept as tap)'),
-            token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=64,
+            token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=batch_size,
             max_wall_s=14400., history_reference=bool(args.history_reference), device=device,
             generation_loop=dict(fast=bool(FAST_DEFAULT and fast_supported(model)),
                                  cuda_graph=bool(CUDA_GRAPH_DEFAULT and device == 'cuda')),
