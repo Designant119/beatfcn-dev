@@ -150,12 +150,12 @@ class SongInfo:
         return SongInfo(key, song.taps[tap].shape[0], song.summary.shape[0])
 
 
-def stream_crop(n_cells: int, song_cell0: int, C: int):
+def stream_crop(n_cells: int, song_cell0: int, C: int, local_cells: int = F.LOCAL_CELLS):
     """Song-stream window of C cells: the whole song when it fits, else C cells centred on the core,
     aligned to block boundaries. Returns (start cell, valid cells)."""
     if n_cells <= C:
         return 0, n_cells
-    centre = song_cell0 + F.LOCAL_CELLS // 2
+    centre = song_cell0 + local_cells // 2
     start = min(max(centre - C // 2, 0), n_cells - C)
     start -= start % F.BLOCK_CELLS
     return start, min(C, n_cells - start)
@@ -167,6 +167,11 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
     uses to fill the audio tensors on any device from resident song caches. Workers run this; the audio
     never crosses process boundaries."""
     B = len(examples)
+    # One core length per batch: examples carry their own phrase length, the batch pads to the longest.
+    CU = max([e.core_us or F.CORE_US for e in examples] + [F.CORE_US])
+    LC = (CU + 2 * F.HALO_US) // F.CELL_US
+    CB = CU // F.BIN_US
+    NC = CU // F.CELL_US
     if static is not None and any(e.stage_a_arm is not None for e in examples):
         raise ValueError('Stage A uses eager dynamic batches; static/graph tiers are not yet validated')
     G = _size(max([len(e.groups) for e in examples] + [1]), 'G', static)
@@ -177,12 +182,12 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
     NB = C // F.BLOCK_CELLS
     out = {
         'mode': torch.tensor([e.mode for e in examples]),
-        'audio_valid': torch.zeros(B, F.LOCAL_CELLS, dtype=torch.bool), 'cell_state': torch.zeros(B, F.LOCAL_CELLS, dtype=torch.long),
+        'audio_valid': torch.zeros(B, LC, dtype=torch.bool), 'cell_state': torch.zeros(B, LC, dtype=torch.long),
         'known': torch.zeros(B, K, 9), 'known_valid': torch.zeros(B, K, dtype=torch.bool),
         'refs': torch.zeros(B, R, 9), 'refs_valid': torch.zeros(B, R, dtype=torch.bool),
         'controls': torch.full((B, len(F.CONTROL_FIELDS)), -1, dtype=torch.long),
         'allowed_types': torch.zeros(B, 4, dtype=torch.bool), 'lines': torch.zeros(B, dtype=torch.long),
-        'bin_ok': torch.zeros(B, F.CORE_BINS, 10, dtype=torch.bool),
+        'bin_ok': torch.zeros(B, CB, 10, dtype=torch.bool),
         'copy_t': torch.zeros(B, A), 'copy_valid': torch.zeros(B, A, dtype=torch.bool),
         'right_rows': torch.zeros(B, G + 1, 4),
         'prev_onsets': torch.full((B, G + 1, PREV_ONSETS), NO_ONSET),
@@ -196,23 +201,24 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
         'note_type': torch.zeros(B, G, MAX_NOTES, dtype=torch.long), 'note_lane': torch.full((B, G, MAX_NOTES), -1, dtype=torch.long),
         'note_line': torch.full((B, G, MAX_NOTES), -1, dtype=torch.long), 'note_side': torch.full((B, G, MAX_NOTES), -1, dtype=torch.long),
         'note_x': torch.zeros(B, G, MAX_NOTES), 'note_dur': torch.zeros(B, G, MAX_NOTES),
-        'cell_sel': torch.zeros(B, CORE_CELLS, dtype=torch.long),
+        'cell_sel': torch.zeros(B, NC, dtype=torch.long),
     }
     out['max_notes'] = max([len(tg['notes']) for e in examples for tg in e.groups] + [0])  # host int (unused by the dense decoder)
     from .space import collate_space
     collate_space(examples, out, K, R)
     recipe = {'keys': [i.key for i in infos], 'cell0': [e.song_cell0 for e in examples], 'crops': [],
               'ref_reads': [], 'holds': [], 'taps': tuple(taps), 'top': top_tap, 'Dt': Dt, 'D_sum': D_sum, 'quant': quant,
-              'R': R, 'C': C}
+              'R': R, 'C': C, 'LC': LC}
     hold_index, hold = [], {'block': [], 'cell': [], 'off': [], 'ok_lo': [], 'ok_hi': [], 'onset_us': []}
     hold_prev = []  # per hold: its onset then the most recent earlier onsets (absolute seconds; rhythm kernel)
     blk_arange = np.arange(NB, dtype=np.float64)
     for b, (ex, info) in enumerate(zip(examples, infos)):
-        a, bb = max(ex.song_cell0, 0), min(ex.song_cell0 + F.LOCAL_CELLS, info.n_cells)
+        a, bb = max(ex.song_cell0, 0), min(ex.song_cell0 + LC, info.n_cells)
         out['audio_valid'][b, max(a - ex.song_cell0, 0):max(bb - ex.song_cell0, 0)] = True
-        out['cell_state'][b] = torch.from_numpy(ex.cell_state)
+        cs = torch.from_numpy(ex.cell_state)
+        out['cell_state'][b, :len(cs)] = cs
         # whole-song stream window (the same cells attach_audio copies for the block encoder)
-        start, n_valid = stream_crop(info.n_cells, ex.song_cell0, C)
+        start, n_valid = stream_crop(info.n_cells, ex.song_cell0, C, LC)
         recipe['crops'].append((start, n_valid))
         b0 = start // F.BLOCK_CELLS
         nbv = max(0, min(NB, len(ex.blk_cov) - b0))
@@ -235,20 +241,22 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
         out['controls'][b] = torch.from_numpy(ex.controls)
         out['allowed_types'][b] = torch.from_numpy(ex.allowed_types)
         out['lines'][b] = ex.lines
-        out['bin_ok'][b] = torch.from_numpy(ex.bin_ok)
+        bo = torch.from_numpy(ex.bin_ok)
+        out['bin_ok'][b, :bo.shape[0]] = bo
         out['copy_t'][b, :len(ex.copy_times)] = torch.from_numpy(ex.copy_times / F.SEC).float()
         out['copy_valid'][b, :len(ex.copy_times)] = True
         out['right_rows'][b, :len(ex.right)] = torch.from_numpy(ex.right)
         # selection labels per core cell: any head (target or observed) -> 1; cells outside the audio -> -1
-        lab = torch.zeros(CORE_CELLS, dtype=torch.long)
+        lab = torch.zeros(NC, dtype=torch.long)
         for tg in ex.groups:
             lab[tg['t_rel_us'] // F.CELL_US] = 1
         for row in ex.known:
             t = row[0] * F.SEC
-            if 0 <= t < F.CORE_US and row[7] == 0:
+            if 0 <= t < CU and row[7] == 0:
                 lab[int(t // F.CELL_US)] = 1
         h0 = F.HALO_US // F.CELL_US
-        lab[~out['audio_valid'][b, h0:h0 + CORE_CELLS]] = -1
+        lab[~out['audio_valid'][b, h0:h0 + NC]] = -1
+        lab[len(ex.cell_state):] = -1  # short phrase inside a long batch: padding is never a target
         out['cell_sel'][b] = lab
         # rhythm context per Y row: the most recent onsets among known onsets BEFORE the core and the earlier
         # targets (never a later target; v2.1 §3.3 item 3), most recent first
@@ -257,7 +265,7 @@ def collate_meta(examples: list[F.CoreExample], infos: list[SongInfo], taps: tup
         # sample.generate_core (onsets_abs = targets | observed heads inside the core | holds). Without the
         # observed heads inside the core this side saw a strictly smaller context than serving did, so the
         # rhythm interval kernel was trained and then queried on two different distributions.
-        core_obs = sorted({float(t) for t in ex.known[:, 0] if 0 <= t < F.CORE_US})
+        core_obs = sorted({float(t) for t in ex.known[:, 0] if 0 <= t < CU})
         all_onsets = sorted(set(hist) | set(core_obs) | {tg['t_rel_us'] / F.SEC for tg in ex.groups})
         for i in range(len(ex.groups) + 1):
             recent = hist[-PREV_ONSETS:][::-1]
@@ -458,7 +466,8 @@ def audio_buffers(recipe: dict, B: int, tier: dict, device) -> dict:
     T, Dt, D_sum = len(recipe['taps']), recipe['Dt'], recipe['D_sum']
     tdt = torch.int8 if recipe['quant'] else torch.float32
     dev = torch.device(device)
-    return {'audio': torch.zeros(B, T, F.LOCAL_CELLS, 8, Dt, dtype=tdt, device=dev),
+    lc = recipe.get('LC', F.LOCAL_CELLS)
+    return {'audio': torch.zeros(B, T, lc, 8, Dt, dtype=tdt, device=dev),
             'song_cells': torch.zeros(B, SONG_TAPS, tier['C'] // F.STREAM_STRIDE, 8, Dt, dtype=tdt, device=dev),
             'ref_audio': torch.zeros(B, tier['R'], T, 8, Dt, dtype=tdt, device=dev),
             'hold_blocks': torch.zeros(tier['H'], F.MAX_END_BLOCKS, 8, D_sum, dtype=torch.float16, device=dev),
@@ -479,7 +488,8 @@ def attach_audio(bt: dict, get_song, device='cpu', scales=None, mel=False, out=N
     dev = torch.device(device)
     song_taps = taps[-SONG_TAPS:]
     if out is None:
-        audio = torch.zeros(B, len(taps), F.LOCAL_CELLS, 8, Dt, dtype=tdt, device=dev)
+        lc = r.get('LC', F.LOCAL_CELLS)
+        audio = torch.zeros(B, len(taps), lc, 8, Dt, dtype=tdt, device=dev)
         song_cells = torch.zeros(B, len(song_taps), C // F.STREAM_STRIDE, 8, Dt, dtype=tdt, device=dev)
         ref_audio = torch.zeros(B, R, len(taps), 8, Dt, dtype=tdt, device=dev)
         blocks = torch.zeros(Hp, F.MAX_END_BLOCKS, 8, r['D_sum'], dtype=torch.float16, device=dev)
@@ -491,13 +501,14 @@ def attach_audio(bt: dict, get_song, device='cpu', scales=None, mel=False, out=N
     songs = [get_song(k) for k in r['keys']]
     for b, (song, c0, (start, _)) in enumerate(zip(songs, r['cell0'], r['crops'])):
         for j, l in enumerate(taps):
-            _dslice(song.taps[l], c0, F.LOCAL_CELLS, audio[b, j])
+            _dslice(song.taps[l], c0, lc, audio[b, j])
         for j, l in enumerate(song_taps):
             _dslice_strided(song.taps[l], start, song_cells.shape[2] * F.STREAM_STRIDE, F.STREAM_STRIDE, song_cells[b, j])
     if mel:
-        m = torch.zeros(B, FRAMES_LOCAL, 128, dtype=torch.float16, device=dev)
+        fl = lc * F.FRAMES_PER_CELL
+        m = torch.zeros(B, fl, 128, dtype=torch.float16, device=dev)
         for b, (song, c0) in enumerate(zip(songs, r['cell0'])):
-            _dslice(song.mel10, c0 * F.FRAMES_PER_CELL, FRAMES_LOCAL, m[b])
+            _dslice(song.mel10, c0 * F.FRAMES_PER_CELL, fl, m[b])
         bt['mel'] = m
     for b, grp, lo, hi, rel in r['ref_reads']:
         gi = torch.as_tensor(grp).to(dev, non_blocking=True)

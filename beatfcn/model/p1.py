@@ -872,6 +872,7 @@ class P1Model(nn.Module):
         G = Ny - 1
         dev = h.device
         h0c = FE.HALO_US // FE.CELL_US
+        n_cells = bt['bin_ok'].shape[1] * FE.BIN_US // FE.CELL_US  # batch core length (padded to its longest phrase)
         m = {}
         self._sel_core = None
         if self.c.selection:
@@ -896,7 +897,7 @@ class P1Model(nn.Module):
         has = torch.cat([bt['grp_valid'], torch.zeros(B, 1, dtype=torch.bool, device=dev)], 1)
         copy = torch.cat([bt['grp_copy'], torch.full((B, 1), -1, device=dev)], 1)
         cellx = torch.cat([bt['grp_cell'], torch.zeros(B, 1, dtype=torch.long, device=dev)], 1)
-        tgt = torch.where(has & (copy >= 0), 1 + CORE_CELLS + copy, torch.where(has, 1 + cellx, tgt))
+        tgt = torch.where(has & (copy >= 0), 1 + n_cells + copy, torch.where(has, 1 + cellx, tgt))
         m['time'] = masked_ce(logits, tgt, row_valid, mask, 'time')
         if density_terms is not None:
             from ..train.density import decision_nll
@@ -905,7 +906,7 @@ class P1Model(nn.Module):
         # in-cell offset for free-cell targets; every group slot is computed, padding is masked (static shapes)
         hg = h[:, :G]  # Y row i predicts group i
         free = bt['grp_valid'] & (bt['grp_copy'] < 0)
-        gcell = bt['grp_cell'].clamp(0, CORE_CELLS - 1)
+        gcell = bt['grp_cell'].clamp(0, n_cells - 1)
         tok = self._cell_tokens(ptr_audio, h0c + gcell)
         off = self.offset_logits(self.off_q(hg).reshape(B * G, -1), tok.reshape(B * G, 3, 8, -1),
                                  bt['prev_onsets'][:, :G].reshape(B * G, -1),

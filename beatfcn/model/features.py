@@ -140,6 +140,7 @@ class CoreExample:
     provenance: dict = field(default_factory=dict)  # chart/request/core identity; never a model input
     space: dict | None = None  # parallel Stage A tensors; never packed into native location columns
     stage_a_arm: str | None = None
+    core_us: int = 0  # this example's core length; 0 = the module default at build time
 
 
 def target_group(g, c0, line_index, copy_list, hold_limit) -> dict:
@@ -162,7 +163,7 @@ def target_group(g, c0, line_index, copy_list, hold_limit) -> dict:
 
 
 def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_index=None, perturb=None,
-               stage_a_arm=None, spatial_context=None) -> CoreExample:
+               stage_a_arm=None, spatial_context=None, core_us=None) -> CoreExample:
     """perturb: np.random.Generator (training only) -> the generated context is perturbed (PERTURB) so the
     model learns to read its own imperfect output; masks, hold limits and the chart stream all see the same
     perturbed context, and targets that became illegal under it are skipped by the sampler."""
@@ -170,7 +171,10 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
     mode = req['mode']
     line_index = (line_index_of(chart_events) if stage_a_arm is None else {}) if line_index is None else line_index
     regions = req['regions']
-    c1, l0, l1 = c0 + CORE_US, c0 - HALO_US, c0 + CORE_US + HALO_US
+    core = int(core_us or CORE_US)
+    local_cells = (core + 2 * HALO_US) // CELL_US
+    core_bins = core // BIN_US
+    c1, l0, l1 = c0 + core, c0 - HALO_US, c0 + core + HALO_US
     observed = [Event.from_json(e) for e in req['observed_events']]
     if stage_a_arm is not None:
         if stage_a_arm not in ('legacy', 'removed', 'operation'):
@@ -235,8 +239,8 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
             ctrl[i] = int(np.searchsorted(edges, band[0], side='right') - 1)
     allowed = np.array([t in req['controls'].get('allowed_types', MODE_TYPES[mode]) for t in TYPES])
 
-    cell_state = np.array([state_at(regions, l0 + k * CELL_US) for k in range(LOCAL_CELLS)], np.int64)
-    bin_ok = np.zeros((CORE_BINS, 10), bool)
+    cell_state = np.array([state_at(regions, l0 + k * CELL_US) for k in range(local_cells)], np.int64)
+    bin_ok = np.zeros((core_bins, 10), bool)
     for a, b in runs:
         a, b = max(a, c0), min(b, c1)
         if b > a:
@@ -298,7 +302,7 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
         tg['right_new'] = np.array(right_of(g.time_us - 1), np.float32)
     ex = CoreExample(MODES.index(mode), c0, (c0 - HALO_US) // CELL_US, known, refs, ctrl, allowed, cell_state,
                      bin_ok, np.asarray(copy_list, np.int64), grid, cov, counts, groups,
-                     sum(i >= 0 for i in line_index.values()), right, stage_a_arm=stage_a_arm)
+                     sum(i >= 0 for i in line_index.values()), right, stage_a_arm=stage_a_arm, core_us=core)
     if stage_a_arm is not None:
         from .space import attach_context
         attach_context(ex, spatial_context, known_obs, generated, sample.evidence)
