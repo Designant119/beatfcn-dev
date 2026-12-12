@@ -25,6 +25,14 @@ class FrozenLocalInputs:
             raise ValueError('Only explicitly frozen train/validation inputs are supported')
         self.frozen_rows = {r['chart_id']:r for r in self.spec['rows']}
         benchmark.ROOT = self.root
+        # A frozen manifest can hold phrase-cut requests longer than the 8 s default.
+        # Adopt the longest row before any window is cut, or the model sees a short
+        # prefix while the request asks for more.
+        longest = max((int(r.get('end_us') or 0) - int(r.get('start_us', 0)) for r in self.spec['rows']
+                       if int(r.get('end_us') or 0) > int(r.get('start_us', 0))), default=0)
+        if longest:
+            from beatfcn.model import features as FE
+            FE.set_core_us(-(-longest // FE.CELL_US) * FE.CELL_US)
         self.store = benchmark.local_mert_store()
         # 时间轴表位置可配：BEATFCN_TIMING 优先，否则落到数据根下（换盘不用改代码）。
         timing_path = os.environ.get('BEATFCN_TIMING') or str(
