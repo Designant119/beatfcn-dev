@@ -28,6 +28,10 @@ LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US  # 400
 CORE_BINS = CORE_US // BIN_US  # 800
 FRAMES_PER_CELL = 4
 BLOCK_US = 2 * SEC
+# Hold span ceiling in 2 s blocks (32 s). This is a MODEL SHAPE, not a window setting:
+# p1.blk_off = nn.Embedding(MAX_END_BLOCKS, 1) and the hold_blocks tensor both bake it in, so
+# raising it invalidates every checkpoint. A phrase containing a hold longer than 32 s is
+# therefore skipped by build_core -- rare, but it is a hard limit of the current architecture.
 MAX_END_BLOCKS = 16
 MAX_KNOWN = 512
 MAX_REF = 256
