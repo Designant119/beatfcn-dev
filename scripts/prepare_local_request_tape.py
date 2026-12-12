@@ -31,9 +31,13 @@ def requests_for_chart(events, mode, duration_us, split, bounds=()):
     heads = np.array([e.onset_us for e in events], np.int64)
     tokens, rows = [], []
     token_offset = 0
-    # No cap by default: a phrase is as long as the music says. A cap only exists
-    # when BEATFCN_CORE_US is exported explicitly (memory-limited runs).
+    # A phrase is as long as the music says; an explicit BEATFCN_CORE_US lowers that.
+    # With neither a learned phrase bound nor an explicit cap, fall back to the model's
+    # hard ceiling: an uncut 3-minute song would exceed MAX_CORE_US and refuse to train.
     core_us = int(os.environ['BEATFCN_CORE_US']) if os.environ.get('BEATFCN_CORE_US') else 0
+    if not core_us:
+        from beatfcn.model import features as FE
+        core_us = FE.MAX_CORE_US
     edges = [0, *[int(b) for b in (bounds or ()) if 0 < int(b) < duration_us], duration_us]
     for start, end in zip(edges, edges[1:]):
         if core_us and end - start > core_us:
