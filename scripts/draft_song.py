@@ -285,20 +285,37 @@ def estimate_decode_gb(core_us, d=1024, heads=16, layers=16, weights_gb=1.32):
     return weights_gb + kv + attn + ffn
 
 
-def guard_decode_memory(core_us, *, params=None, reserve=0.95):
-    """Refuse a decode that cannot fit, with the numbers in the message.
+def fit_core_to_memory(core_us, *, params=None, reserve=0.95):
+    """Largest core length that fits in RAM; never larger than ``core_us``.
 
-    ``params`` is the model's parameter count (fp32 in RAM): pass it so the estimate tracks the
-    checkpoint actually loaded instead of the 322M default.
+    Returns (core_us, record). When the requested window does not fit, the core shrinks to the
+    largest length the budget allows and the phrase is walked in several windows of that size,
+    all starting inside the phrase — so the cut still never lands across a boundary. Only a
+    machine that cannot hold the minimum window at all is refused.
     """
     weights = 1.32 if not params else params * 4 / 1e9
-    need, avail = estimate_decode_gb(core_us, weights_gb=weights), available_gb()
-    record = dict(estimate_gb=round(need, 2), available_gb=None if avail is None else round(avail, 2))
+    avail = available_gb()
+    need = estimate_decode_gb(core_us, weights_gb=weights)
+    base = dict(estimate_gb=round(need, 2),
+                available_gb=None if avail is None else round(avail, 2))
     if avail is None or need <= avail * reserve:
-        return record
-    raise SystemExit(f'decode at {core_us/1e6:.1f}s needs about {need:.1f} GB, only {avail:.1f} GB available '
-                     f'(reserve {int(reserve*100)}%). Raise --phrase-count to split the song into shorter '
-                     'phrases, close other processes, or run on a machine with more RAM.')
+        return core_us, dict(base, capped=False)
+    budget = avail * reserve
+    a = 16 * 4 / 1e9                                  # local^2 term: heads * fp32
+    b = (1024 * 2 * 16 * 2 + 4096 * 4 * 2) / 1e9      # local term: KV cache + FFN
+    c = weights - budget
+    disc = b * b - 4 * a * c
+    fitted = FE.CELL_US
+    if disc > 0:
+        local = (-b + math.sqrt(disc)) / (2 * a)
+        fitted = int(local * FE.CELL_US) - 2 * FE.HALO_US
+        fitted = max(FE.CELL_US, fitted // FE.CELL_US * FE.CELL_US)
+    if fitted < 4 * FE.CELL_US:
+        raise SystemExit(f'decode at {core_us/1e6:.1f}s needs {need:.1f} GB and even the minimum window '
+                         f'does not fit in {avail:.1f} GB: close other processes or use a machine with more RAM')
+    return fitted, dict(base, capped=True, fitted_s=round(fitted / 1e6, 2),
+                        reason=f'{core_us/1e6:.1f}s needs {need:.1f} GB, {avail:.1f} GB available; '
+                               f'walked in {fitted/1e6:.1f}s windows instead')
 
 
 def compute_phrase_bounds(args, features_dir, audio_sha, duration_us):
@@ -858,7 +875,8 @@ def run(args, *, extractor=None, decoder=None):
             longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
             phrase_record['longest_phrase_s'] = round(longest / 1e6, 2)
             phrase_record['core_us'] = FE.CORE_US
-            phrase_record['memory'] = guard_decode_memory(FE.CORE_US, params=params)
+            _, mem = fit_core_to_memory(FE.CORE_US, params=params)
+            phrase_record['memory'] = mem
             if args.phrase_widen and longest > FE.CORE_US:
                 # Off by default: a window longer than the trained one needs a retrained model.
                 try:
@@ -867,7 +885,8 @@ def run(args, *, extractor=None, decoder=None):
                     raise SystemExit(f'{audio_path}: {exc}') from exc
                 phrase_record['core_us'] = FE.CORE_US
                 phrase_record['core_us_reason'] = 'widened to the longest phrase (--phrase-widen)'
-                phrase_record['memory'] = guard_decode_memory(FE.CORE_US, params=params)
+                _, mem = fit_core_to_memory(FE.CORE_US, params=params)
+            phrase_record['memory'] = mem
             receipt['phrases'] = phrase_record
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))
