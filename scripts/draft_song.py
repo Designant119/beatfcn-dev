@@ -684,6 +684,10 @@ def parse_args(argv=None):
                         'phrases in core-sized windows)')
     p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
     p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
+    p.add_argument('--trained-core-us', type=int, default=0,
+                   help='core length this checkpoint was trained on, in microseconds. Overrides '
+                        'provenance.trained_core_us (older exports do not carry it). Set it to the '
+                        'longest phrase in the retraining tape and widening is allowed')
     p.add_argument('--allow-untrained-widen', action='store_true',
                    help='widen even when the weights were trained on a shorter core (produces '
                         'sparse output; meant for wiring tests, not for charts)')
@@ -892,7 +896,8 @@ def run(args, *, extractor=None, decoder=None):
             # A widened core is only sound if the weights were trained on one. Old exports
             # carry no trained_core_us and were trained at the fixed core, so widening them
             # yields a near-empty chart (measured: 49 s phrase -> 0.1 notes/s).
-            trained_core_us = int((model_identity.get('provenance') or {}).get('trained_core_us') or 0)
+            trained_core_us = int(args.trained_core_us
+                                  or (model_identity.get('provenance') or {}).get('trained_core_us') or 0)
             widen_ok = trained_core_us >= longest > FE.CORE_US
             if args.phrase_widen and longest > FE.CORE_US and not widen_ok:
                 phrase_record['widen_refused'] = (
