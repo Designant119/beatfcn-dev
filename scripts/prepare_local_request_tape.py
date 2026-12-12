@@ -111,6 +111,11 @@ def run(plan_path):
     def save():
         result.update(updated_at_unix=time.time(), prepared_charts=len(result['charts']),
             expected_charts=len(charts), complete=len(result['charts']) == len(charts) and not result['failures'])
+        # Longest request in the tape. export_final_model reads this so a retrained
+        # checkpoint carries the core it actually saw, with no flag to remember.
+        result['longest_request_us'] = max(
+            (q['request']['end_us']-q['request']['start_us']
+             for r in result['charts'] for q in r['requests']), default=0)
         result['summary'] = {}
         # A "partial" request means shorter than one core. The core is whatever this run
         # was cut to; 8 s is only the legacy default when nothing says otherwise.
