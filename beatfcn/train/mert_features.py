@@ -26,7 +26,10 @@ class MertFeatureStore(WorkerCacheMixin):
 
     def __init__(self, root, features_root):
         self.root = Path(root)
-        self.features_root = Path(features_root)
+        features_root = Path(features_root)
+        # Same rule as LocalFeatureStore: a relative root is relative to the repo root,
+        # not the process CWD (the Modal worker runs from /root).
+        self.features_root = features_root if features_root.is_absolute() else self.root / features_root
         self.records = {}
         self._cache = lru_cache(maxsize=128)(self._open)
         self._summary = lru_cache(maxsize=384)(self._build_summary)

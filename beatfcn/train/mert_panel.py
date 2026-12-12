@@ -35,8 +35,10 @@ class MertRequestPanel(LocalRequestPanel):
         # (~10k songs): check and load receipts concurrently, decide serially.
         from concurrent.futures import ThreadPoolExecutor
 
+        features_root = self.features.features_root
+
         def load(audio):
-            if not (Path(features_root) / audio / 'receipt.json').is_file():
+            if not (features_root / audio / 'receipt.json').is_file():
                 return audio, False
             self.features.ensure(audio)
             return audio, True
