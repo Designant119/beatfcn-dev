@@ -660,7 +660,7 @@ def condition_request(args, model, cell_us):
         source = 'user: constant heads/s for every core'
     guidance = None if args.guidance is None or float(args.guidance) == 1. else float(args.guidance)
     provider = constant_density_provider(density, cell_us=cell_us, record=record)
-    return provider, guidance, dict(record, unit='heads (notes) per second, constant over every 8 s core',
+    return provider, guidance, dict(record, unit='heads (notes) per second, constant over every core regardless of its length',
                                     render_cell_us=cell_us, source=source, guidance=args.guidance,
                                     cfg='off (plain conditioning)' if guidance is None else
                                         'logits_u + w*(logits_c - logits_u); unconditional = unspecified curve + '
