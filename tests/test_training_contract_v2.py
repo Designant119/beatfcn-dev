@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,6 +18,21 @@ from beatfcn.model.full_event_model import FullEventModel, event_loss
 
 
 class TrainingContractV2Tests(unittest.TestCase):
+    def setUp(self):
+        from beatfcn.model import features as FE
+        self._saved_core = FE.CORE_US
+        self._saved_env = os.environ.get('BEATFCN_CORE_US')
+        os.environ['BEATFCN_CORE_US'] = '8000000'
+        FE.set_core_us(8_000_000)
+
+    def tearDown(self):
+        from beatfcn.model import features as FE
+        FE.set_core_us(self._saved_core)
+        if self._saved_env is None:
+            os.environ.pop('BEATFCN_CORE_US', None)
+        else:
+            os.environ['BEATFCN_CORE_US'] = self._saved_env
+
     def test_caller_density_preserves_high_values_zero_and_gaps(self):
         segments = [dict(start_us=8_000_000, end_us=8_050_000, density=0),
             dict(start_us=8_100_000, end_us=8_200_000, density=32)]
