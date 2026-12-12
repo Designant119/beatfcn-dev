@@ -562,19 +562,21 @@ def read_timing(path):
 
 
 # ------------------------------------------------------------------ conditions
-def constant_density_provider(density, *, cell_us, record):
+def constant_density_provider(density, *, cell_us, record, bands=None):
     """condition_provider: every core requests one constant heads/s ``density`` -- the same rendering as
     scripts.run_workflow_benchmark.preset_condition_provider (counterfactual_exposure.condition_inputs)."""
     from beatfcn.train.counterfactual_exposure import condition_inputs
 
     def provider(state, request):
         segments = [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=float(density))]
-        update = condition_inputs(state['mode'], request, segments=segments, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(record))
+        update = condition_inputs(state['mode'], request, bands=bands, segments=segments, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(record, bands=bands or {}))
     return provider
 
 
 STYLE_FIELDS = ('hold_head_ratio', 'chord_ratio', 'hold_occupancy_ratio')
+# Peak is a note rate, not a 0-1 share, so it hops the same frozen table on its own terms.
+PEAK_FIELD = 'peak_notes_per_second'
 # Phira types are steered at decode time: the condition bands barely move flick and drag, a log-probability bias does.
 # Measured 2026-11-06 on 30 songs (reports/evolve-20261105/g18): .8 x the logit change of the share lands close by.
 KIND_BASE = dict(flick=.071, drag=.043)
@@ -610,6 +612,14 @@ def style_bands(args):
             raise SystemExit(f'{field} must be within 0-1')
         edges = C.BAND_EDGES[field]
         bands[field] = next([lo, hi] for lo, hi in zip(edges, edges[1:]) if lo <= value < hi or (hi == edges[-1] and value == hi))
+    peak = getattr(args, 'peak_density', None)
+    if peak is not None:
+        if PEAK_FIELD not in C.MODE_FIELDS[args.mode]:
+            raise SystemExit(f'--peak-density is not a control of mode {args.mode}')
+        if peak < 0:
+            raise SystemExit('--peak-density must be >= 0')
+        edges = C.BAND_EDGES[PEAK_FIELD]
+        bands[PEAK_FIELD] = next([lo, hi] for lo, hi in zip(edges, edges[1:]) if lo <= peak < hi or (hi == edges[-1] and peak == hi))
     return bands
 
 
@@ -659,7 +669,7 @@ def condition_request(args, model, cell_us):
         record = dict(label='charter_intent_density', density=density)
         source = 'user: constant heads/s for every core'
     guidance = None if args.guidance is None or float(args.guidance) == 1. else float(args.guidance)
-    provider = constant_density_provider(density, cell_us=cell_us, record=record)
+    provider = constant_density_provider(density, cell_us=cell_us, record=record, bands=bands)
     return provider, guidance, dict(record, unit='heads (notes) per second, constant over every core regardless of its length',
                                     render_cell_us=cell_us, source=source, guidance=args.guidance,
                                     cfg='off (plain conditioning)' if guidance is None else
@@ -696,6 +706,10 @@ def parse_args(argv=None):
     p.add_argument('--phrase-sigma', type=float, default=8.0, help='Foote kernel Gaussian sigma')
     p.add_argument('--timing', type=Path, help="the charter's 4K osu!mania .osu: timing points written verbatim, "
                    'fed to beat_features models as charter_timing_input')
+    p.add_argument('--peak-density', type=float,
+                   help='requested peak heads (notes) inside any 1 s span; the model was trained on '
+                        'this control but had no way to receive it. Independent of --density: one is '
+                        'the mean, the other the busiest second')
     level = p.add_mutually_exclusive_group()
     level.add_argument('--tier', choices=('low', 'medium', 'high'), help='difficulty tier preset (train-median heads/s)')
     level.add_argument('--density', type=float, help='requested constant heads (notes) per second')
