@@ -676,7 +676,11 @@ def condition_request(args, model, cell_us):
         from beatfcn.events.difficulty_presets import DifficultyPresets
         presets = DifficultyPresets.bundled()
         kind, value = ('phira', level[0]) if level[0] is not None else ('mania_4k', level[1])
+        if not math.isfinite(value):
+            raise SystemExit(f'--{kind.replace("_", "-")} must be a finite number')
         density = presets.heads_per_s(kind, value)
+        if not math.isfinite(density):
+            raise SystemExit(f'--{kind.replace("_", "-")} produced a non-finite density')
         record = dict(label='difficulty_level_preset', **{('phira_level' if kind == 'phira' else 'mania_star'): value},
                       density=round(density, 3))
         source = presets.source(kind)
