@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -39,6 +40,8 @@ def save(path, value):
 
 
 def summarize(charts):
+    # "Tail" means shorter than one core; 8 s is only the legacy default when unset.
+    core_us = int(os.environ.get('BEATFCN_CORE_US') or 8_000_000)
     result = {}
     for split in ('train', 'val'):
         rows = [r for r in charts if r['split'] == split]
@@ -48,7 +51,7 @@ def summarize(charts):
             strata=dict(Counter(r['stratum'] for r in rows)), requests=len(requests),
             events=sum(q['event_count'] for q in requests), tokens=sum(q['tokens'] for q in requests),
             empty_requests=sum(q['event_count']==0 for q in requests),
-            tail_requests=sum(q['request']['end_us']-q['request']['start_us']<8_000_000 for q in requests))
+            tail_requests=sum(q['request']['end_us']-q['request']['start_us']<core_us for q in requests))
     return result
 
 

@@ -24,8 +24,9 @@ def ordered(values, namespace):
 
 def choose_windows(panel, chart_index, split):
     rows = [i for i, r in enumerate(panel.records) if r['chart_index'] == chart_index]
+    # Full window = a request that spans a whole core, whatever that core's length is.
     full = [i for i in rows if panel.records[i]['request']['end_us'] -
-            panel.records[i]['request']['start_us'] == 8_000_000]
+            panel.records[i]['request']['start_us'] >= 1_000_000]
     if len(full) < 2:
         raise ValueError(f'Chart lacks two full windows: {chart_index}')
     if split != 'train':

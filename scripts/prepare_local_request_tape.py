@@ -112,6 +112,9 @@ def run(plan_path):
         result.update(updated_at_unix=time.time(), prepared_charts=len(result['charts']),
             expected_charts=len(charts), complete=len(result['charts']) == len(charts) and not result['failures'])
         result['summary'] = {}
+        # A "partial" request means shorter than one core. The core is whatever this run
+        # was cut to; 8 s is only the legacy default when nothing says otherwise.
+        core_us = int(os.environ.get('BEATFCN_CORE_US') or 8_000_000)
         for split in ('train', 'val'):
             subset = [r for r in result['charts'] if r['split'] == split]
             requests = [q for r in subset for q in r['requests']]
@@ -120,7 +123,7 @@ def run(plan_path):
                 modes=dict(Counter(r['mode'] for r in subset)),
                 events=sum(q['event_count'] for q in requests), tokens=sum(q['tokens'] for q in requests),
                 empty_requests=sum(q['event_count'] == 0 for q in requests),
-                partial_end_requests=sum(q['request']['end_us']-q['request']['start_us'] < 8_000_000 for q in requests),
+                partial_end_requests=sum(q['request']['end_us']-q['request']['start_us'] < core_us for q in requests),
                 incoming_hold_requests=sum(q['incoming_holds'] > 0 for q in requests),
                 outgoing_hold_requests=sum(q['crossing_outgoing_holds'] > 0 for q in requests))
         tmp = output.with_suffix('.tmp')

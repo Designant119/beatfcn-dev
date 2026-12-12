@@ -40,7 +40,7 @@ def prepare():
     by=defaultdict(list)
     for i,r in enumerate(panel.records):
         if (r['split']=='val' and r['mode']=='phira' and r['component'] not in excluded_c and r['audio_sha256'] not in excluded_a
-            and r['request']['end_us']-r['request']['start_us']==8_000_000):by[r['component']].append(i)
+            and r['request']['end_us']-r['request']['start_us']>=1_000_000):by[r['component']].append(i)
     buckets=defaultdict(list)
     for component,ids in by.items():
         charts=defaultdict(list)

@@ -45,7 +45,7 @@ def main():
     empty_candidates = []
     for index, row in sorted(enumerate(records), key=lambda x:(x[1]['component'], x[1]['request']['start_us'], x[1]['chart_id'])):
         if (row['split']=='val' and not row['event_count'] and not row['incoming_holds']
-                and row['request']['end_us']-row['request']['start_us']==8_000_000):
+                and row['request']['end_us']-row['request']['start_us']>=1_000_000):
             empty_candidates.append(index)
             if row['mode']=='phira' and row['component'] not in components and len(cases)<8:
                 cases.append(case(index, 'reference_rest'))
