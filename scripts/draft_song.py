@@ -674,9 +674,10 @@ def parse_args(argv=None):
     p.add_argument('--out-dir', type=Path, required=True)
     p.add_argument('--model', type=Path, help='exported model (scripts/export_final_model.py) or training checkpoint')
     p.add_argument('--mode', choices=MODES)
-    p.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
+    p.add_argument('--phrase-bounds', choices=('none', 'mert', 'auto'), default='auto',
                    help='cut cores at MERT/Foole phrase boundaries instead of every CORE_US '
-                        '(uses the stored L12/L23 features; one core per phrase)')
+                        '(uses the stored L12/L23 features; one core per phrase). auto = mert when '
+                        'the feature cache has L12/L23, none otherwise')
     p.add_argument('--phrase-widen', action=argparse.BooleanOptionalAction, default=True,
                    help='widen the core to the longest phrase instead of walking it in core steps '
                         '(default on; pass --no-phrase-widen to keep the fixed core and walk long '
@@ -875,6 +876,11 @@ def run(args, *, extractor=None, decoder=None):
         params = model_identity.get('parameters')
         song_id = f'draft:{audio_sha[:16]}'
         phrase_bounds = ()
+        if args.phrase_bounds == 'auto':
+            cached = Path(features_dir)/'features'/audio_sha/'L12.npy'
+            args.phrase_bounds = 'mert' if cached.is_file() else 'none'
+            receipt['phrases'] = {'mode': args.phrase_bounds,
+                                  'reason': 'L12/L23 present' if cached.is_file() else 'no feature cache'}
         if args.phrase_bounds != 'none':
             phrase_bounds, phrase_record = compute_phrase_bounds(
                 args, features_dir, audio_sha, duration_us)
