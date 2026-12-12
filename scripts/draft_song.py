@@ -368,6 +368,10 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phr
     changes rather than on a metronome.
     """
     from beatfcn.audio.phrases import bounds_from_features
+    if args.phrase_count < 1:
+        raise SystemExit('--phrase-count must be >= 1 (use --phrase-bounds none to skip cutting)')
+    if not args.phrase_gap > 0:
+        raise SystemExit('--phrase-gap must be > 0 seconds; zero would cut at every pooled frame')
     return bounds_from_features(
         features_dir, audio_sha, duration_us,
         stride=4, radius_frames=25, sigma=8.0,
