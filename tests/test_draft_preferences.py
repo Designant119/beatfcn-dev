@@ -12,12 +12,12 @@ def args(**kw):
     return SimpleNamespace(**{**base, **kw})
 
 
-class StyleBandsTest(unittest.TestCase):
-    def test_value_snaps_to_its_table_band(self):
-        self.assertEqual(ds.style_bands(args(hold_head_ratio=.35)), {'hold_head_ratio': [.3, .4]})
+class StyleValuesTest(unittest.TestCase):
+    def test_value_is_kept_exact(self):
+        self.assertEqual(ds.style_values(args(hold_head_ratio=.35)), {'hold_head_ratio': .35})
 
     def test_empty_when_nothing_is_requested(self):
-        self.assertEqual(ds.style_bands(args()), {})
+        self.assertEqual(ds.style_values(args()), {})
 
     def test_field_of_the_other_mode_is_refused(self):
         with self.assertRaises(SystemExit):
@@ -30,7 +30,7 @@ class StyleBandsTest(unittest.TestCase):
 
     def test_value_out_of_range_is_refused(self):
         with self.assertRaises(SystemExit):
-            ds.style_bands(args(chord_ratio=1.5))
+            ds.style_values(args(chord_ratio=1.5))
 
 
 class DensityCurveFileTest(unittest.TestCase):

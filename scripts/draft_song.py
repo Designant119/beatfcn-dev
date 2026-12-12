@@ -580,15 +580,15 @@ def read_timing(path):
 
 
 # ------------------------------------------------------------------ conditions
-def constant_density_provider(density, *, cell_us, record, bands=None):
+def constant_density_provider(density, *, cell_us, record, values=None):
     """condition_provider: every core requests one constant heads/s ``density`` -- the same rendering as
     scripts.run_workflow_benchmark.preset_condition_provider (counterfactual_exposure.condition_inputs)."""
     from beatfcn.train.counterfactual_exposure import condition_inputs
 
     def provider(state, request):
         segments = [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=float(density))]
-        update = condition_inputs(state['mode'], request, bands=bands, segments=segments, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(record, bands=bands or {}))
+        update = condition_inputs(state['mode'], request, values=values, segments=segments, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(record, values=values or {}))
     return provider
 
 
@@ -616,10 +616,10 @@ def kind_bias(args):
     return out
 
 
-def style_bands(args):
-    """The charter's requested shares as table bands. A field this mode has no control for is an error."""
+def style_values(args):
+    """The charter's requested shares as exact values. A field this mode has no control for is an error."""
     from beatfcn.events import controls as C
-    bands = {}
+    values = {}
     for field in STYLE_FIELDS:
         value = getattr(args, field, None)
         if value is None:
@@ -628,43 +628,41 @@ def style_bands(args):
             raise SystemExit(f'{field} is not a control of mode {args.mode}')
         if not 0 <= value <= 1:
             raise SystemExit(f'{field} must be within 0-1')
-        edges = C.BAND_EDGES[field]
-        bands[field] = next([lo, hi] for lo, hi in zip(edges, edges[1:]) if lo <= value < hi or (hi == edges[-1] and value == hi))
+        values[field] = float(value)
     peak = getattr(args, 'peak_density', None)
     if peak is not None:
         if PEAK_FIELD not in C.MODE_FIELDS[args.mode]:
             raise SystemExit(f'--peak-density is not a control of mode {args.mode}')
         if peak < 0:
             raise SystemExit('--peak-density must be >= 0')
-        edges = C.BAND_EDGES[PEAK_FIELD]
-        bands[PEAK_FIELD] = next([lo, hi] for lo, hi in zip(edges, edges[1:]) if lo <= peak < hi or (hi == edges[-1] and peak == hi))
-    return bands
+        values[PEAK_FIELD] = float(peak)
+    return values
 
 
-def curve_style_provider(segments, bands, *, cell_us):
-    """condition_provider: the charter's section densities (labelled charter_intent_density) plus style bands."""
+def curve_style_provider(segments, values, *, cell_us):
+    """condition_provider: the charter's section densities (labelled charter_intent_density) plus style values."""
     from beatfcn.train.counterfactual_exposure import condition_inputs
 
     def provider(state, request):
         parts = [dict(start_us=max(int(s['start_s']*1e6), request.start_us), end_us=min(int(s['end_s']*1e6), request.end_us),
                       density=float(s['density'])) for s in segments
                  if s['start_s']*1e6 < request.end_us and s['end_s']*1e6 > request.start_us]
-        update = condition_inputs(state['mode'], request, bands=bands, segments=parts, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(label='charter_intent_style', segments=parts, bands=bands))
+        update = condition_inputs(state['mode'], request, values=values, segments=parts, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(label='charter_intent_style', segments=parts, values=values))
     return provider
 
 
 def condition_request(args, model, cell_us):
     """(condition_provider or None, guidance or None, record)."""
     level = getattr(args, 'phira_level', None), getattr(args, 'mania_star', None)
-    bands = style_bands(args)
+    values = style_values(args)
     curve = json.loads(args.density_curve.read_text()) if getattr(args, 'density_curve', None) else None
-    if curve is not None or (bands and args.tier is None and args.density is None and level == (None, None)):
+    if curve is not None or (values and args.tier is None and args.density is None and level == (None, None)):
         if curve is not None and (args.tier is not None or args.density is not None or level != (None, None)):
             raise SystemExit('--density-curve replaces --tier / --density / level requests')
         guidance = None if args.guidance is None or float(args.guidance) == 1. else float(args.guidance)
-        return curve_style_provider(curve or [], bands, cell_us=cell_us), guidance, dict(
-            label='charter_intent_style', bands=bands, density_curve=curve, render_cell_us=cell_us, guidance=args.guidance)
+        return curve_style_provider(curve or [], values, cell_us=cell_us), guidance, dict(
+            label='charter_intent_style', values=values, density_curve=curve, render_cell_us=cell_us, guidance=args.guidance)
     if args.tier is None and args.density is None and level == (None, None):
         return None, None, dict(label='unconditioned', rule='unspecified density curve + unconditional controls')
     if not getattr(model.c, 'intensity_dim', 0):
@@ -687,7 +685,7 @@ def condition_request(args, model, cell_us):
         record = dict(label='charter_intent_density', density=density)
         source = 'user: constant heads/s for every core'
     guidance = None if args.guidance is None or float(args.guidance) == 1. else float(args.guidance)
-    provider = constant_density_provider(density, cell_us=cell_us, record=record, bands=bands)
+    provider = constant_density_provider(density, cell_us=cell_us, record=record, values=values)
     return provider, guidance, dict(record, unit='heads (notes) per second, constant over every core regardless of its length',
                                     render_cell_us=cell_us, source=source, guidance=args.guidance,
                                     cfg='off (plain conditioning)' if guidance is None else
