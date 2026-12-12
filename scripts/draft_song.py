@@ -272,6 +272,18 @@ def available_gb():
     return None
 
 
+def swap_free_gb():
+    """Free swap in GiB, or 0.0 when the kernel exposes none."""
+    try:
+        with open('/proc/meminfo') as handle:
+            for line in handle:
+                if line.startswith('SwapFree:'):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        return 0.0
+    return 0.0
+
+
 def estimate_decode_gb(core_us, d=1024, heads=16, layers=16, weights_gb=1.32):
     """Rough peak RSS of one decode at this core length.
 
@@ -295,12 +307,20 @@ def fit_core_to_memory(core_us, *, params=None, reserve=0.95):
     """
     weights = 1.32 if not params else params * 4 / 1e9
     avail = available_gb()
+    swap = swap_free_gb()
     need = estimate_decode_gb(core_us, weights_gb=weights)
     base = dict(estimate_gb=round(need, 2),
-                available_gb=None if avail is None else round(avail, 2))
-    if avail is None or need <= avail * reserve:
+                available_gb=None if avail is None else round(avail, 2),
+                swap_gb=round(swap, 2))
+    if avail is None:
         return core_us, dict(base, capped=False)
-    budget = avail * reserve
+    # Swap lets a window that does not fit run slowly instead of shrinking. Throttled to half its
+    # free size: a full swap is slower than the machine can usefully make progress.
+    eff = avail + swap * 0.5
+    budget = eff * reserve
+    if need <= budget:
+        return core_us, dict(base, capped=False, swapped=bool(need > avail * reserve))
+    budget = budget
     a = 16 * 4 / 1e9                                  # local^2 term: heads * fp32
     b = (1024 * 2 * 16 * 2 + 4096 * 4 * 2) / 1e9      # local term: KV cache + FFN
     c = weights - budget
