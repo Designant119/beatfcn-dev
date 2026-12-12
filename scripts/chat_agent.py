@@ -2,14 +2,14 @@
 
 设计上的三条硬规矩：
 
-1. key 只看仓库根的 phira_chat.json、~/.config/phira/chat.json 或环境变量，
-   永不进前端；网页只能调本模块，看不到凭据。
+1. key 只看 ~/.config/phira/chat.json 或环境变量，永不进前端；
+   网页只能调本模块，看不到凭据。
 2. 模型能做的事被限制在 harness 的八个步骤里。它不能拼 shell、不能删文件、
    不能改路径白名单之外的目录——所有参数都再过一遍 harness.validate。
 3. 拿不准就问，不要猜。模型输出不合法时如实告诉用户，不硬塞一个动作进去。
 
-配置（优先级：仓库 phira_chat.json < ~/.config/phira/chat.json < 环境变量）：
-仓库那份是团队默认，私密仓库里直接带 key（key_b64 存，不是加密，只是躲扫描）。
+配置（优先级：~/.config/phira/chat.json < 环境变量）。
+凭据不进仓库；本地那份可用 key_b64 存，只是躲扫描，不是加密。
   PHIRA_CHAT_KEY    模型服务凭据
   PHIRA_CHAT_BASE   默认 https://open.bigmodel.cn/api/paas/v4/chat/completions
   PHIRA_CHAT_MODEL  默认 glm-4-flash
@@ -122,15 +122,13 @@ def _read_config(path):
 
 
 def _config():
-    """凭据与端点：仓库自带 > 用户配置 > 环境变量，后者盖前者。
+    """凭据与端点：本机用户配置 < 环境变量，后者盖前者。
 
-    仓库根的 phira_chat.json 是团队默认值，私密仓库里带着 key，
-    同学 clone 下来就能用，不用各自配。key 用 base64 存（躲 secret scanning，
-    不是加密，拿到仓库照样解得开）。个人想换 key 写 ~/.config/phira/chat.json，
-    临时换用环境变量——越靠后优先级越高。
+    凭据只从本机 ~/.config/phira/chat.json 或环境变量读，仓库里不带 key；
+    key 可以用 base64 存（躲 secret scanning，不是加密）。临时换用环境变量，
+    越靠后优先级越高。
     """
     cfg = {}
-    cfg.update(_read_config(ROOT / 'phira_chat.json'))
     cfg.update(_read_config(
         Path(os.environ.get('PHIRA_CHAT_CONFIG')
              or Path.home() / '.config' / 'phira' / 'chat.json')))
