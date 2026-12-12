@@ -117,7 +117,11 @@ def prepare_view(panel, filtered, index, view, *, field_index=0, manual_bands=No
         raise ValueError('Non-drag multiset changed')
     # This uniform public resource contract is independent of hidden N. The
     # source request's old limits are separately retained in each record.
-    row['request'] = replace(row['request'], max_events=TARGET_SLOTS, max_tokens=8192)
+    # max_tokens must follow the window: a phrase-cut request of 49 s needs
+    # 1236 cells * 10 = 12360 tokens, and the encoder raises rather than truncates.
+    cells = ((row['request'].end_us - row['request'].start_us) + 39_999) // 40_000
+    row['request'] = replace(row['request'], max_events=TARGET_SLOTS,
+                             max_tokens=max(8192, cells * 10 + 64))
     return row
 
 
@@ -344,7 +348,8 @@ def prepare(root, output):
     write(output / 'audit.json', audit)
     write(output / 'priors.json', priors)
     manifest = dict(schema=SCHEMA, complete=True, target_slots=TARGET_SLOTS,
-        public_request_resource_limits=dict(max_events=TARGET_SLOTS,max_tokens=8192),
+        public_request_resource_limits=dict(max_events=TARGET_SLOTS,max_tokens=8192,
+            max_tokens_rule='per request: max(8192, ceil(window_us/40000)*10 + 64)'),
         resource_authority='Parent candidate implementation resource contract;these numbers were not directly specified by Owner',
         rule=RULE, arrays=array_paths, records=records, audio_records=audio_records,
         source_sha256=source_sha, raw_target_sha256=raw_sha,
