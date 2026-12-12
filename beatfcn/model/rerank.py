@@ -112,7 +112,10 @@ class _Span:
         self.start_us, self.end_us = int(start_us), int(end_us)
 
 
-def score_song(state, *, weights=None, core_us=CORE_US):
+def score_song(state, *, weights=None, core_us=None):
+    if core_us is None:
+        from beatfcn.model import features as FE
+        core_us = FE.CORE_US
     """Reference-free whole-song score of one rollout state (``generate_complete_songs`` song).
 
     Per-SONG, not per-core, selection: cores are chained (a hold started in core

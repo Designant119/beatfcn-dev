@@ -59,10 +59,11 @@ class FrozenLocalInputs:
             native = [RhythmEvent(int(a),int(z),TYPES[int(k)],int(l)) for a,z,k,l in
                       zip(arrays['onset_us'],arrays['end_us'],arrays['kind'],arrays['lane'])]
             t = item['start_us']
+            end = int(item.get('end_us') or min(item['duration_us'], t + 8_000_000))
             carry = tuple(e for e in native if e.type=='hold' and e.onset_us<t<e.end_us)
-            req = EventRequest(item['mode'],t,t+8_000_000,item['duration_us'],known_carry=carry)
+            req = EventRequest(item['mode'],t,end,item['duration_us'],known_carry=carry)
             source = visible_source(arrays,mode=item['mode'],audio_sha256=item['audio_sha256'],
-                role='model_history',region=(t-8_000_000,t),source_id=cid)
+                role='model_history',region=(t-(end-t),t),source_id=cid)
             check_no_leak((source,),req)
             if not self.store.available(item['audio_sha256']):
                 raise ValueError('Missing frozen features')
