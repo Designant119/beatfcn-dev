@@ -74,7 +74,7 @@ def authorize(path, *, owner_evidence_path, root):
             raise ValueError('Existing approval is immutable; amendments require a new grant')
         grant.update(owner_authorized=True, new_usd_cap=str(CAP),
             owner_evidence=owner_evidence_path, owner_evidence_sha256=digest(evidence),
-            funding='new explicit Owner data-preparation cap;outside historical80USD/probe6USD/hn2-4.06USD')
+            funding='new explicit Owner data-preparation cap;outside historical campaign and probe spends')
         totals(grant)
         event(ledger, 'data_preparation_authorized', grant_id=GRANT, cap_usd=str(CAP),
             evidence=owner_evidence_path)
