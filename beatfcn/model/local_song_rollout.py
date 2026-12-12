@@ -357,7 +357,9 @@ def _rollout(model, features, states, row_seeds, *, device, batch_size, token_ca
                 raise ValueError('on_core_inputs returned a different batch size')
         tick = time.monotonic()
         if row_seeds is None:
-            predictions = generator(model, inputs, requests, token_cap, deadline=deadline, **extra)
+            # A widened core needs proportionally more tokens: ~10 per 40 ms cell is a safe ceiling.
+            need = max(int(round((r.end_us - r.start_us) / FE.CELL_US)) * 10 for r in requests)
+            predictions = generator(model, inputs, requests, max(token_cap, need), deadline=deadline, **extra)
         else:
             predictions = generator(model, inputs, requests, token_cap, deadline=deadline,
                                     row_seeds=[row_seeds[id(state)] for state in batch], **extra)
@@ -389,7 +391,9 @@ def _rollout_continuous(model, features, states, row_seeds, *, device, batch_siz
     for state in states:
         by_song.setdefault(state['audio_sha256'], []).append(state)
     waiting = [rank for rank, s in enumerate(states) if not s['complete'] and s['failure'] is None]
-    decoder = ContinuousDecoder(model, max(1, min(batch_size, len(waiting))), token_cap, **spec)
+    # The seat table fixes one ceiling for the whole run: size it to the widened core.
+    seats_cap = max(token_cap, int(round(FE.CORE_US / FE.CELL_US)) * 10)
+    decoder = ContinuousDecoder(model, max(1, min(batch_size, len(waiting))), seats_cap, **spec)
     # Seats may wait a few steps so refills encode together; costs about 1% occupancy on saved token counts.
     refill_batch = max(1, decoder.seats//20)
     seated, shared = {}, {}
