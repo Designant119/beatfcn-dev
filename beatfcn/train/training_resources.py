@@ -1,7 +1,7 @@
 """Use the existing interval sampler and last-eight resource gate for training."""
 from types import SimpleNamespace
 
-from beatfcn.cloud.gpu_util import GpuUtil
+from beatfcn.data_prep.gpu_util import GpuUtil
 from beatfcn.train.resource_guard import ResourceGuard
 
 

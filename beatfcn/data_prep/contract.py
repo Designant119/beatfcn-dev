@@ -2,7 +2,7 @@
 
 These live outside the Modal app modules on purpose: local audits and tests need
 the feature-folder contract and the legacy GPU monitor, and importing
-``beatfcn.cloud.full_database_app`` would drag in the whole Modal runtime.
+``beatfcn.data_prep.extract`` would drag in the whole torch/MERT runtime.
 """
 from __future__ import annotations
 import hashlib
@@ -37,7 +37,7 @@ class StableGpuMonitor:
         self.closed_monotonic = None
 
     def start(self):
-        from beatfcn.cloud.gpu_util import GpuUtil
+        from beatfcn.data_prep.gpu_util import GpuUtil
         if self.thread is not None:
             raise RuntimeError('Stable GPU monitor cannot be started twice')
         # Construct and drain exactly at the real pipeline boundary, as the legacy runtime did.

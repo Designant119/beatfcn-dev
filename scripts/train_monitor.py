@@ -414,44 +414,6 @@ class Monitor:
         return clean(r)
 
 
-def pull_cloud():
-    # Run in a bounded subprocess so network/auth failures cannot hang the local watcher.
-    import modal
-    volume = modal.Volume.from_name('beatfcn-data')
-    target = read_json(TARGET, {}) or {}
-    if target.get('campaign_ledger') == 'rhythm_v2_budget.json':
-        logs, errors = {}, {}
-        for run_id in target['run_ids']:
-            try:
-                logs[run_id] = b''.join(volume.read_file(f'runs/{run_id}/log.jsonl')).decode()
-            except Exception as exc:
-                if target.get('phase') not in ('prepare', 'preflight'):
-                    errors[run_id] = f'{type(exc).__name__}: {exc}'
-        save(CLOUD, {'fetched_at': time.time(), 'run_id': target['run_id'], 'ledger': None,
-                     'log': logs.get(target['run_id'], ''), 'paired_logs': logs, 'log_error': str(errors) if errors else None})
-        return
-    ledger = json.loads(b''.join(volume.read_file(LEDGER)))
-    eligible = [v for v in ledger['rounds'].values()
-                if not any(v['plan'].get(k) for k in ('diagnostic_only', 'gradient_replay', 'allocation_probe', 'transport_probe', 'live_input_probe', 'metadata_prepare', 'metadata_compress'))]
-    current = max(eligible, key=lambda v: v['started_at']) if eligible else None
-    run_id = current['plan']['training']['run_id'] if current else (read_json(TARGET, {}) or {}).get('run_id')
-    log, error = '', None
-    if run_id:
-        try:
-            log = b''.join(volume.read_file(f'runs/{run_id}/log.jsonl')).decode()
-        except Exception as exc:
-            error = f'{type(exc).__name__}: {exc}'
-    benchmark, benchmark_error = None, None
-    if current and (current['status'] == 'benchmark' or current.get('benchmark_result')):
-        try:
-            path = f"evolution/capability-evolution-20261024/{current['plan']['round']}/benchmark.json"
-            benchmark = json.loads(b''.join(volume.read_file(path)))
-        except Exception as exc:
-            benchmark_error = f'{type(exc).__name__}: {exc}'
-    save(CLOUD, {'fetched_at': time.time(), 'run_id': run_id, 'ledger': ledger, 'log': log, 'log_error': error,
-                 'benchmark': benchmark, 'benchmark_error': benchmark_error})
-
-
 def local_probe_status(snapshot, target, reports=REPORTS, command_lookup=None):
     """Keep disposable local fitting separate from the latest formal model."""
     target = target.get('local_probe')
@@ -1462,7 +1424,6 @@ def render(r):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--watch', action='store_true')
-    parser.add_argument('--pull', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--local-only', action='store_true')
     parser.add_argument('--interval', type=float, default=5)
     parser.add_argument('--cloud-every', type=float, default=60)
@@ -1470,9 +1431,6 @@ def main():
     parser.add_argument('--max-hours', type=float, default=6)
     args = parser.parse_args()
     REPORTS.mkdir(exist_ok=True)
-    if args.pull:
-        pull_cloud()
-        return
     if min(args.interval, args.cloud_every, args.stale_seconds, args.max_hours) <= 0:
         parser.error('intervals and runtime must be positive')
     lock = (REPORTS / 'training_monitor.lock').open('w')
@@ -1522,16 +1480,6 @@ def main():
                         mon.ingest(*parsed)
                 except (ValueError, KeyError):
                     pass  # legacy console lines are truncated; committed JSONL is the fallback
-        if not args.local_only and now >= next_cloud:
-            try:
-                python = str(PROJECT_PYTHON) if PROJECT_PYTHON.exists() else sys.executable
-                result = subprocess.run([python, __file__, '--pull'], capture_output=True, text=True, timeout=25, cwd=ROOT)
-                if result.returncode:
-                    raise RuntimeError(clean((result.stderr or result.stdout)[-600:]))
-                cloud_error = None
-            except (subprocess.TimeoutExpired, RuntimeError) as exc:
-                cloud_error = clean(str(exc))
-            next_cloud = time.time() + (max(args.cloud_every, 180) if cloud_error else args.cloud_every)
         cloud = read_json(CLOUD, {}) or {}
         target = read_json(TARGET, {}) or {}
         run_id = target.get('run_id') or cloud.get('run_id')

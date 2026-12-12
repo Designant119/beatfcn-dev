@@ -4,11 +4,6 @@ from pathlib import Path
 import tempfile
 import unittest
 
-try:
-    import modal  # noqa: F401  （云端作业依赖；没装就整模块跳过）
-except ModuleNotFoundError:
-    raise unittest.SkipTest('modal is not installed in this environment')
-
 import wave
 import zipfile
 
@@ -16,11 +11,23 @@ import numpy as np
 
 from beatfcn.audio.cuda_mel import complete_song_mel_cuda, mel_parity
 from beatfcn.audio.local_mel_cache import complete_song_mel
-from beatfcn.cloud.feature_contract import verify_feature_folder
+from beatfcn.data_prep.contract import verify_feature_folder
 from beatfcn.train.cuda_pipeline import (
     commit_feature_hashing, decoded_audio_from_receipt, load_raw_index)
 from beatfcn.train.full_database import digest, feature_payloads
-from tests.test_full_database_mert_pilot_runtime import Encoder
+class Encoder:
+    revision = 'test-revision'
+    spec = None
+
+    def encode(self, wave):
+        samples = len(wave)
+        frames = (samples + 959) // 960
+        values = np.zeros((2, frames, 1024), dtype=np.float16)
+        return dict(layers=values, times_s=np.arange(frames) * .04 + .015,
+            intervals_s=np.stack((np.arange(frames) * .04,
+                np.minimum((np.arange(frames) + 1) * .04, samples / 24000)), axis=-1),
+            metadata=dict(revision=self.revision, real_samples=samples))
+
 
 
 class CudaProfileTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""Corpus ingestion steps shared by the Modal app (beatfcn/cloud/ingest_app.py) and tests.
+"""Corpus ingestion steps shared by beatfcn/data_prep/ingest.py and tests.
 
 Pass 1 (per item, parallel): store raw bytes, decode audio once per SHA256 -> mel10, parse with the P0
 parsers, validate, offset + timing diagnostics, write canon/{source}/{id}.json and a draft row

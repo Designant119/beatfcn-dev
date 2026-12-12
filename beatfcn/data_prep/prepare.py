@@ -1,4 +1,8 @@
-"""In-container full-database preparation: no local-machine corpus traffic."""
+"""Full-database target/raw/mel preparation without Modal.
+
+Runs the same batch markers, content receipts and checkpoint check on a local
+disk. Set the corpus root once with ``set_root(path)`` (default ``/data``).
+"""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -8,24 +12,15 @@ from pathlib import Path
 import time
 import zipfile
 
-import modal
 import numpy as np
 
 
-DATA = '/data'
+ROOT = '/data'
 REMOTE_ROOT = 'full-database-v1'
 BATCH_SIZE = 256
 CPU_WORKERS = 8
 AUDIO_SUFFIXES = {'.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.opus'}
 MAX_ARCHIVE_BYTES = 512 * 2**20
-app = modal.App('beatfcn-full-database-preparation')
-data = modal.Volume.from_name('beatfcn-data', create_if_missing=False)
-image = (modal.Image.debian_slim(python_version='3.11')
-         .apt_install('ffmpeg')
-         .pip_install('torch==2.6.0', index_url='https://download.pytorch.org/whl/cu126')
-         .pip_install('torchaudio==2.6.0', index_url='https://download.pytorch.org/whl/cu126')
-         .pip_install('transformers==4.53.2', 'numpy==2.2.6', 'safetensors==0.5.3')
-         .add_local_python_source('beatfcn'))
 
 
 def verify_beatfcn_sources(contract):
@@ -61,23 +56,23 @@ def digest(path):
 
 
 def canonical_path(row):
-    return Path(DATA) / 'canon' / row['source'] / (row['native_id'] + '.json')
+    return Path(ROOT) / 'canon' / row['source'] / (row['native_id'] + '.json')
 
 
 def contract_rows(contract):
     verify_beatfcn_sources(contract)
     if contract.get('output_root') != REMOTE_ROOT:
         raise ValueError('Preparation output root changed')
-    rows = [json.loads(line) for line in Path(DATA, contract['manifest']).read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in Path(ROOT, contract['manifest']).read_text().splitlines() if line.strip()]
     return [row for row in rows if row.get('status') == 'parsed']
 
 
 def marker_path(batch):
-    return Path(DATA) / REMOTE_ROOT / 'batches' / f'{batch:04d}.json'
+    return Path(ROOT) / REMOTE_ROOT / 'batches' / f'{batch:04d}.json'
 
 
 def load_markers():
-    root = Path(DATA) / REMOTE_ROOT / 'batches'
+    root = Path(ROOT) / REMOTE_ROOT / 'batches'
     if not root.exists():
         return {}
     result = {}
@@ -117,7 +112,7 @@ def process_batch(rows, batch, manifest_sha):
     def prepare(row):
         remote = canonical_path(row)
         try:
-            result = prepare_chart(row, remote, Path(DATA) / REMOTE_ROOT / 'targets')
+            result = prepare_chart(row, remote, Path(ROOT) / REMOTE_ROOT / 'targets')
             return dict(chart_id=row['chart_id'], target_identity=Path(result['target_path']).parent.name,
                 canonical_sha256=result['canonical_sha256'], statistics=result['statistics'])
         except Exception as exc:
@@ -135,18 +130,16 @@ def process_batch(rows, batch, manifest_sha):
         successes=successes, permanent_failures=failures,
         success_count=len(successes), permanent_failure_count=len(failures),
         wall_s=time.monotonic() - started, cloud_compute_calls=1,
-        worker_count=CPU_WORKERS, execution='modal_container')
+        worker_count=CPU_WORKERS, execution='local')
     write_json(marker_path(batch), marker)
-    data.commit()
+    _commit()
     return marker
 
 
-@app.function(image=image, volumes={DATA: data}, cpu=(8, 8), memory=(32768, 32768),
-              timeout=4 * 3600, retries=0, max_containers=1, scaledown_window=2)
 def prepare_targets(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(DATA, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
     batches = [rows[index:index + BATCH_SIZE] for index in range(0, len(rows), BATCH_SIZE)]
     markers = load_markers()
     if not set(markers).issubset(set(range(len(batches)))):
@@ -171,7 +164,7 @@ def prepare_targets(run_id, contract_json):
     def audit_target(item):
         from beatfcn.train.full_database import prepare_chart
         saved, row = item
-        result = prepare_chart(row, canonical_path(row), Path(DATA) / REMOTE_ROOT / 'targets')
+        result = prepare_chart(row, canonical_path(row), Path(ROOT) / REMOTE_ROOT / 'targets')
         identity = Path(result['target_path']).parent.name
         if identity != saved['target_identity'] or result['canonical_sha256'] != saved['canonical_sha256']:
             raise ValueError('Committed target identity differs from its batch marker: ' + row['chart_id'])
@@ -197,11 +190,11 @@ def prepare_targets(run_id, contract_json):
         resume_evidence=contract.get('recovery', {}), complete=complete,
         success_count=sum(value['success_count'] for value in markers.values()),
         permanent_failure_count=sum(value['permanent_failure_count'] for value in markers.values()),
-        wall_s=time.monotonic() - started, execution='modal_container',
+        wall_s=time.monotonic() - started, execution='local',
         worker_count=CPU_WORKERS, new_or_reopened_charts=work_charts,
         charts_per_second=work_charts / max(1e-9, time.monotonic() - started))
-    write_json(Path(DATA) / REMOTE_ROOT / 'reports' / 'target-preparation-v1.json', result)
-    data.commit()
+    write_json(Path(ROOT) / REMOTE_ROOT / 'reports' / 'target-preparation-v1.json', result)
+    _commit()
     return result
 
 
@@ -215,18 +208,18 @@ def read_hash(path):
 
 def verify_osu(row):
     audio = row['audio_sha256']
-    path = Path(DATA) / 'raw/osu/audio' / (audio + '.' + row['audio_ext'])
+    path = Path(ROOT) / 'raw/osu/audio' / (audio + '.' + row['audio_ext'])
     if not path.is_file():
         raise FileNotFoundError(str(path))
     digest_value = read_hash(path)
-    return [dict(audio_sha256=audio, source='osu', archive=str(path.relative_to(DATA)),
+    return [dict(audio_sha256=audio, source='osu', archive=str(path.relative_to(ROOT)),
         archive_member=None, archive_bytes=path.stat().st_size, payload_bytes=path.stat().st_size,
         payload_sha256=digest_value, verified=digest_value == audio)]
 
 
 def verify_phira(native, rows):
     audio_ids = sorted({row['audio_sha256'] for row in rows})
-    path = Path(DATA) / 'raw/phira/zips' / (native + '.zip')
+    path = Path(ROOT) / 'raw/phira/zips' / (native + '.zip')
     if not path.is_file():
         raise FileNotFoundError(str(path))
     archive_bytes = path.stat().st_size
@@ -256,7 +249,7 @@ def verify_phira(native, rows):
     for audio in audio_ids:
         member, size, payload_sha = found.get(audio, (None, None, None))
         result.append(dict(audio_sha256=audio, source='phira',
-            archive=str(path.relative_to(DATA)), archive_member=member,
+            archive=str(path.relative_to(ROOT)), archive_member=member,
             archive_bytes=archive_bytes, payload_bytes=size,
             payload_sha256=payload_sha, verified=member is not None))
     return result
@@ -374,20 +367,18 @@ def classify_raw_unverified(records, rows):
     return quarantined, sorted(unexpected)
 
 
-@app.function(image=image, volumes={DATA: data}, cpu=(8, 8), memory=(4096, 4096),
-              timeout=4 * 3600, retries=0, max_containers=1, scaledown_window=2)
 def verify_raw(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(DATA, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
     osu, phira, provenance = plan_raw_verification(rows)
-    destination = Path(DATA) / REMOTE_ROOT / 'raw-content.jsonl'
-    report_path = Path(DATA) / REMOTE_ROOT / 'reports' / 'raw-content-receipt-v1.json'
+    destination = Path(ROOT) / REMOTE_ROOT / 'raw-content.jsonl'
+    report_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'raw-content-receipt-v1.json'
     prior = completed_report(report_path, destination, manifest_sha)
     if prior is not None:
         return prior
-    partial = Path(DATA) / REMOTE_ROOT / 'raw-content.partial.jsonl'
-    progress_path = Path(DATA) / REMOTE_ROOT / 'reports' / 'raw-content-progress-v1.json'
+    partial = Path(ROOT) / REMOTE_ROOT / 'raw-content.partial.jsonl'
+    progress_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'raw-content-progress-v1.json'
     expected = {row['audio_sha256'] for row in rows}
     records_by_audio = load_partial_records(partial, expected, manifest_sha)
     reused = len(records_by_audio)
@@ -430,7 +421,7 @@ def verify_raw(run_id, contract_json):
                 verified_audio=len(records_by_audio), new_audio_this_run=len(new_records),
                 reused_audio=reused, failures=failures, worker_count=CPU_WORKERS,
                 wall_s=time.monotonic() - started))
-            data.commit()
+            _commit()
             print(dict(stage='raw', verified=len(records_by_audio), total=len(expected),
                 new=len(new_records), failures=len(failures)), flush=True)
     records = sorted(records_by_audio.values(), key=lambda value: value['audio_sha256'])
@@ -457,13 +448,13 @@ def verify_raw(run_id, contract_json):
         failures=failures, complete=not failures and not unexpected_content
             and len(records) == len(expected) and len(set(record_ids)) == len(record_ids)
             and provenance_complete,
-        wall_s=time.monotonic() - started, execution='modal_container',
+        wall_s=time.monotonic() - started, execution='local',
         worker_count=CPU_WORKERS, reused_audio=reused, new_audio_this_run=len(new_records),
         audio_per_second=len(new_records) / max(1e-9, time.monotonic() - started),
         payload_bytes_per_second=sum((value['payload_bytes'] or 0) for value in new_records)
             / max(1e-9, time.monotonic() - started))
     write_json(report_path, report)
-    data.commit()
+    _commit()
     return report
 
 
@@ -486,20 +477,18 @@ def verify_mel_file(data_root, audio):
             and finite and value.flags.c_contiguous)
 
 
-@app.function(image=image, volumes={DATA: data}, cpu=(8, 8), memory=(4096, 4096),
-              timeout=4 * 3600, retries=0, max_containers=1, scaledown_window=2)
 def verify_mel(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(DATA, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
     expected = {row['audio_sha256'] for row in rows}
-    destination = Path(DATA) / REMOTE_ROOT / 'mel-array-content.jsonl'
-    report_path = Path(DATA) / REMOTE_ROOT / 'reports' / 'mel-array-content-receipt-v1.json'
+    destination = Path(ROOT) / REMOTE_ROOT / 'mel-array-content.jsonl'
+    report_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'mel-array-content-receipt-v1.json'
     prior = completed_report(report_path, destination, manifest_sha)
     if prior is not None:
         return prior
-    partial = Path(DATA) / REMOTE_ROOT / 'mel-array-content.partial.jsonl'
-    progress_path = Path(DATA) / REMOTE_ROOT / 'reports' / 'mel-array-content-progress-v1.json'
+    partial = Path(ROOT) / REMOTE_ROOT / 'mel-array-content.partial.jsonl'
+    progress_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'mel-array-content-progress-v1.json'
     records_by_audio = load_partial_records(partial, expected, manifest_sha)
     reused = len(records_by_audio)
     new_records = []
@@ -508,7 +497,7 @@ def verify_mel(run_id, contract_json):
 
     def verify(audio):
         try:
-            return verify_mel_file(DATA, audio), None
+            return verify_mel_file(ROOT, audio), None
         except Exception as exc:
             return None, dict(audio_sha256=audio, error=f'{type(exc).__name__}: {exc}')
 
@@ -529,7 +518,7 @@ def verify_mel(run_id, contract_json):
                 verified_audio=len(records_by_audio), new_audio_this_run=len(new_records),
                 reused_audio=reused, failures=failures, worker_count=CPU_WORKERS,
                 wall_s=time.monotonic() - started))
-            data.commit()
+            _commit()
             print(dict(stage='mel', verified=len(records_by_audio), total=len(expected),
                 new=len(new_records), failures=len(failures)), flush=True)
     records = sorted(records_by_audio.values(), key=lambda value: value['audio_sha256'])
@@ -541,24 +530,22 @@ def verify_mel(run_id, contract_json):
         bytes=sum(value['bytes'] for value in records),
         complete=not failures and len(records) == len(expected)
             and all(value['verified'] for value in records),
-        wall_s=time.monotonic() - started, execution='modal_container',
+        wall_s=time.monotonic() - started, execution='local',
         worker_count=CPU_WORKERS, reused_audio=reused, new_audio_this_run=len(new_records),
         audio_per_second=len(new_records) / max(1e-9, time.monotonic() - started),
         payload_bytes_per_second=sum(value['bytes'] for value in new_records)
             / max(1e-9, time.monotonic() - started))
     write_json(report_path, report)
-    data.commit()
+    _commit()
     return report
 
 
-@app.function(image=image, volumes={DATA: data}, cpu=(8, 8), memory=(4096, 4096),
-              timeout=1800, retries=0, max_containers=1, scaledown_window=2)
 def download_checkpoint(run_id, contract_json):
     from huggingface_hub import snapshot_download
     from beatfcn.audio.mert2 import REPO, REVISION, validate_local_source
     contract = json.loads(contract_json)
     verify_beatfcn_sources(contract)
-    destination = Path(DATA) / REMOTE_ROOT / 'mert2-checkpoint'
+    destination = Path(ROOT) / REMOTE_ROOT / 'mert2-checkpoint'
     started = time.monotonic()
     receipt = destination / 'receipt.json'
     if receipt.exists():
@@ -577,7 +564,7 @@ def download_checkpoint(run_id, contract_json):
                 raise ValueError('Existing checkpoint content differs from its receipt: ' + name)
         return value
     if not destination.exists():
-        temporary = Path(DATA) / REMOTE_ROOT / 'mert2-checkpoint.partial'
+        temporary = Path(ROOT) / REMOTE_ROOT / 'mert2-checkpoint.partial'
         # snapshot_download reuses its on-disk metadata and completed files across a reconnect.
         snapshot_download(repo_id=REPO, revision=REVISION, local_dir=str(temporary),
             local_dir_use_symlinks=False, max_workers=CPU_WORKERS)
@@ -590,10 +577,10 @@ def download_checkpoint(run_id, contract_json):
         repo=REPO, revision=REVISION, complete=True,
         files={path.name: dict(bytes=path.stat().st_size, sha256=digest(path))
                for path in destination.iterdir() if path.is_file()},
-        wall_s=time.monotonic() - started, execution='modal_container',
+        wall_s=time.monotonic() - started, execution='local',
         worker_count=CPU_WORKERS,
         payload_bytes_per_second=sum(path.stat().st_size for path in destination.iterdir()
             if path.is_file()) / max(1e-9, time.monotonic() - started))
     write_json(receipt, result)
-    data.commit()
+    _commit()
     return result

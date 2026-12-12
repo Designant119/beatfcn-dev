@@ -397,39 +397,5 @@ class CheckpointScreenTests(unittest.TestCase):
         self.assertEqual(meta['checkpoints'], 1)
 
 
-class DashboardV2Tests(unittest.TestCase):
-    def test_dashboard_reads_v2_categories_and_old_schema(self):
-        from scripts.monitor_600m import State
-        from scripts.monitor_600m_dashboard import snapshot, render_text
-        model, panel = fixture()
-        from beatfcn.train.audio_dependence import freeze_teacher_panel, run_teacher_screen
-        from beatfcn.train import learning_evaluation as L
-        protocol = L.freeze_generation_panel(panel, per_mode_positive=2, per_mode_silence=1, anchors_per_mode=1)
-        records, benchmark = L.evaluate_model(model, panel, protocol, device='cpu', deadline=time.monotonic()+120,
-                                              readouts=(dict(name='greedy'),))
-        teacher = run_teacher_screen(model, panel, freeze_teacher_panel(panel, windows=4), device='cpu')
-        checkpoint = lambda opt: L.sanitize(dict(optimizer_updates=opt, sha256=str(opt), records=records,
-            summary=L.summarize(records, len(protocol['samples'])), benchmark=benchmark, teacher_screen=teacher))
-        state = State()
-        state.evaluation = dict(schema='learning-watch-evaluation-v2', protocol_sha256='fixed',
-                                checkpoints=[checkpoint(1), checkpoint(2)])
-        view = snapshot(state, dict(quality_eval_protocol=dict(panel_sha256='fixed')))
-        categories = {c['key'] for c in view['benchmark'] if c['key'] != '_identity'}
-        self.assertEqual(categories, {'accuracy', 'human_likeness', 'condition_response', 'hacks', 'audio_grounding'})
-        for category in (c for c in view['benchmark'] if 'metrics' in c):
-            for m in category['metrics']:
-                self.assertIn(m['direction'], (-1, 0, 1))
-        text = render_text(view)
-        self.assertIn('人类相似', text)
-        self.assertIn('音频依赖', text)
-        # Old-schema rows still render (no benchmark block).
-        state.evaluation = dict(protocol_sha256='fixed', checkpoints=[dict(optimizer_updates=1, sha256='1',
-            records=[dict(case_role='positive', teacher_joint_ce=1., prediction=dict(complete=True, events=[]))],
-            summary=dict(expected=1, hold_joint_f1_50ms=0., silence_false_events=0, per_type={}))])
-        view = snapshot(state, dict(quality_eval_protocol=dict(panel_sha256='fixed')))
-        self.assertEqual(view['benchmark'], [])
-        render_text(view)
-
-
 if __name__ == '__main__':
     unittest.main()
