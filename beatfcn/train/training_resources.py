@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 from beatfcn.cloud.gpu_util import GpuUtil
-from beatfcn.train.hn2_uncached_amp_runtime import ResourceGuard
+from beatfcn.train.resource_guard import ResourceGuard
 
 
 class TrainingResources:
