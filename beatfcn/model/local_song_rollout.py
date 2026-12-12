@@ -54,7 +54,7 @@ def _check_rollout_request(model, songs, batch_size):
     if model.training or not songs or batch_size < 1:
         raise ValueError('Whole-song generation requires eval mode and a nonempty song panel')
     allowed = {'chart_id', 'audio_sha256', 'mode', 'duration_us', 'phrase_bounds'}
-    if any(set(s) != allowed for s in songs):
+    if any(not set(s) <= allowed for s in songs):
         raise ValueError('Rollout descriptors cannot include targets, labels, or hidden references')
     if len({s['audio_sha256'] for s in songs}) != len(songs):
         raise ValueError('Duplicate evaluation audio')

@@ -77,7 +77,7 @@ def main():
         files.add(sp)
         records.append(dict(split=split,chart_id=row['chart_id'],audio_sha256=sha,song_group=row['song_group'],
             request=asdict(request),target_events=[asdict(e) for e in rhythm],tokens=len(tokens),
-            controls=encode_controls(mode,bands if split=='train' else {},scope[0],origin_us=scope[0][0]).tolist(),
+            controls=encode_controls(mode,{},scope[0],origin_us=scope[0][0],values=raw if split=='train' else None).tolist(),
             bands=bands if split=='train' else None,
             condition_source='training target interval bands' if split=='train' else 'unspecified product request; no hidden answer attributes',
             native_content_readmission=False,offset_decision=row.get('offset_decision')))

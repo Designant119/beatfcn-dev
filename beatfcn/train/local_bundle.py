@@ -53,15 +53,19 @@ def make_row(panel, index, view='draft', *, seed=20261027, field_index=0,
             if e.type == 'hold' and e.onset_us < request.start_us < e.end_us))
         source_role = 'model_history'
     bands = {} if manual_bands is None else manual_bands
+    actual = None
     if view in ('single_condition', 'all_conditions'):
         if record['split'] != 'train':
             raise ValueError('Hidden validation labels cannot construct generation conditions')
-        bands, _ = training_labels('phira', canonical(original + list(original_request.known_carry), 'phira'),
-                                   (request.start_us, request.end_us))
+        bands, actual = training_labels('phira', canonical(original + list(original_request.known_carry), 'phira'),
+                                        (request.start_us, request.end_us))
         if view == 'single_condition' and bands:
             field = sorted(bands)[field_index % len(bands)]
             bands = {field: bands[field]}
-    controls = encode_controls('phira', bands, (request.start_us, request.end_us), origin_us=request.start_us)
+            actual = {field: actual[field]}
+    controls = encode_controls('phira', bands if manual_bands is not None else {},
+                               (request.start_us, request.end_us), origin_us=request.start_us,
+                               values=None if manual_bands is not None else actual)
     sources = ()
     if visible and regions:
         sources = (VisibleReference(source_id=f'local-bundle:{source_role}:{index}', mode='phira',

@@ -325,18 +325,18 @@ def sample_conditions(mode, events, request, *, curve_specified, specified_field
     return inputs, audit
 
 
-def condition_inputs(mode, request, *, bands=None, segments=(), render_cell_us=100_000, scale=16.):
+def condition_inputs(mode, request, *, bands=None, values=None, segments=(), render_cell_us=100_000, scale=16.):
     """The single renderer of model condition inputs for training, evaluation and generation.
 
     controls: encode_controls (applicability + scope columns always present,
-    values only for supplied ``bands``); curve: caller/achieved ``segments``
-    resampled onto the fixed ``render_cell_us`` grid, gaps explicitly
-    unspecified (valid=False). With no bands and no segments this is the
-    unconditional request -- identical to a training sample whose conditions
+    values only for supplied ``bands`` or exact ``values``); curve: caller/achieved
+    ``segments`` resampled onto the fixed ``render_cell_us`` grid, gaps explicitly
+    unspecified (valid=False). With neither bands nor values nor segments this is
+    the unconditional request -- identical to a training sample whose conditions
     were all dropped.
     """
     controls = encode_controls(mode, dict(bands or {}), (int(request.start_us), int(request.end_us)),
-                               origin_us=int(request.start_us))
+                               origin_us=int(request.start_us), values=values)
     curve = grid_density_curve(list(segments), request.start_us, request.end_us,
                                cell_us=int(render_cell_us), scale=scale)
     return dict(controls=controls, **curve)

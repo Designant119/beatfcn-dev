@@ -51,7 +51,8 @@ def requests_for_chart(events, mode, duration_us, split, bounds=()):
             # encode_events independently replays and checks the exact multiset.
             encoded = encode_events(target, request)
             bands, actual = training_labels(mode, events, (start, end))
-            controls = encode_controls(mode, bands if split == 'train' else {}, (start, end), origin_us=start)
+            controls = encode_controls(mode, {}, (start, end), origin_us=start,
+                values=actual if split == 'train' else None)
             rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
                 token_start=token_offset, token_stop=token_offset+len(encoded),
                 tokens=len(encoded), event_count=hi-lo,

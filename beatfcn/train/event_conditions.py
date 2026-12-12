@@ -51,16 +51,23 @@ def training_labels(mode, events, scope):
     return C.derive_controls(mode, events, [scope])
 
 
-def encode_controls(mode, bands, scope, *, origin_us):
+def encode_controls(mode, bands, scope, *, origin_us, values=None):
     """Encode only caller-supplied conditions, including true zero and unknown.
 
-    Values use frozen field-specific table maxima; times are relative to the
-    requested core, not a hidden chart statistic. Whole-song scope is not inferred.
+    ``bands`` reproduces the frozen table bin the current checkpoints were
+    trained on. ``values`` instead writes the exact statistic: density-style
+    fields are log-compressed onto the same 0..1 scale as their table maximum,
+    and ratio fields, already 0..1, pass through. Both write the same two
+    columns, so a model trained on one reading cannot be decoded under the
+    other. Times are relative to the requested core, not a hidden chart
+    statistic. Whole-song scope is not inferred.
     """
     scope = _scope(scope)
     if mode not in C.MODE_FIELDS or type(origin_us) is not int or not 0 <= origin_us <= TIME_SCALE_US:
         raise ValueError('Invalid mode or request clock origin')
     if not set(bands) <= set(C.MODE_FIELDS[mode]):
+        raise ValueError('Unknown or inapplicable condition')
+    if values is not None and not set(values) <= set(C.MODE_FIELDS[mode]):
         raise ValueError('Unknown or inapplicable condition')
     out = np.zeros((CONTROL_ROWS, len(CONTROL_COLUMNS)), np.float32)
     for i, field in enumerate(CONTROL_FIELDS):
@@ -73,6 +80,14 @@ def encode_controls(mode, bands, scope, *, origin_us):
             if not C.is_table_band(field, band):
                 raise ValueError(f'Invalid frozen band for {field}')
             out[i, :2] = np.asarray(band) / C.BAND_EDGES[field][-1]
+            out[i, 2] = 1
+        elif values is not None and values.get(field) is not None:
+            value = values[field]
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f'Invalid exact value for {field}')
+            top = C.BAND_EDGES[field][-1]
+            encoded = math.log1p(value) / math.log1p(top) if top > 1.0 else min(value, 1.0)
+            out[i, :2] = encoded
             out[i, 2] = 1
     return out
 

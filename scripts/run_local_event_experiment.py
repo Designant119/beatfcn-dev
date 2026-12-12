@@ -57,8 +57,8 @@ def labels(manifest, batch):
                   LaneLoc(e['lane']) if request.mode == 'mania_4k' else LineLoc('rhythm', 'above', 0.))
                   for i, e in enumerate(row['target_events'])]
         scope = (request.start_us, request.end_us)
-        bands, _ = training_labels(request.mode, events, scope)
-        views.append(encode_controls(request.mode, bands, scope, origin_us=request.start_us))
+        bands, actual = training_labels(request.mode, events, scope)
+        views.append(encode_controls(request.mode, {}, scope, origin_us=request.start_us, values=actual))
     return {**batch, 'controls': torch.from_numpy(np.stack(views))}
 
 

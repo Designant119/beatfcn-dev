@@ -144,12 +144,13 @@ def filtered_request_row(filtered_panel, raw_row):
     if raw_row['view'] in ('single_condition','all_conditions'):
         if record['split']!='train':raise ValueError('No hidden validation controls')
         r=raw_row['request']
-        bands,_=training_labels('phira',canonical(filtered_panel.targets(index)+list(r.known_carry),'phira'),(r.start_us,r.end_us))
+        bands,actual=training_labels('phira',canonical(filtered_panel.targets(index)+list(r.known_carry),'phira'),(r.start_us,r.end_us))
         # Keep which control field was requested, even if its value changes.
         from .event_conditions import CONTROL_FIELDS
         if raw_row['view']=='single_condition':
             names=[CONTROL_FIELDS[j] for j in range(len(CONTROL_FIELDS)) if raw_row['inputs']['controls'][j,2]>.5]
             bands={k:v for k,v in bands.items() if k in names}
-        controls=encode_controls('phira',bands,(r.start_us,r.end_us),origin_us=r.start_us)
+            actual={k:v for k,v in actual.items() if k in names}
+        controls=encode_controls('phira',{},(r.start_us,r.end_us),origin_us=r.start_us,values=actual)
         row['inputs']={**raw_row['inputs'],'controls':controls}
     return carry_reference_row(row,record['audio_sha256'],regions=regions)
