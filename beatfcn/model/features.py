@@ -37,6 +37,7 @@ MAX_SUMMARY = 600
 BLOCK_CELLS = 10  # whole-song stream block: 400 ms of song cells (FIRST_CANDIDATE v2.1 §3.2)
 STREAM_BLOCK_US = BLOCK_CELLS * CELL_US
 STREAM_STRIDE = 2  # the block encoder reads every other cell (80 ms) of the last two taps: static memory x4 smaller
+MAX_CORE_US = 96 * SEC  # 2400 cells: a phrase longer than this must be split (attention is quadratic)
 MAX_STREAM_CELLS = 12000  # the song stream sees at most 8 min of song cells (a window centred on the core beyond)
 
 
@@ -52,6 +53,9 @@ def set_core_us(us):
     us = int(us)
     if us < CELL_US:
         raise ValueError('core length must be at least one cell')
+    if us > MAX_CORE_US:
+        raise ValueError(f'core length {us/1e6:.1f}s exceeds MAX_CORE_US={MAX_CORE_US/1e6:.0f}s: '
+                         'raise --phrase-count so the song splits into more phrases')
     CORE_US = us
     LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US
     CORE_BINS = CORE_US // BIN_US
