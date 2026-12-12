@@ -375,7 +375,9 @@ def _rollout(model, features, states, row_seeds, *, device, batch_size, token_ca
             predictions = generator(model, inputs, requests, _token_budget(token_cap, requests),
                                     deadline=deadline, **extra)
         else:
-            predictions = generator(model, inputs, requests, token_cap, deadline=deadline,
+            # Per-row seeds must not lose the widened-core raise: consensus runs all take
+            # this branch, so a 49 s core would be truncated at the caller's default cap.
+            predictions = generator(model, inputs, requests, _token_budget(token_cap, requests), deadline=deadline,
                                     row_seeds=[row_seeds[id(state)] for state in batch], **extra)
         if len(predictions) != len(batch):
             raise ValueError('Generator returned a different batch size')
