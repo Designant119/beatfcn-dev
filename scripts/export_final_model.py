@@ -44,6 +44,28 @@ def main():
     model = FullEventModel(FullEventConfig(**config), EventVocabulary(**vocabulary))
     model.load_state_dict(state, strict=True)
     plan = json.loads(a.plan.read_text())
+
+    def tape_longest_us():
+        """Longest request in the plan's training tape, or 0 when it is unreadable."""
+        tape = plan.get('tape')
+        if not tape:
+            return 0
+        path = Path(tape)
+        if not path.is_absolute():
+            path = a.plan.parent/path
+        if not path.is_file():
+            return 0
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return 0
+        best = int(data.get('longest_request_us') or 0)
+        for chart in data.get('charts', []):
+            for q in chart.get('requests', []):
+                r = q.get('request') or {}
+                best = max(best, int(r.get('end_us', 0))-int(r.get('start_us', 0)))
+        return best
+
     export = dict(
         schema='beatfcn.final-model.v1', config=config, vocabulary=vocabulary,
         weights=a.weights, model={k: v.detach().clone() for k, v in model.state_dict().items()},
@@ -58,7 +80,8 @@ def main():
                         # The core length the weights actually saw. Without it a decoder cannot
                         # tell an 8 s checkpoint from one trained on whole phrases, and widening
                         # blindly turns a short-window model into a near-empty chart.
-                        trained_core_us=int(a.trained_core_us or plan.get('core_us')
+                        trained_core_us=int(a.trained_core_us or tape_longest_us()
+                                            or plan.get('core_us')
                                             or os.environ.get('BEATFCN_CORE_US') or 8_000_000)))
     a.out.parent.mkdir(parents=True, exist_ok=True)
     temporary = a.out.with_suffix('.tmp')

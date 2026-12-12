@@ -81,10 +81,15 @@ def main():
                 phrase_bounds=[int(b) for b in bounds], requests=rows))
         except Exception as exc:
             skipped.append(dict(chart_id=chart.get('chart_id'), reason=str(exc)))
+    # Longest request in the tape. export_final_model reads this so the exported
+    # checkpoint states the core it actually saw; no flag to remember at export time.
+    longest_request_us = max(
+        (int(q['request']['end_us'])-int(q['request']['start_us'])
+         for c in charts for q in c['requests']), default=0)
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
         source_tape_sha256=sha(args.tape), canonical_receipt_sha256=None,
-        charts=charts, removals=[])
+        longest_request_us=longest_request_us, charts=charts, removals=[])
     (output/'tape.json').write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
     print(json.dumps(dict(charts=len(charts), requests=sum(len(c['requests']) for c in charts),
         skipped=len(skipped), output=str(output)), ensure_ascii=False))
