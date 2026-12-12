@@ -144,6 +144,13 @@ class ModalEventDataset(torch.utils.data.Dataset):
                         and (allowed_views is None or r['view'] in allowed_views)]
         self.arrays = {name: np.load(self.root / path, mmap_mode='r', allow_pickle=False)
                        for name, path in self.manifest['arrays'].items()}
+        # Frozen Modal rows can carry phrase-cut requests longer than the 8 s default;
+        # without adopting the longest one here window() refuses them outright.
+        longest = max((int(r['request']['end_us']) - int(r['request']['start_us'])
+                       for r in self.records), default=0)
+        if longest:
+            from beatfcn.model import features as FE
+            FE.set_core_us(-(-longest // FE.CELL_US) * FE.CELL_US)
 
     def __len__(self):
         return len(self.records)
