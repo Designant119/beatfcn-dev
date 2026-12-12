@@ -352,7 +352,7 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phr
     from beatfcn.audio.phrases import bounds_from_features
     return bounds_from_features(
         features_dir, audio_sha, duration_us,
-        stride=args.phrase_stride, radius_frames=args.phrase_radius, sigma=args.phrase_sigma,
+        stride=4, radius_frames=25, sigma=8.0,
         count=args.phrase_count, gap=args.phrase_gap, max_phrase_us=max_phrase_us)
 
 
@@ -443,7 +443,7 @@ def prepare_features(audio_path, audio_sha, features_dir, args, *, extractor=Non
     try:
         if extractor is None:
             source, source_identity, assembled = resolve_mert_source(args.mert_source)
-            mert_device = args.mert_device or args.device or auto_device()
+            mert_device = args.device or auto_device()
             extractor, backend = make_extractor(mert_device, source)
         else:
             mert_device = getattr(extractor, 'device', None)
@@ -701,9 +701,6 @@ def parse_args(argv=None):
     p.add_argument('--allow-untrained-widen', action='store_true',
                    help='widen even when the weights were trained on a shorter core (produces '
                         'sparse output; meant for wiring tests, not for charts)')
-    p.add_argument('--phrase-stride', type=int, default=4, help='frame pooling stride (40 ms frames)')
-    p.add_argument('--phrase-radius', type=int, default=25, help='Foote kernel radius in pooled frames')
-    p.add_argument('--phrase-sigma', type=float, default=8.0, help='Foote kernel Gaussian sigma')
     p.add_argument('--timing', type=Path, help="the charter's 4K osu!mania .osu: timing points written verbatim, "
                    'fed to beat_features models as charter_timing_input')
     p.add_argument('--peak-density', type=float,
@@ -723,31 +720,17 @@ def parse_args(argv=None):
                         'to vote on -- and Phira %d)' % PRODUCT_CONSENSUS)
     p.add_argument('--consensus-pattern', choices=('majority', 'anchor'), default='anchor',
                    help='pattern of each kept onset: per-onset majority, or the most central sample')
-    p.add_argument('--consensus-votes', type=int, help=f'samples an onset needs (default: {PRODUCT_VOTES} of 8, scaled)')
     for field, name in (('hold_head_ratio', 'hold'), ('chord_ratio', 'chord'), ('drag_ratio', 'drag'), ('flick_ratio', 'flick'),
                         ('hold_occupancy_ratio', 'hold-occupancy')):
         p.add_argument(f'--{name}-ratio', type=float, dest=field, metavar='R', help=f'requested share, 0-1 ({field})')
     p.add_argument('--density-curve', type=Path, help='charter section densities: JSON list of {start_s, end_s, density}')
     p.add_argument('--profile', choices=('relaxed', 'standard', 'expert', 'none'), help="Phira playability limits (default "
                    "standard): fingers, holds down, close onsets. See beatfcn/events/phira_postprocess.py")
-    p.add_argument('--consensus-min-jack-ms', type=float, default=100.,
-                   help='mania: avoid same-key repeats under this gap when a voted pattern allows it (0 = off)')
-    p.add_argument('--no-fragment-guard', dest='fragment_guard', action='store_false',
-                   help='keep lone squeezed onsets that fewer than half of the samples wrote')
-    p.add_argument('--scheduler', choices=('legacy', 'grouped', 'continuous'), default='continuous',
-                   help='batch filling; token-identical, continuous is the fastest on CUDA')
     p.add_argument('--temperature', default=str(PRODUCT_TEMPERATURE), help="sampling temperature or 'none' (greedy)")
-    p.add_argument('--field-temperature', type=json.loads, default=None,
-                   help=f'JSON per-field temperatures (default {json.dumps(PRODUCT_FIELD_TEMPERATURE)})')
-    p.add_argument('--top-p', type=float)
-    p.add_argument('--hold-release-ms', type=float, default=40.,
-                   help='mania: a hold releases >= MS before the next press of the same key, else it is shortened '
-                        '(or becomes a tap); 0 disables (default 40: holds ending on the next note are unplayable)')
     p.add_argument('--seed', type=int, default=0, help='samples use seeds seed..seed+N-1')
     p.add_argument('--device', choices=('cuda', 'mps', 'cpu'), help='default: cuda, else mps, else cpu')
-    p.add_argument('--batch-size', type=int, default=64, help='rows (8 s cores) per generation batch')
-    p.add_argument('--token-cap', type=int, default=4096, help='token cap per 8 s core')
-    p.add_argument('--max-wall-s', type=float, default=14400., help='wall limit of the whole rollout')
+    p.add_argument('--token-cap', type=int, default=4096,
+                   help='token cap per core; a long phrase needs more (default 4096 fits ~8 s at product density)')
     p.add_argument('--history-reference', action='store_true',
                    help="each core sees the model's own previous 8 s (history_context-trained models only)")
     p.add_argument('--weights', choices=('auto', 'ema', 'raw'), default='auto', help='training checkpoints')
@@ -757,12 +740,7 @@ def parse_args(argv=None):
                    'default: a temporary dir removed afterwards')
     p.add_argument('--extract-only', action='store_true', help='write the features (needs --features-dir) and stop')
     p.add_argument('--mert-source', help="pinned MERT-v2 directory, or 'hf' to download the pinned revision")
-    p.add_argument('--mert-device', choices=('cuda', 'mps', 'cpu'), help='default: --device')
     p.add_argument('--codec', help='audio codec name (ffprobe codec_name) when ffprobe is unavailable')
-    p.add_argument('--clock-constant-ms', type=int, help='override the model->playback clock constant c')
-    p.add_argument('--title')
-    p.add_argument('--artist', default='unknown')
-    p.add_argument('--version', dest='chart_version', help='difficulty name written into the chart')
     a = p.parse_args(argv)
     if not a.extract_only and (a.model is None or a.mode is None):
         p.error('--model and --mode are required (or --extract-only)')
@@ -773,10 +751,8 @@ def parse_args(argv=None):
     temperature = wb.parse_temperature(a.temperature)
     if a.consensus is not None and a.consensus > 1 and temperature is None:
         p.error('--consensus > 1 needs sampling (identical greedy samples)')
-    if a.field_temperature is not None and temperature is None:
-        p.error('--field-temperature needs sampling')
-    if a.field_temperature is None and temperature is not None:
-        a.field_temperature = dict(PRODUCT_FIELD_TEMPERATURE)
+    field_temperature = dict(PRODUCT_FIELD_TEMPERATURE) if temperature is not None else None
+    a.field_temperature = field_temperature
     if a.phira_level is not None and a.mode not in (None, 'phira'):
         p.error('--phira-level is a Phira preset (use --mania-star for mania_4k)')
     if a.mania_star is not None and a.mode not in (None, 'mania_4k'):
@@ -865,7 +841,7 @@ def run(args, *, extractor=None, decoder=None):
         features = open_features(features_dir, audio_sha, stats)
         duration_us = int(features.records[audio_sha]['duration_us'])
         receipt['audio']['duration_us'] = duration_us
-        clock = codec_constant(args.mode, codec, args.clock_constant_ms)
+        clock = codec_constant(args.mode, codec, None)
         shift_us = clock['c_ms']*1000
         receipt['clock'] = dict(clock, shift_us=shift_us,
                                 model_clock='decoded-audio clock (ffmpeg 24 kHz mono); database targets = raw chart '
@@ -875,7 +851,7 @@ def run(args, *, extractor=None, decoder=None):
         timing, timing_provider = None, None
         if args.timing:
             timing = read_timing(args.timing)
-            beat_clock = codec_constant('mania_4k', codec, args.clock_constant_ms)  # the .osu's own platform
+            beat_clock = codec_constant('mania_4k', codec, None)  # the .osu's own platform
             beat = dict(used=False, shift_us=beat_clock['c_ms']*1000, clock=beat_clock,
                         meter_source=timing['meter_source'])
             if not getattr(model.c, 'beat_features', False):
@@ -946,9 +922,7 @@ def run(args, *, extractor=None, decoder=None):
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))
         args.kind_bias = kind_bias(args)
-        if args.kind_bias and args.scheduler != 'continuous':
-            raise SystemExit('--flick-ratio / --drag-ratio need --scheduler continuous')
-        generator = wb.make_generator(temperature, args.top_p, seeds[0], args.field_temperature,
+        generator = wb.make_generator(temperature, None, seeds[0], args.field_temperature,
                                       wb.decode_options(args), guidance=guidance)
         intensity = None
         if model.c.intensity_dim:
@@ -958,14 +932,14 @@ def run(args, *, extractor=None, decoder=None):
         from beatfcn.model.local_song_rollout import generate_complete_song_samples
         tick = time.monotonic()
         results = generate_complete_song_samples(
-            model, features, [song], seeds, device=device, batch_size=args.batch_size, token_cap=args.token_cap,
-            max_wall_s=args.max_wall_s, history_reference=args.history_reference, intensity_provider=intensity,
+            model, features, [song], seeds, device=device, batch_size=64, token_cap=args.token_cap,
+            max_wall_s=14400., history_reference=args.history_reference, intensity_provider=intensity,
             condition_provider=provider, timing_provider=timing_provider, generator=generator,
-            scheduler=args.scheduler)
+            scheduler='continuous')
         timings['generation_s'] = time.monotonic()-tick
         states = [r['songs'][0] for r in results]
         receipt['decoding'] = dict(
-            rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=args.top_p,
+            rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=None,
             field_temperature=args.field_temperature, seeds=seeds, samples=len(seeds),
             rng='per-row torch.Generator seeded from (seed, mode, duration, core start)',
             aggregation='single sample' if len(seeds) == 1 else f'consensus_{len(seeds)} (D6)',
@@ -974,8 +948,8 @@ def run(args, *, extractor=None, decoder=None):
                 onset='lower median', pattern='majority (ties: earliest sample)',
                 hold_tail='lower median of the voting members',
                 overlap='mania: holds containing a later same-lane head dropped (head kept as tap)'),
-            token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=args.batch_size,
-            max_wall_s=args.max_wall_s, history_reference=bool(args.history_reference), device=device,
+            token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=64,
+            max_wall_s=14400., history_reference=bool(args.history_reference), device=device,
             generation_loop=dict(fast=bool(FAST_DEFAULT and fast_supported(model)),
                                  cuda_graph=bool(CUDA_GRAPH_DEFAULT and device == 'cuda')),
             condition=condition, density_curve_render_cell_us=cell_us,
@@ -984,9 +958,7 @@ def run(args, *, extractor=None, decoder=None):
             charter_timing_input=None if timing is None else timing['beat_features'],
             product_default=dict(consensus=PRODUCT_CONSENSUS, temperature=PRODUCT_TEMPERATURE,
                                  field_temperature=PRODUCT_FIELD_TEMPERATURE, source=PRODUCT_SOURCE),
-            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS and temperature == PRODUCT_TEMPERATURE
-                                         and args.field_temperature == PRODUCT_FIELD_TEMPERATURE
-                                         and args.top_p is None))
+            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS and temperature == PRODUCT_TEMPERATURE))
         receipt['samples'] = [dict(seed=seed, complete=st['complete'], failure=st['failure'], notes=len(st['events']),
                                    cores=len(st['cores']), tokens=sum(len(c['tokens']) for c in st['cores']),
                                    conditioned_cores=sum(c.get('condition') is not None for c in st['cores']),
@@ -1003,18 +975,19 @@ def run(args, *, extractor=None, decoder=None):
         else:
             notes, aggregation = wb.consensus_draft(
                 [wb.draft_tuples(song, st) for st in states], args.mode, duration_us,
-                min_jack_us=int(round(args.consensus_min_jack_ms*1000)) if args.consensus_min_jack_ms else None,
+                min_jack_us=100_000,
                 pattern_source=args.consensus_pattern,
-                min_votes=args.consensus_votes or max(1, round(len(seeds)*PRODUCT_VOTES/PRODUCT_CONSENSUS)),
-                fragment_guard=args.fragment_guard)
-        if args.hold_release_ms:
-            if args.mode == 'mania_4k':
-                aggregation['hold_release_repair'] = dict(skipped='mania carries no lane decision; same-key '
-                                                               'release repair is the editor placement pass')
-            else:
-                from beatfcn.train.workflow_metrics import repair_hold_release
-                notes, aggregation['hold_release_repair'] = repair_hold_release(
-                    notes, args.mode, min_release_us=int(round(args.hold_release_ms * 1000)))
+                min_votes=max(1, round(len(seeds)*PRODUCT_VOTES/PRODUCT_CONSENSUS)),
+                fragment_guard=True)
+        # A hold must release before the next press of the same key, else it is unplayable.
+        # 40 ms is the measured floor; there is no flag because nothing else was ever used.
+        if args.mode == 'mania_4k':
+            aggregation['hold_release_repair'] = dict(skipped='mania carries no lane decision; same-key '
+                                                           'release repair is the editor placement pass')
+        else:
+            from beatfcn.train.workflow_metrics import repair_hold_release
+            notes, aggregation['hold_release_repair'] = repair_hold_release(
+                notes, args.mode, min_release_us=40_000)
         aggregation['legality'] = wb.consensus_legality(notes, args.mode, duration_us)
         timings['consensus_s'] = time.monotonic()-tick
         if aggregation['legality']:
@@ -1041,8 +1014,8 @@ def run(args, *, extractor=None, decoder=None):
                               f'Phira Lv.{args.phira_level:g}' if getattr(args, 'phira_level', None) is not None else
                               f'{args.mania_star:g}* preset' if getattr(args, 'mania_star', None) is not None else
                               'unconditioned')
-        version = args.chart_version or (f'BeatFCN draft ({label}, '
-                                         + ('single sample' if len(seeds) == 1 else f'consensus {len(seeds)}') + ')')
+        version = (f'BeatFCN draft ({label}, '
+                   + ('single sample' if len(seeds) == 1 else f'consensus {len(seeds)}') + ')')
         if args.mode == 'mania_4k':
             # 采音模式: the model is a timing extractor; lane placement is the chart editor's
             # job. draft-events.json above is the product (see editor/infer.py --raw).
@@ -1051,7 +1024,7 @@ def run(args, *, extractor=None, decoder=None):
             receipt['draft']['export'] = export['skipped']
         else:
             export = wb.export_song(out/stem, stem, dict(mode=args.mode, audio_sha256=audio_sha), events, audio,
-                                    title=args.title or audio_path.stem, artist=args.artist, version=version,
+                                    title=audio_path.stem, artist='unknown', version=version,
                                     timing_points=timing['red_points'] if timing and args.mode == 'mania_4k' else None,
                                     clock_shift_us=shift_us,
                                     clock_source=f"database constant c({clock['source']}, {codec}) = {clock['c_ms']} ms "
