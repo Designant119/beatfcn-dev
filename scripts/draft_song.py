@@ -338,6 +338,24 @@ def fit_core_to_memory(core_us, *, params=None, reserve=0.95):
                                f'walked in {fitted/1e6:.1f}s windows instead')
 
 
+def fit_batch_to_memory(core_us, *, params=None, reserve=0.95, ceiling=64):
+    """Largest number of cores that can decode at once beside the weights.
+
+    Batch is not a taste knob on a 4 GB box: 64 rows of a long core is a different machine
+    requirement from 64 rows of an 8 s core. Returns (batch, record).
+    """
+    avail = available_gb()
+    if avail is None:
+        return ceiling, dict(batch=ceiling, available_gb=None, capped=False)
+    weights = 1.32 if not params else params * 4 / 1e9
+    per_row = estimate_decode_gb(core_us, weights_gb=0.)
+    budget = max(avail - weights, 0.) * reserve
+    fitted = max(1, int(budget // per_row)) if per_row > 0 else ceiling
+    fitted = min(ceiling, fitted)
+    return fitted, dict(batch=fitted, per_row_gb=round(per_row, 3),
+                        available_gb=round(avail, 2), capped=fitted < ceiling)
+
+
 def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phrase_us=None):
     """Foote checkerboard novelty over the stored MERT2 layers -> phrase boundaries (us).
 
@@ -930,9 +948,11 @@ def run(args, *, extractor=None, decoder=None):
             intensity = lambda audio, start, end: grid_density_curve([], start, end, cell_us=cell_us, scale=16.)  # noqa: E731
         from beatfcn.model.full_event_generate import CUDA_GRAPH_DEFAULT, FAST_DEFAULT, fast_supported
         from beatfcn.model.local_song_rollout import generate_complete_song_samples
+        batch_size, batch_record = fit_batch_to_memory(FE.CORE_US, params=params)
+        receipt['decode_batch'] = batch_record
         tick = time.monotonic()
         results = generate_complete_song_samples(
-            model, features, [song], seeds, device=device, batch_size=64, token_cap=args.token_cap,
+            model, features, [song], seeds, device=device, batch_size=batch_size, token_cap=args.token_cap,
             max_wall_s=14400., history_reference=args.history_reference, intensity_provider=intensity,
             condition_provider=provider, timing_provider=timing_provider, generator=generator,
             scheduler='continuous')
