@@ -58,8 +58,10 @@ class FrozenLocalInputs:
                 arrays = {k: source[k].copy() for k in source.files}
             native = [RhythmEvent(int(a),int(z),TYPES[int(k)],int(l)) for a,z,k,l in
                       zip(arrays['onset_us'],arrays['end_us'],arrays['kind'],arrays['lane'])]
+            from beatfcn.model import features as FE
             t = item['start_us']
-            end = int(item.get('end_us') or min(item['duration_us'], t + 8_000_000))
+            # Manifests written before per-request ends existed fall back to one core.
+            end = int(item.get('end_us') or min(item['duration_us'], t + FE.CORE_US))
             carry = tuple(e for e in native if e.type=='hold' and e.onset_us<t<e.end_us)
             req = EventRequest(item['mode'],t,end,item['duration_us'],known_carry=carry)
             source = visible_source(arrays,mode=item['mode'],audio_sha256=item['audio_sha256'],
