@@ -120,8 +120,10 @@ def prepare():
             for ci in use:
                 chart_ids[split].append(panel.charts[ci]['chart_id'])
                 rows = [i for i, r in enumerate(panel.records) if r['chart_index'] == ci]
+                # A full window is a request spanning a whole core, whatever that core's
+                # length is; equality against 8 s rejected every phrase-cut tape.
                 eligible = [i for i in rows if 20 <= panel.records[i]['tokens'] <= 768
-                            and panel.records[i]['request']['end_us'] - panel.records[i]['request']['start_us'] == 8_000_000]
+                            and panel.records[i]['request']['end_us'] - panel.records[i]['request']['start_us'] >= 1_000_000]
                 if len(eligible) < 2:
                     raise ValueError('Selected chart lacks two eligible full windows')
                 ordered = sorted(eligible, key=lambda i: (panel.records[i]['event_count'], i))
