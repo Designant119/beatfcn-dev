@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,15 @@ def main():
     parser.add_argument('--tape', required=True)
     parser.add_argument('--features-root', required=True)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
+                        help='Cut requests at MERT phrase boundaries instead of a fixed grid')
+    parser.add_argument('--phrase-count', type=int, default=10)
+    parser.add_argument('--phrase-gap', type=float, default=6.0)
+    parser.add_argument('--core-us', type=int, default=0,
+                        help='Hard cap on one request; 0 reads BEATFCN_CORE_US (default 8 s)')
     args = parser.parse_args()
+    if args.core_us:
+        os.environ['BEATFCN_CORE_US'] = str(args.core_us)
     source = json.loads(Path(args.tape).read_text())
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -45,7 +54,16 @@ def main():
         try:
             dur = duration(args.features_root, chart['audio_sha256'])
             events = events_from(str(Path(args.tape).parent / chart['target_path']), chart['mode'])
-            rows, tokens, targets = requests_for_chart(events, chart['mode'], dur, chart['split'])
+            bounds = ()
+            if args.phrase_bounds == 'mert':
+                from beatfcn.audio.phrases import bounds_from_features
+                caps = int(os.environ.get('BEATFCN_CORE_US', 8_000_000))
+                bounds, _record = bounds_from_features(
+                    args.features_root, chart['audio_sha256'], dur,
+                    count=args.phrase_count, gap=args.phrase_gap,
+                    max_phrase_us=caps if caps else None)
+            rows, tokens, targets = requests_for_chart(
+                events, chart['mode'], dur, chart['split'], bounds=bounds)
             stem = chart['chart_id'].replace(':', '-')
             tp, kp = output/f'{stem}-targets.npz', output/f'{stem}-tokens.npy'
             np.savez(tp, **targets)
