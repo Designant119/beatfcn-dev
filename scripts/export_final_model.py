@@ -11,6 +11,7 @@ the source weights exactly.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -31,6 +32,9 @@ def main():
     p.add_argument('--plan', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--weights', choices=('ema', 'raw'), default='ema')
+    p.add_argument('--trained-core-us', type=int, default=0,
+                   help='core length (us) these weights were trained on; written to provenance '
+                        'so a decoder never widens a short-window model')
     a = p.parse_args()
     saved = torch.load(a.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     if a.weights == 'ema' and not saved.get('ema'):
@@ -50,7 +54,12 @@ def main():
                         optimizer_updates=saved.get('updates', 0) // int(plan.get('accum_steps', 1)),
                         ema=dict(decay=saved['ema'].get('decay'), updates=saved['ema'].get('updates'))
                         if saved.get('ema') else None,
-                        tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization')))
+                        tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),
+                        # The core length the weights actually saw. Without it a decoder cannot
+                        # tell an 8 s checkpoint from one trained on whole phrases, and widening
+                        # blindly turns a short-window model into a near-empty chart.
+                        trained_core_us=int(a.trained_core_us or plan.get('core_us')
+                                            or os.environ.get('BEATFCN_CORE_US') or 8_000_000)))
     a.out.parent.mkdir(parents=True, exist_ok=True)
     temporary = a.out.with_suffix('.tmp')
     torch.save(export, temporary)

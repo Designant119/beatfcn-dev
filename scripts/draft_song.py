@@ -684,6 +684,9 @@ def parse_args(argv=None):
                         'phrases in core-sized windows)')
     p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
     p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
+    p.add_argument('--allow-untrained-widen', action='store_true',
+                   help='widen even when the weights were trained on a shorter core (produces '
+                        'sparse output; meant for wiring tests, not for charts)')
     p.add_argument('--phrase-stride', type=int, default=4, help='frame pooling stride (40 ms frames)')
     p.add_argument('--phrase-radius', type=int, default=25, help='Foote kernel radius in pooled frames')
     p.add_argument('--phrase-sigma', type=float, default=8.0, help='Foote kernel Gaussian sigma')
@@ -886,9 +889,19 @@ def run(args, *, extractor=None, decoder=None):
                 args, features_dir, audio_sha, duration_us)
             edges = [0] + list(phrase_bounds) + [duration_us]
             longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
-            ceiling = max(FE.CORE_US, longest) if args.phrase_widen else FE.CORE_US
+            # A widened core is only sound if the weights were trained on one. Old exports
+            # carry no trained_core_us and were trained at the fixed core, so widening them
+            # yields a near-empty chart (measured: 49 s phrase -> 0.1 notes/s).
+            trained_core_us = int((model_identity.get('provenance') or {}).get('trained_core_us') or 0)
+            widen_ok = trained_core_us >= longest > FE.CORE_US
+            if args.phrase_widen and longest > FE.CORE_US and not widen_ok:
+                phrase_record['widen_refused'] = (
+                    f'weights trained at {trained_core_us/1e6:.2f}s, longest phrase '
+                    f'{longest/1e6:.2f}s; pass --allow-untrained-widen to override')
+                print(f'[draft] not widening: ' + phrase_record['widen_refused'])
+            ceiling = max(FE.CORE_US, longest) if (args.phrase_widen and (widen_ok or args.allow_untrained_widen)) else FE.CORE_US
             fitted, mem = fit_core_to_memory(ceiling, params=params)
-            if args.phrase_widen and fitted < longest:
+            if args.phrase_widen and (widen_ok or args.allow_untrained_widen) and fitted < longest:
                 # Too long for this machine: ask MERT for more boundaries instead of a fixed step.
                 phrase_bounds, phrase_record = compute_phrase_bounds(
                     args, features_dir, audio_sha, duration_us, max_phrase_us=fitted)
@@ -898,13 +911,13 @@ def run(args, *, extractor=None, decoder=None):
             phrase_record['longest_phrase_s'] = round(longest / 1e6, 2)
             phrase_record['core_us'] = FE.CORE_US
             phrase_record['memory'] = mem
-            if args.phrase_widen and fitted >= longest > FE.CORE_US:
+            if args.phrase_widen and (widen_ok or args.allow_untrained_widen) and fitted >= longest > FE.CORE_US:
                 try:
                     FE.set_core_us(longest)
                 except ValueError as exc:
                     raise SystemExit(f'{audio_path}: {exc}') from exc
                 phrase_record['core_us_reason'] = 'widened to the longest phrase (--phrase-widen)'
-            elif args.phrase_widen and fitted < longest:
+            elif args.phrase_widen and (widen_ok or args.allow_untrained_widen) and fitted < longest:
                 # Refining ran out of room: walk the remaining long phrase in windows that fit.
                 FE.set_core_us(max(fitted, FE.CELL_US * 4))
                 phrase_record['core_us_reason'] = (
