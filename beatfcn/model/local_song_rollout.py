@@ -204,7 +204,8 @@ def _build_core_row(state, request, features, *, history_reference, intensity_pr
     start, end = request.start_us, request.end_us
     sources = ()
     if history_reference and start:
-        lower = max(0, start-8_000_000)
+        # Look back one core, not a fixed 8 s: a widened phrase must see its own tail.
+        lower = max(0, start - FE.CORE_US)
         events = [RhythmEvent(**e) for e in state['events']]
         sources = (VisibleReference(source_id='generated:'+state['chart_id'], mode=state['mode'],
             audio_sha256=state['audio_sha256'], role='model_history', regions=((lower, start),),

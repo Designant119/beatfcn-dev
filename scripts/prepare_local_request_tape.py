@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 from dataclasses import asdict
 import hashlib
+import os
 import json
 from pathlib import Path
 import time
@@ -23,35 +24,43 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def requests_for_chart(events, mode, duration_us, split):
+def requests_for_chart(events, mode, duration_us, split, bounds=()):
     events = sorted(events, key=lambda e: (e.onset_us, e.event_id))
     if any(e.onset_us < 0 or e.onset_us >= duration_us or e.end_us > duration_us for e in events):
         raise ValueError('Model-view event exceeds decoded sample clock; never clip it')
     heads = np.array([e.onset_us for e in events], np.int64)
     tokens, rows = [], []
     token_offset = 0
-    for start in range(0, duration_us, 8_000_000):
-        end = min(start+8_000_000, duration_us)
-        lo, hi = map(int, np.searchsorted(heads, [start, end]))
-        carry = tuple(RhythmEvent.from_event(e, mode) for e in events
-                      if e.is_hold and e.onset_us < start < e.end_us)
-        request = EventRequest(mode, start, end, duration_us, known_carry=carry)
-        target = [RhythmEvent.from_event(e, mode) for e in events[lo:hi]]
-        # encode_events independently replays and checks the exact multiset.
-        encoded = encode_events(target, request)
-        bands, actual = training_labels(mode, events, (start, end))
-        controls = encode_controls(mode, bands if split == 'train' else {}, (start, end), origin_us=start)
-        rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
-            token_start=token_offset, token_stop=token_offset+len(encoded),
-            tokens=len(encoded), event_count=hi-lo,
-            types=dict(Counter(e.type for e in events[lo:hi])), incoming_holds=len(carry),
-            crossing_outgoing_holds=sum(e.is_hold and e.end_us > end for e in events[lo:hi]),
-            controls=controls.tolist(), bands=bands if split == 'train' else None,
-            condition_source='training target scope' if split == 'train' else 'unspecified; no hidden target attributes',
-            reference='unknown_region',
-            scope_role='training_or_teacher_forced_diagnostic; whole-song generation builds its own carries'))
-        tokens.extend(encoded)
-        token_offset += len(encoded)
+    core_us = int(os.environ.get('BEATFCN_CORE_US', 8_000_000))
+    edges = [0, *[int(b) for b in (bounds or ()) if 0 < int(b) < duration_us], duration_us]
+    for start, end in zip(edges, edges[1:]):
+        if end - start > core_us:
+            # Never emit a request longer than the model's core.
+            cuts = list(range(start, end, core_us)) + [end]
+            spans = list(zip(cuts, cuts[1:]))
+        else:
+            spans = [(start, end)]
+        for start, end in spans:
+            lo, hi = map(int, np.searchsorted(heads, [start, end]))
+            carry = tuple(RhythmEvent.from_event(e, mode) for e in events
+                          if e.is_hold and e.onset_us < start < e.end_us)
+            request = EventRequest(mode, start, end, duration_us, known_carry=carry)
+            target = [RhythmEvent.from_event(e, mode) for e in events[lo:hi]]
+            # encode_events independently replays and checks the exact multiset.
+            encoded = encode_events(target, request)
+            bands, actual = training_labels(mode, events, (start, end))
+            controls = encode_controls(mode, bands if split == 'train' else {}, (start, end), origin_us=start)
+            rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
+                token_start=token_offset, token_stop=token_offset+len(encoded),
+                tokens=len(encoded), event_count=hi-lo,
+                types=dict(Counter(e.type for e in events[lo:hi])), incoming_holds=len(carry),
+                crossing_outgoing_holds=sum(e.is_hold and e.end_us > end for e in events[lo:hi]),
+                controls=controls.tolist(), bands=bands if split == 'train' else None,
+                condition_source='training target scope' if split == 'train' else 'unspecified; no hidden target attributes',
+                reference='unknown_region',
+                scope_role='training_or_teacher_forced_diagnostic; whole-song generation builds its own carries'))
+            tokens.extend(encoded)
+            token_offset += len(encoded)
     if sum(r['event_count'] for r in rows) != len(events):
         raise ValueError('Window partition lost event heads')
     return rows, np.asarray(tokens, np.int32), dict(
