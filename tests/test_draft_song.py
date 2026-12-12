@@ -9,6 +9,7 @@ from dataclasses import asdict
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -244,7 +245,10 @@ class DraftSongTests(unittest.TestCase):
 
     def test_incomplete_samples_are_never_exported_and_out_dir_never_overwritten(self):
         out = self.out('incomplete')
-        with end_bias(-2.), self.assertRaisesRegex(SystemExit, 'Incomplete'):
+        # STRICT keeps the tiny cap: the automatic raise would otherwise give the
+        # decoder enough room to finish and the truncation path would never run.
+        with end_bias(-2.), patch.dict(os.environ, {'BEATFCN_TOKEN_CAP_STRICT': '1'}), \
+                self.assertRaisesRegex(SystemExit, 'Incomplete'):
             run_main(['--model', self.model, '--audio', self.audio, '--mode', 'mania_4k', '--out-dir', out,
                       '--token-cap', '1', '--device', 'cpu'], extractor=FakeMert())
         disk = json.loads((out/'draft-receipt.json').read_text())
