@@ -1,4 +1,5 @@
 import json
+import os
 import pickle
 from pathlib import Path
 import tempfile
@@ -41,6 +42,17 @@ def make_panel(root):
 
 
 class LoaderPipelineTests(unittest.TestCase):
+    def setUp(self):
+        # The fixtures below are built for the legacy fixed-step tape.
+        self._saved = os.environ.get('BEATFCN_CORE_US')
+        os.environ['BEATFCN_CORE_US'] = '8000000'
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop('BEATFCN_CORE_US', None)
+        else:
+            os.environ['BEATFCN_CORE_US'] = self._saved
+
     def test_benchmark_counts_requests_microbatches_and_valid_tokens(self):
         with tempfile.TemporaryDirectory() as folder:
             panel = make_panel(Path(folder))
