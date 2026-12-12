@@ -77,8 +77,13 @@ def make_row(panel, index, view='draft', *, seed=20261027, field_index=0,
 
 def batch_rows(rows, device='cpu'):
     inputs, sequence = collate(rows)
-    inputs = pad_input_shapes(inputs, dict(local=400, mel=1600, song=1024,
-        reference=max(64, ((inputs['reference'].shape[1] + 63) // 64) * 64)))
+    # Sizes follow the batch: 'local' carries one core, so a widened phrase must not be
+    # padded down to the legacy 8 s (400 cells) shape, and 'song' must hold the whole song.
+    shapes = dict(local=max(inputs['local'].shape[2], 400),
+                  mel=max(inputs['mel'].shape[1], 1600),
+                  song=max(inputs['song'].shape[1], 1024),
+                  reference=max(64, ((inputs['reference'].shape[1] + 63) // 64) * 64))
+    inputs = pad_input_shapes(inputs, shapes)
     inputs['origin_s'] = torch.tensor([row['origin_s'] for row in rows], dtype=torch.float32)
     inputs['end_s'] = torch.tensor([row['request'].end_us / 1e6 for row in rows], dtype=torch.float32)
     inputs['duration_s'] = torch.tensor([row['request'].duration_us / 1e6 for row in rows], dtype=torch.float32)
