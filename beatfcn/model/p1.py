@@ -463,6 +463,7 @@ class P1Model(nn.Module):
         if c.readout == 'design_package':
             self.slot_q = nn.Parameter(torch.randn(4, c.tap_dim) * 0.02)
         if c.time_head == 'linear':
+            # Diagnostic head with a frozen cell count: it cannot follow a widened core.
             self.time_linear = nn.Linear(d, CORE_CELLS)
         self._intent_h = None
         self._sel_core = None
@@ -759,6 +760,9 @@ class P1Model(nn.Module):
         bucket = (torch.log2(delta / 10 + 1) * 6).long().clamp(max=63)
         state = bt['cell_state'][:, h0c:h0c + n_cells]
         if self.c.time_head == 'linear':  # diagnostic: classify the cells from the hidden state alone
+            if n_cells != CORE_CELLS:
+                raise ValueError(f'time_head=linear is fixed at {CORE_CELLS} cells, batch has {n_cells}; '
+                                 'use time_head=pointer for a variable core length')
             cell_logits = self.time_linear(h).float() + self.state_bias(state).squeeze(-1)[:, None]
         else:
             tau = (cell_ms.float() / 1000.0)[None, None].expand(B, Ny, -1)

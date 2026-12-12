@@ -32,6 +32,29 @@ MAX_END_BLOCKS = 16
 MAX_KNOWN = 512
 MAX_REF = 256
 MAX_GROUPS = 256
+
+
+def _scaled(base, core_us=None):
+    """A per-core ceiling that grows with the core length.
+
+    The 8 s defaults (256 groups, 512 known rows) were sized for 200 cells. A 49 s phrase holds
+    roughly 440 notes at chart density, so a fixed ceiling would silently skip every long phrase
+    as an over-bound example. One row per 40 ms cell is a safe upper bound: charts never exceed
+    one onset per cell over a whole phrase.
+    """
+    return max(base, int((core_us or CORE_US) // CELL_US))
+
+
+def max_groups(core_us=None):
+    return _scaled(MAX_GROUPS, core_us)
+
+
+def max_known(core_us=None):
+    return _scaled(MAX_KNOWN, core_us)
+
+
+def max_ref(core_us=None):
+    return _scaled(MAX_REF, core_us)
 MAX_LINES = 64
 MAX_SUMMARY = 600
 BLOCK_CELLS = 10  # whole-song stream block: 400 ms of song cells (FIRST_CANDIDATE v2.1 §3.2)
@@ -209,7 +232,7 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
         a, b = e.occupancy()
         return e.onset_us < l1 and max(b, e.onset_us + 1) > l0
     known_obs = [e for e in observed if touches(e)]
-    if len(known_obs) + len(generated) > MAX_KNOWN:
+    if len(known_obs) + len(generated) > max_known(core):
         raise SkipExample('known events exceed bound')
     known = np.concatenate([
         event_rows(known_obs, c0, line_index, lambda e: (0.0, float(e.onset_us >= c0))),
@@ -232,7 +255,7 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
     refs = np.concatenate(refs) if refs else np.zeros((0, 9), np.float32)
     if stage_a_arm in ('removed', 'operation') and mode == 'phira':
         refs[:, 3:5], refs[:, 5] = -1, 0
-    if len(refs) > MAX_REF:
+    if len(refs) > max_ref(core):
         raise SkipExample('reference evidence exceeds bound')
 
     ctrl = np.full(len(CONTROL_FIELDS), -1, np.int64)
@@ -272,7 +295,7 @@ def build_core(sample, chart_events, c0: int, audio_duration_us: int, *, line_in
     targets = [g for g in view.target_groups if c0 <= g.time_us < c1]
     if stage_a_arm is not None and mode == 'phira':
         targets = [replace(g, events=tuple(sorted(g.events, key=lambda e: (e.type, e.end_us)))) for g in targets]
-    if len(targets) > MAX_GROUPS:
+    if len(targets) > max_groups(core):
         raise SkipExample('groups exceed bound')
     groups = [target_group(g, c0, line_index, copy_list, hold_limit) for g in targets]
     if stage_a_arm is not None and mode == 'phira':
