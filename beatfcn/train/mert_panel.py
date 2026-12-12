@@ -21,6 +21,8 @@ class MertRequestPanel(LocalRequestPanel):
             raise ValueError('Request tape is incomplete or failed')
         self.features = MertFeatureStore(self.root, features_root)
         self.charts = self.manifest['charts']
+        from beatfcn.train.local_request_panel import adopt_tape_core
+        self.core_us = adopt_tape_core(self.manifest, self.charts)
         self.records = []
         for chart_index, chart in enumerate(self.charts):
             for request in chart['requests']:

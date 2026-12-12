@@ -396,7 +396,7 @@ def resolve_mert_source(arg, root=ROOT):
                                    files={k: str(v) for k, v in split.items()},
                                    expected_sha256=LOCAL_SOURCE_SHA256), assembled
     raise SystemExit('Pinned MERT-v2 source not found (tried ' + ', '.join(map(str, candidates)) + '); pass '
-                     '--mert-source DIR (config.json, model.safetensors, configuration_mert2.py, modeling_mert2.py) '
+                     '--mert-source DIR (config.json, model.safetensors, configuration_mert2.py, modeling_mert2.py); '
                      "or --mert-source hf to download the pinned revision")
 
 

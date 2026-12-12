@@ -37,6 +37,24 @@ def request_inputs(features, audio, request, controls, *, sources=()):
     return inputs, provenance
 
 
+def adopt_tape_core(manifest, charts):
+    """Set the live window to the tape's longest request, rounded up to one cell.
+
+    Phrase-cut tapes carry requests longer than the 8 s default; without this the
+    feature window is sized for 8 s and rejects every longer request.
+    """
+    from beatfcn.model import features as FE
+    longest = int(manifest.get('longest_request_us') or 0)
+    if not longest:
+        longest = max((int(q['request']['end_us']) - int(q['request']['start_us'])
+                       for chart in charts for q in chart.get('requests', ())), default=0)
+    if not longest:
+        return 0
+    us = -(-longest // FE.CELL_US) * FE.CELL_US
+    FE.set_core_us(us)
+    return us
+
+
 class LocalRequestPanel(WorkerCacheMixin):
     """Cache a few chart arrays and legal supports, not the full corpus in RAM."""
     worker_cache_specs = (('_arrays', '_read_arrays', 4), ('sequence', '_sequence', 4096))
@@ -51,6 +69,7 @@ class LocalRequestPanel(WorkerCacheMixin):
                              'rebuild it with the current codec')
         self.features = LocalFeatureStore(root, features, allow_partial=allow_partial_features)
         self.charts = self.manifest['charts']
+        self.core_us = adopt_tape_core(self.manifest, self.charts)
         self.records = []
         for chart_index, chart in enumerate(self.charts):
             for request in chart['requests']:
