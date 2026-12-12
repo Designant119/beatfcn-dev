@@ -38,3 +38,40 @@ class LocalFeatureWindowTests(unittest.TestCase):
                            scales, mel, summary, samples, 0, 8_000_000)
         with self.assertRaisesRegex(ValueError, 'Complete mel'):
             feature_window(layers, scales, mel[:-4], summary, samples, 0, 8_000_000)
+
+
+class WidenedCoreWindowTests(unittest.TestCase):
+    """A phrase-cut core longer than 8 s must not hit the legacy 12 s context bound."""
+
+    def setUp(self):
+        from beatfcn.model import features as FE
+        self.FE = FE
+        self.saved = FE.CORE_US
+
+    def tearDown(self):
+        self.FE.set_core_us(self.saved)
+
+    def test_49s_request_is_sliced_at_full_local_cells(self):
+        FE = self.FE
+        FE.set_core_us(49_440_000)
+        samples = 24000 * 70
+        cells = samples // 960
+        layers = [np.zeros((cells, 8, 1024), np.int8) for _ in range(3)]
+        scales = {f'scale_{l}': np.ones(1024, np.float32) for l in (9, 16, 24)}
+        mel = np.zeros((cells * 4, 128), np.float16)
+        summary = dict(values=np.zeros((1, 1024), np.float32), times=np.array([.25], np.float32))
+        r = feature_window(layers, scales, mel, summary, samples, 10_000_000, 59_440_000)
+        self.assertEqual(r['local'].shape[1], FE.LOCAL_CELLS)
+        self.assertEqual(len(r['mel']), FE.LOCAL_CELLS * 4)
+
+    def test_8s_window_keeps_legacy_width(self):
+        FE = self.FE
+        FE.set_core_us(8_000_000)
+        samples = 24000 * 30
+        cells = samples // 960
+        layers = [np.zeros((cells, 8, 1024), np.int8) for _ in range(3)]
+        scales = {f'scale_{l}': np.ones(1024, np.float32) for l in (9, 16, 24)}
+        mel = np.zeros((cells * 4, 128), np.float16)
+        summary = dict(values=np.zeros((1, 1024), np.float32), times=np.array([.25], np.float32))
+        r = feature_window(layers, scales, mel, summary, samples, 8_000_000, 16_000_000)
+        self.assertEqual(r['local'].shape[1], 400)
