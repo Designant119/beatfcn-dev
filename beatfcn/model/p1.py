@@ -598,18 +598,20 @@ class P1Model(nn.Module):
         rows = allow[None] & rv[:, None, :]
         eye = torch.eye(len(kinds), dtype=torch.bool, device=dev)[None]
         rows = torch.where(rv[:, :, None], rows, eye)
-        # audio windows
+        # audio windows: length comes from the batch, not the module constant, so a
+        # widened core keeps working without set_core_us having been called.
+        local_cells = bt['audio'].shape[2] if bt.get('audio') is not None else FE.LOCAL_CELLS
         t_row = torch.cat(times, 1)
-        cell_t = (torch.arange(FE.LOCAL_CELLS, device=dev) + 0.5) * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC
+        cell_t = (torch.arange(local_cells, device=dev) + 0.5) * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC
         dt = cell_t[None, None, :] - t_row[:, :, None]
         kq = (kinds == 3)[None, :, None]
         yq = (kinds == 4)[None, :, None]
         if c.audio_window:
             win = (kq & (dt >= c.k_window[0]) & (dt <= c.k_window[1])) | (yq & (dt >= c.y_window[0]) & (dt < c.y_window[1]))
         else:  # diagnostic: K and Y rows read all local audio
-            win = (kq | yq).expand(-1, -1, FE.LOCAL_CELLS)
+            win = (kq | yq).expand(-1, -1, local_cells)
         win = win & bt['audio_valid'][:, None, :] & rv[:, :, None]
-        win = win[..., None].expand(-1, -1, -1, per_cell).reshape(B, len(kinds), FE.LOCAL_CELLS * per_cell)
+        win = win[..., None].expand(-1, -1, -1, per_cell).reshape(B, len(kinds), local_cells * per_cell)
         parts = [win]
         if s_valid is not None:  # song tokens: K and Y rows, every valid block
             parts.append(s_valid[:, None, :] & (kq | yq) & rv[:, :, None])
@@ -642,7 +644,8 @@ class P1Model(nn.Module):
         taps = taps.flatten(2, 3)  # [B,T,cells*per_cell,Dt]
         if torch.is_autocast_enabled(taps.device.type):  # every layer's einsum would cast it anyway: cast once
             taps = taps.to(torch.get_autocast_dtype(taps.device.type))
-        audio_t = ((torch.arange(FE.LOCAL_CELLS, device=taps.device) + 0.5) * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC)
+        audio_t = ((torch.arange(taps.shape[2] // per_cell, device=taps.device) + 0.5)
+                   * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC)
         audio_t = audio_t.repeat_interleave(per_cell)[None].expand(B, -1)
         rows, lens, times, timed, valid = self._rows(bt)
         Y, ty, vy = self._y_rows(bt, self.group_embedding(bt))
@@ -706,8 +709,8 @@ class P1Model(nn.Module):
         # mask for this Y row: audio window (kind Y); song tokens; valid cached rows; itself
         prefix_ok = torch.cat([cache['rows_valid'], torch.ones(B, cache['appended'], dtype=torch.bool, device=dev)], 1)
         own = torch.ones(B, 1, dtype=torch.bool, device=dev)
-        cell_t = (torch.arange(FE.LOCAL_CELLS, device=dev) + 0.5) * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC
-        dt = cell_t[None] - t_row  # [B,400]
+        cell_t = (torch.arange(cache['audio_valid'].shape[-1], device=dev) + 0.5) * FE.CELL_US / FE.SEC - FE.HALO_US / FE.SEC
+        dt = cell_t[None] - t_row  # [B, local cells]
         (w0, w1) = c.y_window
         win = ((dt >= w0) & (dt < w1)) if c.audio_window else torch.ones_like(dt, dtype=torch.bool)
         win = win & cache['audio_valid']
@@ -856,7 +859,7 @@ class P1Model(nn.Module):
         B, G, _ = h.shape
         P = ptr_audio.shape[-1]
         cell = FE.HALO_US // FE.CELL_US + (t_new * FE.SEC / FE.CELL_US).floor().long()
-        idx = (cell[..., None] + torch.arange(-3, 4, device=cell.device)).clamp(0, FE.LOCAL_CELLS - 1)  # [B,G,7]
+        idx = (cell[..., None] + torch.arange(-3, 4, device=cell.device)).clamp(0, ptr_audio.shape[1] - 1)  # [B,G,7]
         win = ptr_audio.gather(1, idx.reshape(B, G * 7)[..., None, None].expand(-1, -1, 8, P)).reshape(B, G, 56, P)
         w = torch.einsum('bgp,bgkp->bgk', self.gather_q(h), win).div(math.sqrt(P)).softmax(-1)
         pooled = torch.einsum('bgk,bgkp->bgp', w, win)
