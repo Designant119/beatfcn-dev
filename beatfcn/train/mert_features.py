@@ -81,9 +81,12 @@ class MertFeatureStore(WorkerCacheMixin):
         record = self.records[audio]
         if not 0 <= start_us < end_us <= record['duration_us']:
             raise ValueError('Request lies outside the decoded song')
+        from beatfcn.model import features as FE
         frames = len(times)
-        lo = max(0, int(start_us // FRAME_US) - 100)
-        hi = min(frames, int(start_us // FRAME_US) + 300)
+        # One core plus the 4 s halo on each side, read live so a phrase-cut request
+        # longer than the legacy 12 s bound is not rejected.
+        lo = max(0, int(start_us // FRAME_US) - FE.HALO_US // FRAME_US)
+        hi = min(frames, int(start_us // FRAME_US) + -(-FE.CORE_US // FRAME_US) + FE.HALO_US // FRAME_US)
         if hi <= lo:
             raise ValueError('Empty local window')
         local = np.stack([l12[lo:hi], l23[lo:hi]]).astype(np.float32, copy=False)[:, :, None, :]

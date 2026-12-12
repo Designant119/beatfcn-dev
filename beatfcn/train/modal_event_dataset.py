@@ -98,8 +98,11 @@ class MertOnlyFeatureStore:
         if not 0 <= start_us < end_us or end_us * 24000 > samples * 1_000_000:
             raise ValueError('Request outside admitted audio')
         layers, times, intervals, mel, song, st, mt, valid, mi = self._open(audio)
-        lo = max(0, start_us // 40000 - 100)
-        nominal_hi = start_us // 40000 + 300
+        from beatfcn.model import features as FE
+        # One core plus the 4 s halo each side; the legacy +300 cells capped at 12 s.
+        halo = FE.HALO_US // 40_000
+        lo = max(0, start_us // 40_000 - halo)
+        nominal_hi = start_us // 40_000 + -(-FE.CORE_US // 40_000) + halo
         hi = min(len(times), nominal_hi)
         if hi <= lo or end_us > nominal_hi * 40000:
             raise ValueError('Request outside fixed local context')

@@ -37,8 +37,10 @@ class MertCanvasFeatures:
         shared=self.pupu.window(audio,start_us,end_us)
         samples=self.records[audio]['decoded_samples']
         if self.mert[audio]['samples']!=samples:raise ValueError('Frontend decoded clocks differ')
-        lo=max(0,start_us//40000-100);hi=min(len(times),start_us//40000+300)
-        if end_us>min(samples/24000*1e6,(start_us//40000+300)*40000):
+        from beatfcn.model import features as FE
+        halo=FE.HALO_US//40000;nominal_hi=start_us//40000+-(-FE.CORE_US//40000)+halo
+        lo=max(0,start_us//40000-halo);hi=min(len(times),nominal_hi)
+        if end_us>min(samples/24000*1e6,nominal_hi*40000):
             raise ValueError('MERT request beyond admitted audio/context')
         local=np.stack([np.asarray(v[lo:hi],np.float32) for v in layers])[:,:,None,:]
         return {**shared,'local':local,'local_times':(times[lo:hi]-start_us/1e6).astype(np.float32),
