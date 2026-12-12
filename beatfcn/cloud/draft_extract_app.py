@@ -2,8 +2,8 @@
 
 Same image recipe as beatfcn/cloud/full_database_app.py (ffmpeg + torch/torchaudio 2.6.0 cu126 +
 transformers 4.53.2 + the pinned MERT-v2 checkpoint on the volume), so a new song's features are produced by
-the same decoder / MERT build / mel code as the training database. Generation and export then run on the
-training image (stage0-cuda-training run_script_l40s 'draft_song --features-dir ...').
+the same decoder / MERT build / mel code as the training database. Generation and export then run on any
+GPU box: python -m scripts.draft_song --features-dir ... --device cuda.
 
   modal deploy beatfcn/cloud/draft_extract_app.py
   modal.Function.from_name('beatfcn-draft-extract', 'extract').remote('stage0/drafts/in/song.mp3',

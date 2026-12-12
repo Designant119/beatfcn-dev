@@ -35,15 +35,8 @@ Two steps (extract where MERT runs, draft anywhere; the feature dir keeps the pr
   ... -m scripts.draft_song --extract-only --audio song.mp3 --features-dir F --out-dir drafts/song-features
   ... -m scripts.draft_song --features-dir F --audio song.mp3 --model M --mode phira --out-dir drafts/song
 
-Modal: beatfcn/cloud/train_stage0_app.py run_script_l40s(module, args_json, sync_json) runs
-`python -m scripts.<module> <args>` in /root/repo and copies each sync path to /data/stage0/<path>. Its image has
-torch + numpy + pyyaml but no ffmpeg, transformers or torchaudio, so there only the generation/export half runs:
-extract features elsewhere (--extract-only), put the feature dir and the audio on the volume, then
-  modal.Function.from_name('stage0-cuda-training', 'run_script_l40s').remote('draft_song', json.dumps([
-      '--model', '/data/stage0/inputs/main-l-v2-ft/checkpoints/step-80000.pt', '--plan', '/data/main-l-v2-ft/plan.json',
-      '--weights', 'ema', '--audio', '/data/stage0/drafts/song.mp3', '--features-dir', '/data/stage0/drafts/song-features',
-      '--mode', 'mania_4k', '--device', 'cuda', '--out-dir', 'reports/drafts/song']), json.dumps(['reports/drafts/song']))
-(or --model <exported .pt>; its provenance mel statistics resolve to /data/data-contract-v2-mel.json on the volume).
+Remote: this module is plain Python, so generation runs on any GPU box with --device cuda;
+the Modal-free training driver is scripts/cloud_train_entry.py.
 
 Never trains, never schedules cloud work.
 """

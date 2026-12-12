@@ -93,5 +93,5 @@ tail -f logs/<计划名>.log
 | `data.commit()` 同步输出 | 输出直接写本机磁盘，不用同步 |
 | 超时 `timeout=7200` | 机器不关机就一直跑，自己看日志 |
 
-旧的 `scripts/modal_train_entry.py` 和 `beatfcn/cloud/train_stage0_app.py` 保留没删，
-以后想回 Modal 还能用，但新流程优先走 `scripts/cloud_train_entry.py`。
+`beatfcn/cloud/train_stage0_app.py` 和 11 个 Modal 训练/数据入口脚本已经删除，
+新流程只走 `scripts/cloud_train_entry.py`。
