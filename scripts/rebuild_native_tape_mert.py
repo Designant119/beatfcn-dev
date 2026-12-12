@@ -37,12 +37,13 @@ def main():
     parser.add_argument('--tape', required=True)
     parser.add_argument('--features-root', required=True)
     parser.add_argument('--output', required=True)
-    parser.add_argument('--phrase-bounds', choices=('none', 'mert'), default='none',
-                        help='Cut requests at MERT phrase boundaries instead of a fixed grid')
+    parser.add_argument('--phrase-bounds', choices=('none', 'mert', 'auto'), default='auto',
+                        help='Cut requests at MERT phrase boundaries instead of a fixed grid; '
+                             'auto = mert when the feature cache has L12, else none')
     parser.add_argument('--phrase-count', type=int, default=10)
     parser.add_argument('--phrase-gap', type=float, default=6.0)
     parser.add_argument('--core-us', type=int, default=0,
-                        help='Hard cap on one request; 0 reads BEATFCN_CORE_US (default 8 s)')
+                        help='Hard cap on one request; 0 reads BEATFCN_CORE_US, else no cap')
     args = parser.parse_args()
     if args.core_us:
         os.environ['BEATFCN_CORE_US'] = str(args.core_us)
@@ -55,13 +56,20 @@ def main():
             dur = duration(args.features_root, chart['audio_sha256'])
             events = events_from(str(Path(args.tape).parent / chart['target_path']), chart['mode'])
             bounds = ()
-            if args.phrase_bounds == 'mert':
+            phrase_mode = args.phrase_bounds
+            if phrase_mode == 'auto':
+                cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
+                phrase_mode = 'mert' if cached.is_file() else 'none'
+            if phrase_mode == 'mert':
                 from beatfcn.audio.phrases import bounds_from_features
-                caps = int(os.environ.get('BEATFCN_CORE_US', 8_000_000))
+                # A training tape is not bound by inference RAM: a phrase stays whole unless
+                # --core-us (or BEATFCN_CORE_US) explicitly asks for a hard cap.
+                caps = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
+                                        if os.environ.get('BEATFCN_CORE_US') else 0)
                 bounds, _record = bounds_from_features(
                     args.features_root, chart['audio_sha256'], dur,
                     count=args.phrase_count, gap=args.phrase_gap,
-                    max_phrase_us=caps if caps else None)
+                    max_phrase_us=caps or None)
             rows, tokens, targets = requests_for_chart(
                 events, chart['mode'], dur, chart['split'], bounds=bounds)
             stem = chart['chart_id'].replace(':', '-')
@@ -69,7 +77,8 @@ def main():
             np.savez(tp, **targets)
             np.save(kp, tokens, allow_pickle=False)
             charts.append(dict(chart, duration_us=dur, target_path=str(tp), token_path=str(kp),
-                target_sha256=sha(tp), token_sha256=sha(kp), requests=rows))
+                target_sha256=sha(tp), token_sha256=sha(kp), phrase_mode=phrase_mode,
+                phrase_bounds=[int(b) for b in bounds], requests=rows))
         except Exception as exc:
             skipped.append(dict(chart_id=chart.get('chart_id'), reason=str(exc)))
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
