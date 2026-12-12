@@ -128,6 +128,16 @@ def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radi
     nov = foote_novelty(ssm, radius=radius_frames, sigma=sigma)
     frame_s = times[np.arange(x.shape[0]) * stride]
 
+    if not np.any(nov):
+        # Shorter than one checkerboard window (or a perfectly flat song): there is no
+        # structural change to find. Returning [] leaves the song as a single phrase
+        # instead of letting pick_boundaries pick an arbitrary frame from an all-zero curve.
+        return [], dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
+                        stride=stride, radius_frames=radius_frames, sigma=sigma,
+                        min_gap_s=gap, max_count=count, refinements=0,
+                        longest_phrase_s=round(duration_us / 1e6, 2), pooled_frames=int(x.shape[0]),
+                        bounds_s=[], bounds_us=[], segments_s=[[0.0, round(duration_us / 1e6, 3)]],
+                        lengths_s=[round(duration_us / 1e6, 2)])
     picks, gap_used, refinements = [], gap, 0
     longest = duration_us / 1e6
     for _ in range(max_rounds):

@@ -40,8 +40,12 @@ def save(path, value):
 
 
 def summarize(charts):
-    # "Tail" means shorter than one core; 8 s is only the legacy default when unset.
-    core_us = int(os.environ.get('BEATFCN_CORE_US') or 8_000_000)
+    # "Tail" means shorter than one core. Take the core from the tape itself when the
+    # caller did not pin one: a phrase-cut tape measured against 8 s would count every
+    # long request as tail.
+    longest = max((q['request']['end_us']-q['request']['start_us']
+                   for r in charts for q in r['requests']), default=0)
+    core_us = int(os.environ.get('BEATFCN_CORE_US') or longest or 8_000_000)
     result = {}
     for split in ('train', 'val'):
         rows = [r for r in charts if r['split'] == split]

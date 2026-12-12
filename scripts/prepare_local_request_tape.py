@@ -119,8 +119,10 @@ def run(plan_path):
              for r in result['charts'] for q in r['requests']), default=0)
         result['summary'] = {}
         # A "partial" request means shorter than one core. The core is whatever this run
-        # was cut to; 8 s is only the legacy default when nothing says otherwise.
-        core_us = int(os.environ.get('BEATFCN_CORE_US') or 8_000_000)
+        # was cut to: the tape's own longest request is the honest answer when the caller
+        # did not pin BEATFCN_CORE_US. A flat 8 s fallback would mislabel every phrase-cut
+        # request longer than 8 s as partial.
+        core_us = int(os.environ.get('BEATFCN_CORE_US') or result['longest_request_us'] or 8_000_000)
         for split in ('train', 'val'):
             subset = [r for r in result['charts'] if r['split'] == split]
             requests = [q for r in subset for q in r['requests']]
