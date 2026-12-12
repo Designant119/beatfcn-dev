@@ -1,6 +1,6 @@
 """Throughput-oriented cache encoder: frozen teacher -> int8 taps + S20 summaries, songs streamed in groups.
 
-Design (GPU occupancy first, measured in beatfcn/cloud/encode_app.py):
+Design (GPU occupancy first, measured on the retired Modal encode app):
   * one fixed batch shape; the last partial batch of a group is padded with silence windows that already
     live on the device (a pageable host->device copy may synchronise the stream);
   * the forward *and* the int8 quantisation run as one unit (TapRunner). In 'graph' modes that unit is a
