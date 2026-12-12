@@ -338,11 +338,16 @@ def fit_core_to_memory(core_us, *, params=None, reserve=0.95):
                                f'walked in {fitted/1e6:.1f}s windows instead')
 
 
-def compute_phrase_bounds(args, features_dir, audio_sha, duration_us):
+def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phrase_us=None):
     """Foote checkerboard novelty over the stored MERT2 layers -> phrase boundaries (us).
 
     Reuses the already-extracted L12/L23 features, so no second encoder pass.
     Boundary strength is ordered by novelty, thinned by --phrase-gap, capped by --phrase-count.
+
+    ``max_phrase_us``: when the longest phrase would exceed this, re-pick from the SAME novelty
+    curve with more boundaries and a tighter gap instead of cutting at a fixed step. The novelty
+    pass is the expensive half; re-picking is free, so a memory-capped run still cuts on musical
+    changes rather than on a metronome.
     """
     import numpy as np
     from beatfcn.audio.phrases import pool_features, self_similarity, foote_novelty, pick_boundaries
@@ -357,16 +362,31 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us):
     ssm = self_similarity(x)
     nov = foote_novelty(ssm, radius=args.phrase_radius, sigma=args.phrase_sigma)
     frame_s = times[np.arange(x.shape[0]) * args.phrase_stride]
-    bounds = pick_boundaries(nov, frame_s, min_gap_s=args.phrase_gap, max_count=args.phrase_count)
+
+    count, gap, refinements = args.phrase_count, args.phrase_gap, 0
+    bounds, longest = [], duration_us
+    for _ in range(8):
+        bounds = pick_boundaries(nov, frame_s, min_gap_s=gap, max_count=count)
+        edges = [0.0] + bounds + [duration_us / 1e6]
+        longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
+        if max_phrase_us is None or longest * 1e6 <= max_phrase_us:
+            break
+        # Not enough boundaries, or they are too close together to help: loosen both.
+        count, gap = int(count * 1.6) + 2, max(1.5, gap * 0.75)
+        refinements += 1
     bounds_us = [int(round(t * 1e6)) for t in bounds if 0 < t * 1e6 < duration_us]
     edges = [0.0] + bounds + [duration_us / 1e6]
     record = dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
                   stride=args.phrase_stride, radius_frames=args.phrase_radius, sigma=args.phrase_sigma,
-                  min_gap_s=args.phrase_gap, max_count=args.phrase_count,
+                  min_gap_s=gap, max_count=count, refinements=refinements,
+                  longest_phrase_s=round(longest, 2),
                   pooled_frames=int(x.shape[0]), bounds_s=[round(t, 3) for t in bounds],
                   bounds_us=bounds_us,
                   segments_s=[[round(edges[i], 3), round(edges[i + 1], 3)] for i in range(len(edges) - 1)],
                   lengths_s=[round(edges[i + 1] - edges[i], 2) for i in range(len(edges) - 1)])
+    if refinements:
+        record['refine_reason'] = (f'refined {refinements}x to keep every phrase under '
+                                   f'{max_phrase_us/1e6:.1f}s (memory cap)')
     return bounds_us, record
 
 
@@ -893,20 +913,30 @@ def run(args, *, extractor=None, decoder=None):
                 args, features_dir, audio_sha, duration_us)
             edges = [0] + list(phrase_bounds) + [duration_us]
             longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
+            ceiling = max(FE.CORE_US, longest) if args.phrase_widen else FE.CORE_US
+            fitted, mem = fit_core_to_memory(ceiling, params=params)
+            if args.phrase_widen and fitted < longest:
+                # Too long for this machine: ask MERT for more boundaries instead of a fixed step.
+                phrase_bounds, phrase_record = compute_phrase_bounds(
+                    args, features_dir, audio_sha, duration_us, max_phrase_us=fitted)
+                edges = [0] + list(phrase_bounds) + [duration_us]
+                longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
+                fitted, mem = fit_core_to_memory(longest, params=params)
             phrase_record['longest_phrase_s'] = round(longest / 1e6, 2)
             phrase_record['core_us'] = FE.CORE_US
-            _, mem = fit_core_to_memory(FE.CORE_US, params=params)
             phrase_record['memory'] = mem
-            if args.phrase_widen and longest > FE.CORE_US:
-                # Off by default: a window longer than the trained one needs a retrained model.
+            if args.phrase_widen and fitted >= longest > FE.CORE_US:
                 try:
                     FE.set_core_us(longest)
                 except ValueError as exc:
                     raise SystemExit(f'{audio_path}: {exc}') from exc
-                phrase_record['core_us'] = FE.CORE_US
                 phrase_record['core_us_reason'] = 'widened to the longest phrase (--phrase-widen)'
-                _, mem = fit_core_to_memory(FE.CORE_US, params=params)
-            phrase_record['memory'] = mem
+            elif args.phrase_widen and fitted < longest:
+                # Refining ran out of room: walk the remaining long phrase in windows that fit.
+                FE.set_core_us(max(fitted, FE.CELL_US * 4))
+                phrase_record['core_us_reason'] = (
+                    f'memory: phrases still reach {longest/1e6:.1f}s; walked in {FE.CORE_US/1e6:.1f}s windows')
+            phrase_record['core_us'] = FE.CORE_US
             receipt['phrases'] = phrase_record
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))
