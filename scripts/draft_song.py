@@ -812,7 +812,10 @@ def run(args, *, extractor=None, decoder=None):
             edges = [0] + list(phrase_bounds) + [duration_us]
             longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
             if longest > FE.CORE_US:
-                FE.set_core_us(longest)
+                try:
+                    FE.set_core_us(longest)
+                except ValueError as exc:
+                    raise SystemExit(f'{audio_path}: {exc}') from exc
                 phrase_record['core_us'] = FE.CORE_US
                 phrase_record['core_us_reason'] = 'longest phrase exceeds the default core; window widened'
             receipt['phrases'] = phrase_record
