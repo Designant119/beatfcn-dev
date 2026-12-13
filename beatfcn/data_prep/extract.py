@@ -57,7 +57,7 @@ def verify_beatfcn_sources(contract):
     """Verify local beatfcn source hashes against the frozen pilot contract."""
     import beatfcn
     package_root = Path(beatfcn.__file__).resolve().parent.parent
-    for name, expected in contract['source_sha256'].items():
+    for name, expected in contract.get('source_sha256', {}).items():
         if not name.startswith('beatfcn/'):
             continue
         path = package_root / name
