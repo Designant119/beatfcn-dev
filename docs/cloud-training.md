@@ -99,9 +99,11 @@ tail -f logs/<计划名>.log
 | `python -m scripts.data_prep prepare --data-root /data --stage checkpoint --contract contract.json` | 下载 MERT 权重 |
 | `python -m scripts.data_prep prepare --data-root /data --stage targets --contract contract.json` | 把谱面切成训练目标 |
 | `python -m scripts.data_prep jobs --data-root /data --manifest /data/manifest/charts.jsonl` | 从清单生成提特征的任务合同 |
-| `python -m scripts.data_prep extract --data-root /data --contract jobs.json` | 用 GPU 跑 MERT 12/23 层提特征 |
+| `python -m scripts.data_prep extract --data-root /data --contract jobs.json` | 用 GPU 跑 MERT 12/23 层提特征（没卡会直接报错；CPU 跑不起来） |
 | `python -m scripts.data_prep tape --data-root /data` | 把目标和特征拼成训练 tape |
 | `python -m scripts.data_prep draft --audio new.mp3 --features-dir /data/new/feat` | 单曲提特征 |
+
+`extract` 解码音频的临时目录默认是 `<data-root>/work/audio-cache`，`/tmp` 小的话可以用 `--temporary-root` 指到大盘。
 
 `prepare` 的四个阶段按 `checkpoint` → `targets` → `raw` → `mel` 的顺序跑，每步都可断点续跑，已完成的批次会跳过。
 

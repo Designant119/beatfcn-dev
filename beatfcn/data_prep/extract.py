@@ -85,7 +85,7 @@ def _write_feature(prefetched, output_root_path, temporary_root, features, expec
 
 
 def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
-           deadline_unix=None, cpu_workers=CPU_WORKERS):
+           deadline_unix=None, cpu_workers=CPU_WORKERS, temporary_root=None):
     """Extract every job in ``contract`` into ``<data_root>/<output_root>/features``.
 
     Returns the same report shape as the Modal function, minus Volume calls.
@@ -108,7 +108,7 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
     if model.spec.layers != (12, 23):
         raise ValueError('Full database requires frozen MERT layers 12/23')
     output_root_path = Path(data_root) / output_root
-    temporary_root = Path('/tmp') / 'full-database-audio'
+    temporary_root = Path(temporary_root or Path(data_root) / 'work' / 'audio-cache')
     temporary_root.mkdir(parents=True, exist_ok=True)
     records = []
     failures = []

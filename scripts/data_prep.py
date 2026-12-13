@@ -39,10 +39,15 @@ def _run_ingest(args):
 
 
 def _run_extract(args):
+    import torch
     from beatfcn.data_prep import extract
+    if args.device != 'cpu' and not torch.cuda.is_available():
+        raise SystemExit('extract needs CUDA: no GPU visible. The GPU monitor stops a CPU run immediately; '
+                         'use a CUDA machine for the full database.')
     contract = json.loads(Path(args.contract).read_text(encoding='utf-8'))
     return extract.encode(contract, data_root=args.data_root, checkpoint=args.checkpoint,
-                          device=args.device, cpu_workers=args.cpu_workers)
+                          device=args.device, cpu_workers=args.cpu_workers,
+                          temporary_root=args.temporary_root)
 
 
 def _run_prepare(args):
@@ -129,6 +134,8 @@ def main(argv=None):
     p.add_argument('--checkpoint', default=None)
     p.add_argument('--device', default='cuda')
     p.add_argument('--cpu-workers', type=int, default=8)
+    p.add_argument('--temporary-root', default=None,
+                   help='audio decode cache (default <data-root>/work/audio-cache; /tmp can fill up)')
     p.add_argument('--out', default=None)
     p.set_defaults(func=_run_extract)
 
