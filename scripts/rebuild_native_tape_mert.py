@@ -58,7 +58,7 @@ def main():
             bounds = ()
             phrase_mode = args.phrase_bounds
             if phrase_mode == 'auto':
-                cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
+                cached = Path(args.features_root)/chart['audio_sha256']/'L12.npy'
                 phrase_mode = 'mert' if cached.is_file() else 'none'
             if phrase_mode == 'mert':
                 from beatfcn.audio.phrases import bounds_from_features
