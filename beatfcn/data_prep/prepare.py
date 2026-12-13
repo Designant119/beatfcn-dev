@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import time
 import zipfile
@@ -18,7 +19,8 @@ import numpy as np
 ROOT = '/data'
 REMOTE_ROOT = 'full-database-v1'
 BATCH_SIZE = 256
-CPU_WORKERS = 8
+# Hashing/parsing saturates real cores; the Modal container had 8, a GPU box usually has more.
+CPU_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
 AUDIO_SUFFIXES = {'.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.opus'}
 MAX_ARCHIVE_BYTES = 512 * 2**20
 
