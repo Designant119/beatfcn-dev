@@ -2,6 +2,7 @@
 
 Subcommands:
     ingest    download + parse the osu/phira corpus under --data-root
+    jobs      build the extract job contract from manifest/charts.jsonl
     extract   run MERT layers 12/23 over a prepared job contract
     prepare   build targets / verify raw content / verify mel / fetch checkpoint
     tape      build the full-database native training tape
@@ -54,6 +55,42 @@ def _run_prepare(args):
     return stages[args.stage](run_id, contract_json)
 
 
+def _run_jobs(args):
+    from collections import defaultdict
+    rows = [json.loads(line) for line in Path(args.manifest).read_text(encoding='utf-8').splitlines()
+            if line.strip()]
+    grouped = defaultdict(list)
+    for row in rows:
+        if row.get('status') != 'parsed':
+            continue
+        grouped[row['audio_sha256']].append(row)
+    jobs, missing = [], []
+    for audio, values in sorted(grouped.items()):
+        representative = values[0]
+        candidates = []
+        if representative['source'] == 'osu':
+            candidates.append(dict(kind='audio',
+                path=f"raw/osu/audio/{audio}.{representative['audio_ext']}"))
+        else:
+            for native in sorted({row['native_id'] for row in values if row['source'] == 'phira'}):
+                candidates.append(dict(kind='zip', path=f"raw/phira/zips/{native}.zip"))
+        mel_path = Path(args.data_root) / 'mel10' / (audio + '.json')
+        if not mel_path.is_file():
+            missing.append(dict(audio_sha256=audio, reason='mel_receipt_missing'))
+            continue
+        jobs.append(dict(audio_sha256=audio, split=representative.get('split'),
+            source=representative['source'], audio_sec=representative.get('audio_sec'),
+            expected_mel_frames=json.loads(mel_path.read_text())['frames'],
+            candidates=candidates))
+    contract = dict(run_id=args.run_id or f'local-{int(time.time())}',
+                    output_root=args.output_root, jobs=jobs)
+    out = args.out or str(Path(args.data_root) / 'full-database-v1' / 'mert-jobs.json')
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(contract, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    print(f'jobs {len(jobs)} -> {out}  missing {len(missing)}')
+    return dict(output=out, jobs=len(jobs), missing=missing)
+
+
 def _run_tape(args):
     from beatfcn.data_prep import tape
     return tape.build(data_root=args.data_root, targets_root=args.targets_root,
@@ -97,6 +134,14 @@ def main(argv=None):
     p.add_argument('--out', default=None)
     p.set_defaults(func=_run_prepare)
 
+    p = sub.add_parser('jobs', help='build the extract job contract from a parsed manifest')
+    p.add_argument('--data-root', default='/data')
+    p.add_argument('--manifest', required=True, help='manifest/charts.jsonl from ingest')
+    p.add_argument('--output-root', default='full-database-v1/mert-graph-diagnostic-v2')
+    p.add_argument('--run-id', default=None)
+    p.add_argument('--out', default=None, help='contract output path (default <data-root>/full-database-v1/mert-jobs.json)')
+    p.set_defaults(func=_run_jobs)
+
     p = sub.add_parser('tape', help='build the native training tape')
     p.add_argument('--data-root', default='/data')
     p.add_argument('--targets-root', default=None)
@@ -121,7 +166,7 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     result = args.func(args)
-    if args.command != 'ingest':
+    if args.command not in ('ingest', 'jobs'):
         _write(args.out, result)
     return 0
 

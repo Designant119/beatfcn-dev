@@ -23,10 +23,22 @@ AUDIO_SUFFIXES = {'.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.opus'}
 MAX_ARCHIVE_BYTES = 512 * 2**20
 
 
+def set_root(path):
+    """Point every preparation stage at a different corpus root."""
+    global ROOT
+    ROOT = str(path)
+    return ROOT
+
+
+def _commit():
+    """No-op stand-in for modal.Volume.commit; kept for call-site parity."""
+
+
+
 def verify_beatfcn_sources(contract):
     import beatfcn
     package_root = Path(beatfcn.__file__).resolve().parent.parent
-    for name, expected in contract['source_sha256'].items():
+    for name, expected in contract.get('source_sha256', {}).items():
         if not name.startswith('beatfcn/'):
             continue
         path = package_root / name
