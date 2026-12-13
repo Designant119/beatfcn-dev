@@ -91,6 +91,12 @@ tail -f logs/<计划名>.log
 
 ## 6. 数据准备
 
+先跑一遍自检，看机器缺什么（只读，不下载）：
+
+```bash
+python -m scripts.smoke_data_prep --data-root /data
+```
+
 训练要的 tape 和 MERT 特征，用 `scripts/data_prep.py` 在任意 Linux 机器上生成，不碰 Modal：
 
 | 命令 | 做什么 |
