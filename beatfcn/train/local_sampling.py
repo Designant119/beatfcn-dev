@@ -4,9 +4,51 @@ import hashlib
 import json
 import random
 
+TRAIN_SLOTS = 4   # one exposure update is always four request slots (exposure_loader loops range(0, 4, ...))
+MODES = ('phira', 'mania_4k')
+DEFAULT_RATIO = {'phira': 3, 'mania_4k': 1}
+
+
+def parse_ratio(text):
+    """``"3:1"`` -> phira 3, mania_4k 1. Empty -> default."""
+    if text is None or text == '':
+        return None
+    parts = str(text).replace(' ', '').split(':')
+    if len(parts) != 2:
+        raise ValueError('Ratio must look like "3:1" (phira:mania_4k)')
+    return {mode: int(part) for mode, part in zip(MODES, parts)}
+
+
+def batch_modes(available, ratio=None):
+    """The four mode slots of one update.
+
+    A mode with no song is dropped and its slots are refilled from the modes that
+    do exist (that keeps the old "only phira data" case alive). A ratio the caller
+    spelled out explicitly is never silently degraded: asking for mania_4k on a
+    phira-only pool is an error, not a quiet 4:0.
+    """
+    plan = dict(DEFAULT_RATIO if ratio is None else ratio)
+    unknown = set(plan) - set(MODES)
+    if unknown:
+        raise ValueError(f'Unknown mode in ratio: {sorted(unknown)}')
+    if any(int(n) != n or n < 0 for n in plan.values()):
+        raise ValueError('Ratio counts must be non-negative integers')
+    plan = {m: int(n) for m, n in plan.items() if int(n)}
+    if sum(plan.values()) != TRAIN_SLOTS:
+        raise ValueError(f'Ratio must fill exactly {TRAIN_SLOTS} request slots, got {sum(plan.values())}')
+    missing = [m for m in plan if m not in available]
+    if missing and ratio is not None:
+        raise ValueError(f'Ratio asks for {missing}, but no training song exists for that mode')
+    slots = [m for m, n in plan.items() for _ in range(n) if m in available]
+    if not slots:
+        raise ValueError('No admitted training mode has any song')
+    while len(slots) < TRAIN_SLOTS:
+        slots.extend(slots[:TRAIN_SLOTS - len(slots)])
+    return tuple(slots)
+
 
 class LocalRequestSampler:
-    def __init__(self, records, *, seed):
+    def __init__(self, records, *, seed, ratio=None):
         self.records = records
         self.pool_identity = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         self.rng = random.Random(seed)
@@ -20,16 +62,15 @@ class LocalRequestSampler:
             songs[mode].add(song)
             charts[(mode, song)].add(chart)
             requests[(mode, song, chart)].append(index)
-        # 批次配比按实际有数据的 mode 来定：过去写死 phira 3 + mania_4k 1，
-        # 没有 mania 语料时这条线根本起不来。现在只有 phira 就整批 phira，
-        # 两者都有时仍保持原来的 3:1。
-        self.modes = tuple(m for m in ('phira', 'mania_4k') if songs[m])
+        # Batch mix: default phira 3 + mania_4k 1; ``ratio`` overrides it and must
+        # still fill four slots, because one exposure update is four requests.
+        self.modes = tuple(m for m in MODES if songs[m])
         if not self.modes:
             raise ValueError('No admitted training mode has any song')
         for mode in self.modes:
             self.pools[('song', mode)] = sorted(songs[mode])
-        self.batch_modes = (('phira',) * 4 if self.modes == ('phira',)
-                            else ('phira', 'phira', 'phira', 'mania_4k'))
+        self.ratio = dict(DEFAULT_RATIO if ratio is None else ratio)
+        self.batch_modes = batch_modes(self.modes, ratio)
         for (mode, song), values in charts.items():
             self.pools[('chart', mode, song)] = sorted(values)
         for (mode, song, chart), values in requests.items():
@@ -58,12 +99,16 @@ class LocalRequestSampler:
         return indices
 
     def state_dict(self):
-        return dict(pool_identity=self.pool_identity, random_state=self.rng.getstate(), queues=self.queues,
+        return dict(pool_identity=self.pool_identity, ratio=self.ratio, batch_modes=list(self.batch_modes),
+                    random_state=self.rng.getstate(), queues=self.queues,
                     exposure={k: dict(v) for k, v in self.exposure.items()})
 
     def load_state_dict(self, state):
         if state['pool_identity'] != self.pool_identity or not set(state['queues']) <= self.pools.keys():
             raise ValueError('Sampler checkpoint belongs to another request pool')
+        # Older checkpoints have no ratio; only a recorded one can be compared.
+        if state.get('ratio') is not None and state['ratio'] != self.ratio:
+            raise ValueError('Sampler checkpoint was built with another mode ratio')
         for key, values in state['queues'].items():
             if len(set(values)) != len(values) or not set(values) <= set(self.pools[key]):
                 raise ValueError('Invalid sampler queue checkpoint')
