@@ -15,7 +15,7 @@ def extract(audio, features_dir, *, data_root='/data', checkpoint=None,
     """Run ``draft_song --extract-only`` and return ``{'returncode', 'features_dir'}``."""
     repo = str(repo or Path(__file__).resolve().parents[2])
     checkpoint = str(checkpoint or f'{data_root}/full-database-v1/mert2-checkpoint')
-    out_dir = str(out_dir or Path('/tmp') / 'draft-extract')
+    out_dir = str(out_dir or Path(data_root) / 'work' / 'draft-extract')
     cmd = [sys.executable, '-u', '-m', 'scripts.draft_song', '--extract-only',
            '--audio', str(audio), '--features-dir', str(features_dir),
            '--out-dir', out_dir, '--mert-source', checkpoint, '--device', device]

@@ -108,10 +108,16 @@ def _download_verified(url: str, path: str, sha_hex: str) -> float:
     """Download to local disk with HTTP Range resume; verify the LFS SHA256. Returns seconds."""
     import hashlib
     import requests
-    t0, h = time.time(), hashlib.sha256()
+    t0 = time.time()
     open(path, 'wb').close()
     for attempt in range(10):
         have = os.path.getsize(path)
+        h = hashlib.sha256()
+        if have:
+            # A resumed range only carries the tail; hash the bytes already on disk first.
+            with open(path, 'rb') as f:
+                for chunk in iter(lambda: f.read(8 << 20), b''):
+                    h.update(chunk)
         try:
             hdr = {'User-Agent': UA, **({'Range': f'bytes={have}-'} if have else {})}
             with requests.get(url, stream=True, timeout=(30, 120), headers=hdr) as r:
@@ -129,7 +135,6 @@ def _download_verified(url: str, path: str, sha_hex: str) -> float:
             print(f'download {url[-20:]} attempt {attempt}: {e!r}', flush=True)
             if 'mismatch' in str(e) or 'range' in str(e):
                 open(path, 'wb').close()
-                h = hashlib.sha256()
             time.sleep(min(10 * (attempt + 1), 60))
     raise RuntimeError(f'download failed: {url}')
 
