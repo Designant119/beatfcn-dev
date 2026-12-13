@@ -1,0 +1,112 @@
+"""真机全链路脚本的路径判断与「建完删中间 tape」逻辑。
+
+这两处都会决定一份几 GB 的目录留不留，写错就是把好数据删了或者把成功的跑判成失败。
+"""
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from beatfcn.data_prep import tape
+from beatfcn.data_prep.prepare import rooted
+from scripts.data_prep_e2e import find_tape
+
+
+class RootedPathTests(unittest.TestCase):
+    def test_absolute_manifest_is_not_glued_under_root(self):
+        self.assertEqual(rooted('/abs/manifest.jsonl'), Path('/abs/manifest.jsonl'))
+
+    def test_relative_manifest_hangs_off_the_corpus_root(self):
+        from beatfcn.data_prep import prepare
+        original = prepare.ROOT
+        try:
+            prepare.set_root('/data')
+            self.assertEqual(rooted('manifest/charts.jsonl'), Path('/data/manifest/charts.jsonl'))
+        finally:
+            prepare.set_root(original)
+
+
+class FindTapeTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.base = self.root / 'full-database-v1' / 'native-v2-tape'
+        self.phrase = self.root / 'full-database-v1' / 'native-v2-tape-phrase'
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, path, payload=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload or {'complete': True, 'skipped': []}))
+
+    def test_limit_run_names_its_file(self):
+        self.write(self.base / 'tape-limit1.json')
+        self.assertEqual(find_tape(self.root, 1), self.base / 'tape-limit1.json')
+        self.assertIsNone(find_tape(self.root, 0))
+
+    def test_phrase_tape_wins_over_base(self):
+        self.write(self.base / 'tape-limit3.json')
+        self.write(self.phrase / 'tape.json')
+        self.assertEqual(find_tape(self.root, 3), self.phrase / 'tape.json')
+
+    def test_missing_tape_returns_none(self):
+        self.assertIsNone(find_tape(self.root, 0))
+
+
+class TapeBuildRemovalTests(unittest.TestCase):
+    """A successful phrase rebuild may delete the fixed-grid tape; anything else must keep it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.output = self.root / 'native-v2-tape'
+        self.output.mkdir(parents=True)
+        (self.output / 'tape-limit1.json').write_text(json.dumps({'complete': True, 'charts': []}))
+        (self.output / 'keep-me.npz').write_bytes(b'x')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_build(self, *, phrase_complete=True, phrase_skipped=(), rebuild_code=0, keep_base=False):
+        phrase = Path(f'{self.output}-phrase')
+
+        def fake_run(cmd, **_kwargs):
+            if 'scripts.build_full_native_tape' in cmd:
+                return SimpleNamespace(returncode=0)
+            phrase.mkdir(parents=True, exist_ok=True)
+            (phrase / 'tape.json').write_text(json.dumps(
+                {'complete': phrase_complete, 'skipped': list(phrase_skipped), 'charts': []}))
+            return SimpleNamespace(returncode=rebuild_code)
+
+        original, tape.subprocess.run = tape.subprocess.run, fake_run
+        try:
+            return tape.build(data_root=str(self.root), targets_root=str(self.root / 'targets'),
+                              features_root=str(self.root / 'features'), output=str(self.output),
+                              workers=1, limit=1, repo=str(self.root), keep_base=keep_base)
+        finally:
+            tape.subprocess.run = original
+
+    def test_complete_rebuild_removes_the_fixed_grid_tape(self):
+        result = self.run_build()
+        self.assertEqual(result['returncode'], 0)
+        self.assertTrue(result.get('base_removed'))
+        self.assertFalse(self.output.exists())
+        self.assertTrue((Path(f'{self.output}-phrase') / 'tape.json').is_file())
+
+    def test_skipped_charts_keep_the_fixed_grid_tape(self):
+        result = self.run_build(phrase_skipped=[{'chart_id': 'phira:1', 'reason': 'boom'}])
+        self.assertFalse(result.get('base_removed'))
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+
+    def test_keep_base_flag_keeps_it_even_when_complete(self):
+        result = self.run_build(keep_base=True)
+        self.assertFalse(result.get('base_removed'))
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+
+    def test_failed_rebuild_keeps_the_fixed_grid_tape(self):
+        result = self.run_build(rebuild_code=1, phrase_skipped=[{'chart_id': 'x'}])
+        self.assertEqual(result['returncode'], 1)
+        self.assertTrue((self.output / 'keep-me.npz').is_file())

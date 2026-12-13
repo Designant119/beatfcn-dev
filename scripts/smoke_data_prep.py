@@ -48,7 +48,12 @@ def main():
     good &= check('raw 音频', (root / 'raw').is_dir(), hint='先跑 ingest')
     good &= check('MERT 权重', (root / 'full-database-v1' / 'mert2-checkpoint').is_dir(),
                   hint='先跑 prepare --stage checkpoint')
-    good &= check('native tape', (root / 'full-database-v1' / 'native-v2-tape' / 'tape.json').is_file(),
+    # The phrase tape is what training eats; the fixed-grid one is only its source
+    # and is deleted after a complete rebuild, so never require it.
+    base = root / 'full-database-v1' / 'native-v2-tape'
+    tapes = sorted((root / 'full-database-v1' / 'native-v2-tape-phrase').glob('tape*.json')) \
+        + sorted(base.glob('tape*.json'))
+    good &= check('native tape', bool(tapes), detail=', '.join(t.name for t in tapes),
                   hint='先跑 tape')
     good &= check('MERT 特征', (root / 'full-database-v1' / 'mert-graph-diagnostic-v2' / 'features').is_dir(),
                   hint='先跑 extract')

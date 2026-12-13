@@ -100,7 +100,8 @@ def _run_tape(args):
     from beatfcn.data_prep import tape
     result = tape.build(data_root=args.data_root, targets_root=args.targets_root,
                         features_root=args.features_root, output=args.output,
-                        workers=args.workers, limit=args.limit)
+                        workers=args.workers, limit=args.limit,
+                        phrase_bounds=args.phrase_bounds, keep_base=args.keep_base)
     if result.get('returncode'):
         raise SystemExit(result['returncode'])
     return result
@@ -162,6 +163,9 @@ def main(argv=None):
     p.add_argument('--output', default=None)
     p.add_argument('--workers', type=int, default=16)
     p.add_argument('--limit', type=int, default=0)
+    p.add_argument('--phrase-bounds', choices=('mert', 'none'), default='mert',
+                   help='按 MERT 乐段切（默认），或 none 只留固定网格')
+    p.add_argument('--keep-base', action='store_true', help='乐段版建成后保留固定网格那份')
     p.add_argument('--out', default=None)
     p.set_defaults(func=_run_tape)
 
