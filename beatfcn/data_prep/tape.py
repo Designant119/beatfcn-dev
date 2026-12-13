@@ -3,6 +3,7 @@
 The Modal app only wrapped ``scripts.build_full_native_tape`` in a CPU
 container. Locally there is nothing to wrap: call the CLI with absolute paths.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,9 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
            '--output', output, '--workers', str(workers)]
     if limit:
         cmd += ['--limit', str(limit)]
+    env = dict(os.environ, PYTHONPATH=repo)
+    if os.environ.get('PYTHONPATH'):
+        env['PYTHONPATH'] += os.pathsep + os.environ['PYTHONPATH']
     print(' '.join(cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=repo, text=True)
+    proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
     return dict(returncode=proc.returncode, output=output)

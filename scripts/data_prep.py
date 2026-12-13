@@ -110,7 +110,7 @@ def _run_draft(args):
     from beatfcn.data_prep import draft
     result = draft.extract(args.audio, args.features_dir, data_root=args.data_root,
                            checkpoint=args.checkpoint, device=args.device,
-                           out_dir=args.out_dir, extra=args.extra)
+                           out_dir=args.out_dir, extra=args.extra, timeout=args.timeout)
     if result.get('returncode'):
         raise SystemExit(result['returncode'])
     return result
@@ -172,6 +172,8 @@ def main(argv=None):
     p.add_argument('--checkpoint', default=None)
     p.add_argument('--device', default='cuda')
     p.add_argument('--out-dir', default=None)
+    p.add_argument('--timeout', type=int, default=1700,
+                   help='kill the extraction process group after this many seconds')
     p.add_argument('--extra', nargs=argparse.REMAINDER, default=None,
                    help='extra flags forwarded to draft_song')
     p.add_argument('--out', default=None)
