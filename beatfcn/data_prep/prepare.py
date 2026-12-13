@@ -579,7 +579,7 @@ def download_checkpoint(run_id, contract_json):
         temporary = Path(ROOT) / REMOTE_ROOT / 'mert2-checkpoint.partial'
         # snapshot_download reuses its on-disk metadata and completed files across a reconnect.
         snapshot_download(repo_id=REPO, revision=REVISION, local_dir=str(temporary),
-            local_dir_use_symlinks=False, max_workers=CPU_WORKERS)
+            max_workers=CPU_WORKERS)
         validate_local_source(temporary)
         temporary.rename(destination)
     else:

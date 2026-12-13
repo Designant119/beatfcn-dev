@@ -23,12 +23,18 @@ git checkout notalix
 
 ## 2. 装依赖
 
-按机器实际的 CUDA 版本装 torch，另外两个是硬依赖：
+按机器实际的 CUDA 版本装 torch，训练和数据准备共用的硬依赖：
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu121
-pip install numpy==2.2.6 pyyaml==6.0.2
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+pip install numpy==2.2.6 pyyaml==6.0.2 requests huggingface_hub transformers==4.53.2 safetensors==0.5.3
+sudo apt install ffmpeg
 ```
+
+- `ffmpeg`：`ingest` 解码音频、`draft` 提特征都要用
+- `requests`：`ingest` 下载语料
+- `huggingface_hub`：`prepare --stage checkpoint` 拉 MERT 权重
+- `transformers` / `safetensors`：MERT 编码器
 
 验证：
 
@@ -98,6 +104,20 @@ tail -f logs/<计划名>.log
 | `python -m scripts.data_prep draft --audio new.mp3 --features-dir /data/new/feat` | 单曲提特征 |
 
 `prepare` 的四个阶段按 `checkpoint` → `targets` → `raw` → `mel` 的顺序跑，每步都可断点续跑，已完成的批次会跳过。
+
+### 准备合同长什么样
+
+`prepare` 的 `--contract` 不是训练计划，是一个单独 JSON：
+
+```json
+{
+  "output_root": "full-database-v1",
+  "manifest": "manifest/charts.jsonl"
+}
+```
+
+`output_root` 固定写 `full-database-v1`，`manifest` 是 `ingest` 产出的谱面清单，路径相对 `<data-root>`。
+`ingest` 需要的 `phira_all_charts.jsonl` 已经在仓库根目录，不用另外准备。
 
 ## 和 Modal 的对应关系
 
