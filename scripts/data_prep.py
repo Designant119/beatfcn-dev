@@ -93,16 +93,22 @@ def _run_jobs(args):
 
 def _run_tape(args):
     from beatfcn.data_prep import tape
-    return tape.build(data_root=args.data_root, targets_root=args.targets_root,
-                      features_root=args.features_root, output=args.output,
-                      workers=args.workers, limit=args.limit)
+    result = tape.build(data_root=args.data_root, targets_root=args.targets_root,
+                        features_root=args.features_root, output=args.output,
+                        workers=args.workers, limit=args.limit)
+    if result.get('returncode'):
+        raise SystemExit(result['returncode'])
+    return result
 
 
 def _run_draft(args):
     from beatfcn.data_prep import draft
-    return draft.extract(args.audio, args.features_dir, data_root=args.data_root,
-                         checkpoint=args.checkpoint, device=args.device,
-                         out_dir=args.out_dir, extra=args.extra)
+    result = draft.extract(args.audio, args.features_dir, data_root=args.data_root,
+                           checkpoint=args.checkpoint, device=args.device,
+                           out_dir=args.out_dir, extra=args.extra)
+    if result.get('returncode'):
+        raise SystemExit(result['returncode'])
+    return result
 
 
 def main(argv=None):
