@@ -341,7 +341,10 @@ def finalize(phira_candidates: list, download_status: dict) -> dict:
                                                              'beatmaps_mania', 'beatmaps_wanted', 'bytes', 'audio_errors')}
     osu_scan['shards_done'] = len(shard_stats)
     osu_scan['duplicate_beatmap_rows_dropped'] = dup_osu
-    ff = __import__('subprocess').run(['ffmpeg', '-version'], capture_output=True, text=True).stdout.split('\n')[0]
+    try:
+        ff = __import__('subprocess').run(['ffmpeg', '-version'], capture_output=True, text=True).stdout.split('\n')[0]
+    except FileNotFoundError:
+        ff = 'ffmpeg not installed (osu audio decode will fail)'
     stats = P.corpus_stats(rows, ctab, {'osu_scan': osu_scan, 'ffmpeg': ff, 'hf_revision': HF_REV})
     stamps = {r['chart_id']: {k: r.get(k) for k in ('split', 'song_group', 'offset_decision', 'offset_disagreement',
                                                     'timing_unreliable', 'quarantined', 'quarantine_reasons', 'kept')}
