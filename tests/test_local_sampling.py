@@ -49,6 +49,11 @@ class LocalRequestSamplerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_ratio('3')
 
+    def test_default_mix_refills_when_one_mode_is_absent(self):
+        # Only mania data: the three default phira slots still have to be filled.
+        self.assertEqual(batch_modes(('mania_4k',)), ('mania_4k',) * 4)
+        self.assertEqual(len(batch_modes(('phira', 'mania_4k',))), 4)
+
     def test_resume_rejects_another_ratio(self):
         rows = self.records()
         a = LocalRequestSampler(rows, seed=5)

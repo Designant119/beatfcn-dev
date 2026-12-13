@@ -73,11 +73,24 @@ def canonical_path(row):
     return Path(ROOT) / 'canon' / row['source'] / (row['native_id'] + '.json')
 
 
+def rooted(path):
+    """Treat ``path`` as relative to ROOT unless it is already absolute.
+
+    ``Path(ROOT, '/abs/x')`` silently glues into ``/data/abs/x``; a contract that
+    spells the manifest out in full must keep working.
+    """
+    value = Path(path)
+    return value if value.is_absolute() else Path(ROOT) / value
+
+
 def contract_rows(contract):
     verify_beatfcn_sources(contract)
     if contract.get('output_root') != REMOTE_ROOT:
         raise ValueError('Preparation output root changed')
-    rows = [json.loads(line) for line in Path(ROOT, contract['manifest']).read_text().splitlines() if line.strip()]
+    manifest = rooted(contract['manifest'])
+    if not manifest.is_file():
+        raise FileNotFoundError(f'Preparation manifest missing: {manifest}（先跑 ingest）')
+    rows = [json.loads(line) for line in manifest.read_text().splitlines() if line.strip()]
     return [row for row in rows if row.get('status') == 'parsed']
 
 
@@ -153,7 +166,7 @@ def process_batch(rows, batch, manifest_sha):
 def prepare_targets(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(rooted(contract['manifest']).read_bytes()).hexdigest()
     batches = [rows[index:index + BATCH_SIZE] for index in range(0, len(rows), BATCH_SIZE)]
     markers = load_markers()
     if not set(markers).issubset(set(range(len(batches)))):
@@ -384,7 +397,7 @@ def classify_raw_unverified(records, rows):
 def verify_raw(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(rooted(contract['manifest']).read_bytes()).hexdigest()
     osu, phira, provenance = plan_raw_verification(rows)
     destination = Path(ROOT) / REMOTE_ROOT / 'raw-content.jsonl'
     report_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'raw-content-receipt-v1.json'
@@ -494,7 +507,7 @@ def verify_mel_file(data_root, audio):
 def verify_mel(run_id, contract_json):
     contract = json.loads(contract_json)
     rows = contract_rows(contract)
-    manifest_sha = hashlib.sha256(Path(ROOT, contract['manifest']).read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(rooted(contract['manifest']).read_bytes()).hexdigest()
     expected = {row['audio_sha256'] for row in rows}
     destination = Path(ROOT) / REMOTE_ROOT / 'mel-array-content.jsonl'
     report_path = Path(ROOT) / REMOTE_ROOT / 'reports' / 'mel-array-content-receipt-v1.json'

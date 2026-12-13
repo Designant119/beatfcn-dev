@@ -32,6 +32,22 @@ def run(cmd, label):
     print(f'===== {label} 完成 =====', flush=True)
 
 
+def find_tape(root, limit=0):
+    """Where this run's tape actually landed.
+
+    The phrase rebuild always writes ``tape.json``; a ``--limit`` fixed-grid build
+    writes ``tape-limit{N}.json`` instead. A complete phrase rebuild deletes the
+    fixed-grid directory, so phrase wins whenever it exists.
+    """
+    base = Path(root) / 'full-database-v1' / 'native-v2-tape'
+    phrase = Path(root) / 'full-database-v1' / 'native-v2-tape-phrase'
+    for path in (phrase / 'tape.json',
+                 base / ('tape.json' if not limit else f'tape-limit{limit}.json')):
+        if path.is_file():
+            return path
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root', default='/data')
@@ -44,7 +60,8 @@ def main():
     parser.add_argument('--skip-extract', action='store_true')
     parser.add_argument('--device', default='cuda')
     args = parser.parse_args()
-    root = Path(args.data_root)
+    root = Path(args.data_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
     contract = root / 'contract.json'
 
     py = [sys.executable, '-u', '-m']
@@ -71,12 +88,20 @@ def main():
                   '--contract', str(jobs), '--device', args.device], '6/7 GPU 提特征')
     run(py + ['scripts.data_prep', 'tape', '--data-root', str(root),
               '--limit', str(args.limit)], '7/7 拼训练 tape')
-    tape = root / 'full-database-v1' / 'native-v2-tape' / 'tape.json'
-    if not tape.is_file():
-        raise SystemExit(f'tape 缺失：{tape}')
+    # A limited run names its file tape-limit{N}.json; a complete phrase rebuild
+    # deletes the fixed-grid directory. Look for whichever one actually exists.
+    tape = find_tape(root, args.limit)
+    if tape is None:
+        raise SystemExit(f'tape 缺失：{root}/full-database-v1 下没有 native-v2-tape(-phrase)/tape*.json')
     manifest = json.loads(tape.read_text())
     if not manifest.get('complete') or manifest.get('failures'):
         raise SystemExit('tape 不完整或有失败项，看上面的输出')
+    skipped = manifest.get('skipped') or []
+    if skipped:
+        print(f'\n有 {len(skipped)} 首没切成，前 3 条：')
+        for item in skipped[:3]:
+            print(json.dumps(item, ensure_ascii=False))
+        raise SystemExit('tape 有跳过的谱面，修完再跑')
     print(f'\n全链路通过：{tape}')
     return 0
 
