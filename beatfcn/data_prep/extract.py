@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import json
+import os
 import time
 
 import numpy as np
@@ -23,7 +24,8 @@ from .contract import (GPU_UTILIZATION_REQUIRED, GPU_TAKE_INTERVAL_S,
 ROOT = '/data'
 REMOTE_ROOT = 'full-database-v1'
 CHECKPOINT = '/data/full-database-v1/mert2-checkpoint'
-CPU_WORKERS = 8
+# Decode/write threads: mostly IO plus numpy, but a big box can feed the GPU faster than 8.
+CPU_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
 _ENCODER = None
 
 
@@ -108,7 +110,7 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
     if model.spec.layers != (12, 23):
         raise ValueError('Full database requires frozen MERT layers 12/23')
     output_root_path = Path(data_root) / output_root
-    temporary_root = Path(temporary_root or Path(data_root) / 'work' / 'audio-cache')
+    temporary_root = Path(temporary_root or Path(data_root) / 'work' / 'audio-cache').resolve()
     temporary_root.mkdir(parents=True, exist_ok=True)
     records = []
     failures = []
