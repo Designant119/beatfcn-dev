@@ -3,14 +3,16 @@
 The Modal app only wrapped ``scripts.build_full_native_tape`` in a CPU
 container. Locally there is nothing to wrap: call the CLI with absolute paths.
 """
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
 def build(data_root='/data', targets_root=None, features_root=None, output=None,
-          workers=16, limit=0, repo=None, phrase_bounds='mert'):
+          workers=16, limit=0, repo=None, phrase_bounds='mert', keep_base=False):
     """Run the tape builder, then re-cut at MERT phrase boundaries.
 
     ``build_full_native_tape`` cuts at a fixed ``MAX_CORE_US`` grid; the phrase
@@ -47,4 +49,12 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
     result.update(returncode=proc.returncode, phrase_output=phrase_output, phrase_bounds=phrase_bounds)
+    phrase_tape = Path(phrase_output)/'tape.json'
+    if proc.returncode == 0 and phrase_tape.is_file() and not keep_base:
+        rebuilt = json.loads(phrase_tape.read_text())
+        if rebuilt.get('complete') and not rebuilt.get('skipped'):
+            # The fixed-grid tape was only the phrase rebuild's source; keeping it
+            # next to a complete phrase tape just doubles the disk for nothing.
+            shutil.rmtree(Path(output), ignore_errors=True)
+            result['base_removed'] = True
     return result
