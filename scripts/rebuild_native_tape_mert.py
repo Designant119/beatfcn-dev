@@ -20,7 +20,7 @@ def sha(path):
 
 
 def duration(features_root, audio):
-    receipt = json.loads((Path(features_root)/audio/'receipt.json').read_text())
+    receipt = json.loads((Path(features_root)/'features'/audio/'receipt.json').read_text())
     return int(receipt['metadata']['real_samples']) * 1_000_000 // SR
 
 
@@ -58,7 +58,7 @@ def main():
             bounds = ()
             phrase_mode = args.phrase_bounds
             if phrase_mode == 'auto':
-                cached = Path(args.features_root)/chart['audio_sha256']/'L12.npy'
+                cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
                 phrase_mode = 'mert' if cached.is_file() else 'none'
             if phrase_mode == 'mert':
                 from beatfcn.audio.phrases import bounds_from_features
