@@ -96,6 +96,8 @@ def main():
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     jobs, seen, splits, skipped = [], set(), {}, []
+    if not root.is_dir():
+        raise SystemExit(f'targets 目录不存在：{root}（先跑 prepare --stage targets）')
     folders = sorted(root.iterdir())
 
     def read_receipt(folder):
