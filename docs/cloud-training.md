@@ -95,9 +95,9 @@ tail -f logs/<计划名>.log
 
 | 命令 | 做什么 |
 | --- | --- |
-| `python -m scripts.data_prep ingest --data-root /data` | 下载并解析 osu/phira 语料 |
-| `python -m scripts.data_prep prepare --data-root /data --stage checkpoint --contract plan.json` | 下载 MERT 权重 |
-| `python -m scripts.data_prep prepare --data-root /data --stage targets --contract plan.json` | 把谱面切成训练目标 |
+| `python -m scripts.data_prep ingest --data-root /data --osu-shards 0` | 下载并解析语料（先用一个 shard 试，确认通了再跑全部 205 个） |
+| `python -m scripts.data_prep prepare --data-root /data --stage checkpoint --contract contract.json` | 下载 MERT 权重 |
+| `python -m scripts.data_prep prepare --data-root /data --stage targets --contract contract.json` | 把谱面切成训练目标 |
 | `python -m scripts.data_prep jobs --data-root /data --manifest /data/manifest/charts.jsonl` | 从清单生成提特征的任务合同 |
 | `python -m scripts.data_prep extract --data-root /data --contract jobs.json` | 用 GPU 跑 MERT 12/23 层提特征 |
 | `python -m scripts.data_prep tape --data-root /data` | 把目标和特征拼成训练 tape |

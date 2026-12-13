@@ -95,7 +95,7 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
     if isinstance(contract, str):
         contract = json.loads(contract)
     data_root = str(data_root or ROOT)
-    checkpoint = str(checkpoint or CHECKPOINT)
+    checkpoint = str(checkpoint or Path(data_root) / REMOTE_ROOT / 'mert2-checkpoint')
     verify_beatfcn_sources(contract)
     validate_local_source(checkpoint)
     output_root = contract['output_root']
