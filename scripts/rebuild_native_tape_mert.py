@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -93,6 +94,8 @@ def main():
     (output/'tape.json').write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
     print(json.dumps(dict(charts=len(charts), requests=sum(len(c['requests']) for c in charts),
         skipped=len(skipped), output=str(output)), ensure_ascii=False))
+    if skipped:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
