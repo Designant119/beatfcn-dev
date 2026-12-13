@@ -18,7 +18,7 @@ import torch
 
 from beatfcn.model import full_event_generate as gen
 from beatfcn.model.event_canvas import RhythmEvent
-from beatfcn.model.full_event_codec import (EventRequest, EventState, EventVocabulary, FastEventState)
+from beatfcn.model.full_event_codec import (EventRequest, EventState, EventVocabulary, FastEventState, FIELDS)
 from beatfcn.model.full_event_generate import fast_supported, generate_batch
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
 
@@ -162,7 +162,7 @@ class StaticDecodeTests(unittest.TestCase):
             pos = torch.zeros(1, dtype=torch.long, device=device)
             for i in range(20):
                 tok = torch.randint(2, model.vocab.size, (3, 1), generator=g).to(device)
-                field = torch.randint(0, 10, (3, 1), generator=g).to(device)
+                field = torch.randint(0, len(FIELDS), (3, 1), generator=g).to(device)
                 t = (torch.rand(3, 1, generator=g) * 8).to(device)
                 a = model.decode(tok, field, t, torch.ones_like(tok, dtype=torch.bool), memory, cache=cache)
                 pos.fill_(i)

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from beatfcn.events.canonical import build_model_view, TYPES
+from beatfcn.model import features as FE
 from beatfcn.train.data import chart_from_canon
 from beatfcn.train.event_density_drag_filter import RULE, dense_event_drag_mask
 from beatfcn.train.local_canonical_audit import rhythm_fingerprint
@@ -49,7 +50,7 @@ def prepare_native_tape(root, tape_path, receipt_path, output_dir, *, chart_ids=
             if view.quarantine or len(events) != len(retained):
                 raise ValueError('Native model view is not lossless under the event codec')
             rows, tokens, targets = requests_for_chart(events, native.mode,
-                chart['duration_us'], chart['split'])
+                chart['duration_us'], chart['split'], core_us=FE.CORE_US)
             stem = chart['chart_id'].replace(':', '-')
             tp, kp = output/(stem+'-targets.npz'), output/(stem+'-tokens.npy')
             np.savez(tp, **targets)
