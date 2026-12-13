@@ -506,6 +506,10 @@ def run(data_root='/data', osu_shards='', phira_limit=0, out=None, workers=4):
     cands_path = os.path.join(data_root, 'phira_all_charts.jsonl')
     if not os.path.exists(cands_path):
         cands_path = 'phira_all_charts.jsonl'
+    if not os.path.exists(cands_path):
+        raise FileNotFoundError(
+            f'phira_all_charts.jsonl not found under {data_root} or the current directory; '
+            'place the catalogue there or pass a data root that contains it')
     cands = []
     with open(cands_path) as f:
         for line in f:
