@@ -435,16 +435,19 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
         t = time.time()
         batches = [cands[k:k + 50] for k in range(0, len(cands), 50)]
         res = []
-        for batch in batches:
-            try:
-                r = phira_download(batch)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f'phira_download: {exc!r}'[:300])
-                continue
-            res.append(r)
-            for it in r['items']:
-                dl_status[it['id']] = it['status']
-            print(f'[phira-dl] {len(dl_status)}/{len(cands)} {dict(Counter(dl_status.values()))}', flush=True)
+        # Modal ran PHIRA_DL_CONTAINERS download batches at once; keep that bound locally.
+        with ThreadPoolExecutor(max_workers=PHIRA_DL_CONTAINERS) as pool:
+            futures = [pool.submit(phira_download, batch) for batch in batches]
+            for fut in futures:
+                try:
+                    r = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f'phira_download: {exc!r}'[:300])
+                    continue
+                res.append(r)
+                for it in r['items']:
+                    dl_status[it['id']] = it['status']
+                print(f'[phira-dl] {len(dl_status)}/{len(cands)} {dict(Counter(dl_status.values()))}', flush=True)
         items = [it for r in res for it in r['items']]
         got = [it for it in items if it['status'] == 'downloaded']
         stages['phira_download'] = {**_acct('phira_download', res), 'wall_s': round(time.time() - t),
@@ -478,7 +481,9 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
     stages['finalize'] = {**_acct('finalize', [fin]), 'wall_s': round(time.time() - t)}
     t = time.time()
     items = list(fin['stamps'].items())
-    res = [stamp(items[k:k + 300]) for k in range(0, len(items), 300)]
+    chunks = [items[k:k + 300] for k in range(0, len(items), 300)]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        res = list(pool.map(stamp, chunks))
     stages['stamp'] = {**_acct('stamp', res), 'wall_s': round(time.time() - t),
                        'stamped': sum(r['stamped'] for r in res), 'missing': sum(r['missing'] for r in res)}
     t = time.time()
