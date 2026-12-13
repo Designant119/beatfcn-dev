@@ -10,8 +10,13 @@ from pathlib import Path
 
 
 def build(data_root='/data', targets_root=None, features_root=None, output=None,
-          workers=16, limit=0, repo=None):
-    """Run the tape builder and return ``{'returncode', 'output'}``."""
+          workers=16, limit=0, repo=None, phrase_bounds='auto'):
+    """Run the tape builder, then re-cut at MERT phrase boundaries.
+
+    ``build_full_native_tape`` cuts at a fixed ``MAX_CORE_US`` grid; the phrase
+    rebuild is what makes requests follow the music. ``rephrase`` keeps the
+    fixed-grid tape untouched and writes a ``-phrase`` sibling.
+    """
     data_root = str(data_root)
     targets_root = targets_root or f'{data_root}/full-database-v1/targets/targets'
     features_root = features_root or f'{data_root}/full-database-v1/mert-graph-diagnostic-v2/features'
@@ -27,4 +32,17 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
         env['PYTHONPATH'] += os.pathsep + os.environ['PYTHONPATH']
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
-    return dict(returncode=proc.returncode, output=output)
+    result = dict(returncode=proc.returncode, output=output, phrase_output=None)
+    if proc.returncode or phrase_bounds == 'none':
+        return result
+    tape_json = Path(output)/('tape.json' if not limit else f'tape-limit{limit}.json')
+    if not tape_json.is_file():
+        return result
+    phrase_output = f'{output}-phrase'
+    cmd = [sys.executable, '-u', '-m', 'scripts.rebuild_native_tape_mert',
+           '--tape', str(tape_json), '--features-root', features_root,
+           '--output', phrase_output, '--phrase-bounds', phrase_bounds]
+    print(' '.join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
+    result.update(returncode=proc.returncode, phrase_output=phrase_output, phrase_bounds=phrase_bounds)
+    return result
