@@ -90,8 +90,8 @@ def load_pool(tape_dir, canon_dir=None, limit_charts=0):
     return records, charts, filled
 
 
-def sample(pool, seed, steps):
-    sampler = LocalRequestSampler(pool, seed=seed)
+def sample(pool, seed, steps, ratio=None):
+    sampler = LocalRequestSampler(pool, seed=seed, ratio=ratio)
     views = random.Random(seed)
     out = []
     for step in range(1, steps + 1):
@@ -137,7 +137,12 @@ def main():
     ap.add_argument('--output-exposure', required=True)
     ap.add_argument('--output-report', default='')
     ap.add_argument('--limit-charts', type=int, default=0, help='只取前 N 个谱面（试跑用）')
+    ap.add_argument('--ratio', default='',
+                    help='每批 4 个请求里 phira:mania_4k 的槽位数，如 3:1（默认）或 2:2；必须凑满 4')
     args = ap.parse_args()
+
+    from beatfcn.train.local_sampling import parse_ratio
+    ratio = parse_ratio(args.ratio)
 
     pool, charts, filled = load_pool(Path(args.tape_dir), args.canon or None, args.limit_charts)
     if not pool:
@@ -146,13 +151,13 @@ def main():
     print(f'展平：{charts} 个谱面 -> {len(pool)} 条请求；stratum 回填 {filled}；'
           f'训练侧 mode 分布 {dict(modes)}')
 
-    steps, identity = sample(pool, args.seed, args.steps)
+    steps, identity = sample(pool, args.seed, args.steps, ratio)
     stats = summary(pool, steps, args.seed)
     pool_out = dict(id='phira-pool-v1', pool_identity=identity, charts=charts,
                     records=pool, summary=dict(requests=len(pool),
                     valid_tokens=sum(r['tokens'] for r in pool)))
     exposure = dict(id=f'exposure-{args.seed}-{args.steps}u-v1',
-                    pool_identity=identity, seed=args.seed,
+                    pool_identity=identity, seed=args.seed, ratio=ratio,
                     request_pool=args.output_pool, steps=steps, summary=stats)
 
     for path, obj in ((args.output_pool, pool_out), (args.output_exposure, exposure)):

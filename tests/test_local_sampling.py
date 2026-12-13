@@ -1,14 +1,14 @@
 from collections import Counter
 import unittest
 
-from beatfcn.train.local_sampling import LocalRequestSampler
+from beatfcn.train.local_sampling import LocalRequestSampler, batch_modes, parse_ratio
 
 
 class LocalRequestSamplerTests(unittest.TestCase):
-    def records(self):
+    def records(self, modes=('phira', 'mania_4k')):
         return [dict(mode=mode, component=f'{mode}:{song}', chart_id=f'{mode}:{song}:{chart}',
                      split=split, stratum='test')
-                for mode in ('phira', 'mania_4k') for split in ('train', 'val')
+                for mode in modes for split in ('train', 'val')
                 for song, variants, windows in [('short', 1, 1), ('long', 5, 20)]
                 for chart in range(variants) for _ in range(windows)]
 
@@ -29,3 +29,29 @@ class LocalRequestSamplerTests(unittest.TestCase):
             a.next_batch()
         b.load_state_dict(a.state_dict())
         self.assertEqual([a.next_batch() for _ in range(9)], [b.next_batch() for _ in range(9)])
+
+    def test_ratio_controls_the_mode_mix(self):
+        rows = self.records()
+        sampler = LocalRequestSampler(rows, seed=3, ratio=parse_ratio('2:2'))
+        seen = [i for _ in range(40) for i in sampler.next_batch()]
+        self.assertEqual(Counter(rows[i]['mode'] for i in seen), {'phira': 80, 'mania_4k': 80})
+        self.assertEqual(len(sampler.next_batch()), 4)
+
+    def test_ratio_asking_for_absent_mode_is_an_error(self):
+        with self.assertRaises(ValueError):
+            LocalRequestSampler(self.records(modes=('phira',)), seed=1, ratio=parse_ratio('2:2'))
+        # The default mix still degrades to four phira slots, as it always did.
+        self.assertEqual(batch_modes(('phira',)), ('phira',) * 4)
+
+    def test_ratio_must_fill_four_slots(self):
+        with self.assertRaises(ValueError):
+            batch_modes(('phira', 'mania_4k'), parse_ratio('3:0'))
+        with self.assertRaises(ValueError):
+            parse_ratio('3')
+
+    def test_resume_rejects_another_ratio(self):
+        rows = self.records()
+        a = LocalRequestSampler(rows, seed=5)
+        b = LocalRequestSampler(rows, seed=5, ratio=parse_ratio('2:2'))
+        with self.assertRaises(ValueError):
+            b.load_state_dict(a.state_dict())
