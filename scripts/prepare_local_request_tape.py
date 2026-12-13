@@ -24,7 +24,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def requests_for_chart(events, mode, duration_us, split, bounds=()):
+def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None):
     events = sorted(events, key=lambda e: (e.onset_us, e.event_id))
     if any(e.onset_us < 0 or e.onset_us >= duration_us or e.end_us > duration_us for e in events):
         raise ValueError('Model-view event exceeds decoded sample clock; never clip it')
@@ -34,7 +34,8 @@ def requests_for_chart(events, mode, duration_us, split, bounds=()):
     # A phrase is as long as the music says; an explicit BEATFCN_CORE_US lowers that.
     # With neither a learned phrase bound nor an explicit cap, fall back to the model's
     # hard ceiling: an uncut 3-minute song would exceed MAX_CORE_US and refuse to train.
-    core_us = int(os.environ['BEATFCN_CORE_US']) if os.environ.get('BEATFCN_CORE_US') else 0
+    if core_us is None:
+        core_us = int(os.environ['BEATFCN_CORE_US']) if os.environ.get('BEATFCN_CORE_US') else 0
     if not core_us:
         from beatfcn.model import features as FE
         core_us = FE.MAX_CORE_US
