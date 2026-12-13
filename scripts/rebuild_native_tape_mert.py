@@ -52,36 +52,43 @@ def main():
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     charts, skipped = [], []
+    retries = int(os.environ.get('BEATFCN_REBUILD_RETRIES', '2'))
     for chart in source['charts']:
-        try:
-            dur = duration(args.features_root, chart['audio_sha256'])
-            events = events_from(str(Path(args.tape).parent / chart['target_path']), chart['mode'])
-            bounds = ()
-            phrase_mode = args.phrase_bounds
-            if phrase_mode == 'auto':
-                cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
-                phrase_mode = 'mert' if cached.is_file() else 'none'
-            if phrase_mode == 'mert':
-                from beatfcn.audio.phrases import bounds_from_features
-                # A training tape is not bound by inference RAM: a phrase stays whole unless
-                # --core-us (or BEATFCN_CORE_US) explicitly asks for a hard cap.
-                caps = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
-                                        if os.environ.get('BEATFCN_CORE_US') else 0)
-                bounds, _record = bounds_from_features(
-                    args.features_root, chart['audio_sha256'], dur,
-                    count=args.phrase_count, gap=args.phrase_gap,
-                    max_phrase_us=caps or None)
-            rows, tokens, targets = requests_for_chart(
-                events, chart['mode'], dur, chart['split'], bounds=bounds)
-            stem = chart['chart_id'].replace(':', '-')
-            tp, kp = output/f'{stem}-targets.npz', output/f'{stem}-tokens.npy'
-            np.savez(tp, **targets)
-            np.save(kp, tokens, allow_pickle=False)
-            charts.append(dict(chart, duration_us=dur, target_path=str(tp), token_path=str(kp),
-                target_sha256=sha(tp), token_sha256=sha(kp), phrase_mode=phrase_mode,
-                phrase_bounds=[int(b) for b in bounds], requests=rows))
-        except Exception as exc:
-            skipped.append(dict(chart_id=chart.get('chart_id'), reason=str(exc)))
+        reason = None
+        for attempt in range(retries + 1):
+            try:
+                dur = duration(args.features_root, chart['audio_sha256'])
+                events = events_from(str(Path(args.tape).parent / chart['target_path']), chart['mode'])
+                bounds = ()
+                phrase_mode = args.phrase_bounds
+                if phrase_mode == 'auto':
+                    cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
+                    phrase_mode = 'mert' if cached.is_file() else 'none'
+                if phrase_mode == 'mert':
+                    from beatfcn.audio.phrases import bounds_from_features
+                    # A training tape is not bound by inference RAM: a phrase stays whole unless
+                    # --core-us (or BEATFCN_CORE_US) explicitly asks for a hard cap.
+                    caps = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
+                                            if os.environ.get('BEATFCN_CORE_US') else 0)
+                    bounds, _record = bounds_from_features(
+                        args.features_root, chart['audio_sha256'], dur,
+                        count=args.phrase_count, gap=args.phrase_gap,
+                        max_phrase_us=caps or None)
+                rows, tokens, targets = requests_for_chart(
+                    events, chart['mode'], dur, chart['split'], bounds=bounds)
+                stem = chart['chart_id'].replace(':', '-')
+                tp, kp = output/f'{stem}-targets.npz', output/f'{stem}-tokens.npy'
+                np.savez(tp, **targets)
+                np.save(kp, tokens, allow_pickle=False)
+                charts.append(dict(chart, duration_us=dur, target_path=str(tp), token_path=str(kp),
+                    target_sha256=sha(tp), token_sha256=sha(kp), phrase_mode=phrase_mode,
+                    phrase_bounds=[int(b) for b in bounds], requests=rows))
+                reason = None
+                break
+            except Exception as exc:
+                reason = f'{type(exc).__name__}: {exc}'
+        if reason:
+            skipped.append(dict(chart_id=chart.get('chart_id'), reason=reason, attempts=retries + 1))
     # Longest request in the tape. export_final_model reads this so the exported
     # checkpoint states the core it actually saw; no flag to remember at export time.
     longest_request_us = max(
