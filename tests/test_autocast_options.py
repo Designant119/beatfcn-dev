@@ -6,6 +6,7 @@ import torch
 
 from beatfcn.model.full_event_generate import _autocast_context
 from beatfcn.train.amp import cuda_amp
+from beatfcn.audio.mert2 import resolve_dtype
 
 
 class AutocastOptionTests(unittest.TestCase):
@@ -48,6 +49,32 @@ class CudaAmpHelperTests(unittest.TestCase):
                 patch.object(torch.cuda, 'is_bf16_supported', return_value=False):
             with cuda_amp(None):
                 self.assertEqual(torch.get_autocast_dtype('cuda'), torch.float16)
+
+
+class Mert2DtypeTests(unittest.TestCase):
+    """FrozenMert2 weight dtype: bf16 normally, fp16 on pre-Ampere CUDA (V100/T4)."""
+
+    def test_default_is_bf16_on_cpu(self):
+        self.assertIs(resolve_dtype('cpu'), torch.bfloat16)
+
+    def test_cuda_without_bf16_uses_fp16(self):
+        with patch.object(torch.cuda, 'is_available', return_value=True), \
+                patch.object(torch.cuda, 'is_bf16_supported', return_value=False):
+            self.assertIs(resolve_dtype('cuda'), torch.float16)
+
+    def test_cuda_with_bf16_keeps_bf16(self):
+        with patch.object(torch.cuda, 'is_available', return_value=True), \
+                patch.object(torch.cuda, 'is_bf16_supported', return_value=True):
+            self.assertIs(resolve_dtype('cuda'), torch.bfloat16)
+
+    def test_explicit_override_and_validation(self):
+        self.assertIs(resolve_dtype('cpu', 'fp16'), torch.float16)
+        self.assertIs(resolve_dtype('cpu', 'bf16'), torch.bfloat16)
+        self.assertIs(resolve_dtype('cpu', torch.float16), torch.float16)
+        with self.assertRaises(ValueError):
+            resolve_dtype('cpu', 'fp8')
+        with self.assertRaises(ValueError):
+            resolve_dtype('cpu', torch.float32)
 
 
 if __name__ == '__main__':
