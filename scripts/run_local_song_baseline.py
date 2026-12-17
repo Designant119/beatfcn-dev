@@ -67,7 +67,7 @@ def run(plan_path, resume=False, yield_after=None):
     health = json.loads((ROOT/plan['health']).read_text())
     if not health['passed'] or not json.loads((ROOT/plan['features']).read_text())['complete']:
         raise ValueError('Real implementation health and full feature admission are required')
-    torch.set_num_threads(plan['cpu_threads'])
+    torch.set_num_threads(int(plan.get('cpu_threads', 4)))
     torch.manual_seed(plan['seed'])
     from beatfcn.train.training_panel import build_training_panel
     panel = build_training_panel(ROOT, plan)
