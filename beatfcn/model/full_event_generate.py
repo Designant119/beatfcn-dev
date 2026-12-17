@@ -26,12 +26,13 @@ CUDA_GRAPH_DEFAULT = os.environ.get('BEATFCN_DECODE_CUDA_GRAPH', '1') != '0'
 
 
 def _autocast_context(device, autocast):
-    """``autocast`` None keeps the historical fp32 decode; 'bf16' is an explicit opt-in (not bit-identical)."""
+    """``autocast`` None keeps the historical fp32 decode; 'bf16'/'fp16' are explicit opt-ins (not bit-identical)."""
     if autocast is None:
         return contextlib.nullcontext()
-    if autocast != 'bf16':
+    dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(autocast)
+    if dtype is None:
         raise ValueError(f'Unknown autocast {autocast!r}')
-    return torch.autocast(torch.device(device).type, dtype=torch.bfloat16)
+    return torch.autocast(torch.device(device).type, dtype=dtype)
 
 
 def _decoding_rule(temperature, top_p):
