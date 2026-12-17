@@ -60,14 +60,22 @@ def pick_boundaries(nov, times_s, *, min_gap_s=6.0, max_count=None, rel_threshol
     nov = np.asarray(nov, dtype=np.float32)
     if nov.size == 0:
         return []
+    # foote_novelty leaves the edge band at zero and structural novelty can be
+    # negative elsewhere. Zero/negative frames are not structural peaks; never
+    # pad a short candidate list with them to reach max_count.
+    valid = np.isfinite(nov) & (nov > 0)
+    if not np.any(valid):
+        return []
     floor = -np.inf
     if rel_threshold > 0:
         med = float(np.median(nov))
         mad = float(np.median(np.abs(nov - med))) or 1e-6
         floor = med + rel_threshold * 3.0 * mad
-    order = np.argsort(nov)[::-1]
+    order = np.argsort(np.where(valid, nov, -np.inf))[::-1]
     picked = []
     for i in order:
+        if not valid[i]:
+            break
         v = float(nov[i])
         if v < floor:
             break
@@ -104,19 +112,23 @@ def mert_phrase_bounds_s(wave, *, mert, sr, stride=4, radius_frames=25, sigma=8.
 
 
 def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radius_frames=25,
-                         sigma=8.0, count=10, gap=6.0, max_phrase_us=None, max_rounds=8):
+                         sigma=8.0, count=10, gap=6.0, max_phrase_us=None, max_rounds=8,
+                         direct_dir=False):
     """Phrase boundaries (us) from an existing MERT feature cache; no encoder pass.
 
     Same recipe as the decode-time path (L12+L23 -> mean -> mean-pool -> cosine SSM ->
     Foote checkerboard), so a training tape and a decode agree on where a phrase starts.
     ``max_phrase_us`` re-picks from the SAME novelty curve with more cuts and a tighter gap.
+    By default ``features_dir`` is the parent containing a ``features/`` subdirectory
+    (legacy layout); ``direct_dir=True`` treats it as the directory of ``<audio>/`` folders.
     """
     import json
     from pathlib import Path
 
     import numpy as np
 
-    folder = Path(features_dir) / 'features' / audio_sha
+    base = Path(features_dir)
+    folder = base / audio_sha if direct_dir else base / 'features' / audio_sha
     l12 = np.load(folder / 'L12.npy', mmap_mode='r', allow_pickle=False)
     l23 = np.load(folder / 'L23.npy', mmap_mode='r', allow_pickle=False)
     times = np.load(folder / 'times_s.npy', allow_pickle=False)
@@ -128,10 +140,10 @@ def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radi
     nov = foote_novelty(ssm, radius=radius_frames, sigma=sigma)
     frame_s = times[np.arange(x.shape[0]) * stride]
 
-    if not np.any(nov):
-        # Shorter than one checkerboard window (or a perfectly flat song): there is no
-        # structural change to find. Returning [] leaves the song as a single phrase
-        # instead of letting pick_boundaries pick an arbitrary frame from an all-zero curve.
+    if not np.any(nov > 0):
+        # Shorter than one checkerboard window or no positive structural change:
+        # returning [] leaves the song as a single phrase instead of letting
+        # pick_boundaries pick an arbitrary frame from zero/negative values.
         return [], dict(method='mert2 L12+L23 -> mean -> mean-pool -> cosine SSM -> Foote checkerboard',
                         stride=stride, radius_frames=radius_frames, sigma=sigma,
                         min_gap_s=gap, max_count=count, refinements=0,

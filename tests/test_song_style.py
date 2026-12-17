@@ -23,21 +23,21 @@ class SongStyleTest(unittest.TestCase):
         cls = next(v for v in vars(E).values() if isinstance(v, type) and hasattr(v, '_song_style_shown'))
         return cls._song_style_shown(self.ds, 0, dict(chart_index=7), SimpleNamespace(mode='phira', duration_us=100_000_000), 0, audit)
 
-    def test_shown_style_field_takes_the_whole_chart_band(self):
-        shown = self.call(dict(shown_fields=['hold_head_ratio'], bands=dict(hold_head_ratio=[0., .02])))
-        self.assertEqual(shown['hold_head_ratio'], [.5, .6])
+    def test_shown_style_field_takes_the_whole_chart_value(self):
+        shown = self.call(dict(shown_fields=['hold_head_ratio'], raw=dict(hold_head_ratio=0.25)))
+        self.assertEqual(shown['hold_head_ratio'], 0.5)
 
     def test_density_fields_stay_with_the_window(self):
-        window = [4., 5.]
-        shown = self.call(dict(shown_fields=['density_notes_per_second'], bands=dict(density_notes_per_second=window)))
+        window = 2.0
+        shown = self.call(dict(shown_fields=['density_notes_per_second'], raw=dict(density_notes_per_second=window)))
         self.assertEqual(shown['density_notes_per_second'], window)
 
     def test_nothing_shown_stays_unconditional(self):
-        self.assertIsNone(self.call(dict(shown_fields=[], bands={})))
+        self.assertIsNone(self.call(dict(shown_fields=[], raw={})))
 
     def test_probability_zero_keeps_the_window(self):
         self.ds.song_style = 0.
-        self.assertIsNone(self.call(dict(shown_fields=['hold_head_ratio'], bands=dict(hold_head_ratio=[0., .02]))))
+        self.assertIsNone(self.call(dict(shown_fields=['hold_head_ratio'], raw=dict(hold_head_ratio=0.25))))
 
 
 if __name__ == '__main__':

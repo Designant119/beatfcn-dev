@@ -77,6 +77,53 @@ def checkpoint_number(path):
         return -1
 
 
+def checkpoint_due(plan, step, stepped=True):
+    """Whether this exposure step should write a full checkpoint.
+
+    New plans separate ``checkpoints`` (full saves) from ``eval_checkpoints``.
+    Legacy plans had no ``eval_checkpoints`` and used ``checkpoints`` for both,
+    so keep that behavior only when the new key is absent.
+    """
+    if not stepped:
+        return False
+    every = int(plan.get('checkpoint_every', 25))
+    if every and step % every == 0:
+        return True
+    return 'eval_checkpoints' not in plan and step in (plan.get('checkpoints') or [])
+
+
+def evaluation_due(plan, step):
+    steps = plan['eval_checkpoints'] if 'eval_checkpoints' in plan else plan.get('checkpoints', [])
+    return step in steps
+
+
+def diagnostic_density_curves(events, request, *, cell_us=100_000, curve_cell_us=2_000_000,
+                              scale=16.):
+    """Specified baseline / zero / shuffled curves for validation control diagnostics.
+
+    The unconditional validation request has no intensity tokens; comparing two
+    absent curves only measures the mask (always zero). Build a real target-density
+    baseline and mutate only the density column while keeping every cell valid.
+    """
+    from beatfcn.train.counterfactual_density import achieved_density_segments
+    segments = achieved_density_segments(events, request.start_us, request.end_us,
+                                         cell_us=curve_cell_us)
+    baseline = grid_density_curve(segments, request.start_us, request.end_us,
+                                  cell_us=cell_us, scale=scale)
+    zero = grid_density_curve(
+        [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=0.)],
+        request.start_us, request.end_us, cell_us=cell_us, scale=scale)
+    shuffled_intensity = np.array(baseline['intensity'], copy=True)
+    if shuffled_intensity.ndim == 2 and shuffled_intensity.shape[-1] == 3:
+        shuffled_intensity[:, 0] = shuffled_intensity[::-1, 0]
+    else:
+        shuffled_intensity = shuffled_intensity[::-1]
+    shuffled = dict(intensity=shuffled_intensity,
+                    intensity_times=np.array(baseline['intensity_times'], copy=True),
+                    intensity_valid=np.array(baseline['intensity_valid'], copy=True))
+    return baseline, zero, shuffled
+
+
 def finite_or_none(value):
     """Report floats must be JSON-safe: GradScaler keeps training alive through an
     inf/nan loss, but allow_nan=False would crash save() on the raw value."""
@@ -529,15 +576,26 @@ def run(plan_path, resume=False, yield_after=None):
             diagnostics = {} if onset_auc is None else dict(onset_auc=onset_auc)
             intensity = inp.get('intensity')
             if intensity is not None:
-                zero_inp = dict(inp)
-                zero_inp['intensity'] = torch.zeros_like(intensity)
-                shuffled_inp = dict(inp)
-                shuffled_inp['intensity'] = intensity.flip(1)
-                zero_loss = float(event_loss(model(zero_inp, sequence), sequence))
-                shuffled_loss = float(event_loss(model(shuffled_inp, sequence), sequence))
-                diagnostics.update(zero_curve_ce=zero_loss, shuffled_curve_ce=shuffled_loss,
-                    delta_zero=zero_loss-float(loss),
-                    delta_shuffled=shuffled_loss-float(loss))
+                request = event_request(row['request'])
+                baseline_curve, zero_curve, shuffled_curve = diagnostic_density_curves(
+                    panel.targets(index), request,
+                    cell_us=int(plan.get('counterfactual_cell_us', 100_000)),
+                    curve_cell_us=int(plan.get('counterfactual_curve_cell_us', 2_000_000)),
+                    scale=16.)
+
+                def with_curve(curve):
+                    data = dict(inp)
+                    for key, value in curve.items():
+                        data[key] = torch.as_tensor(value)[None].to(device)
+                    return data
+
+                baseline_loss = float(event_loss(model(with_curve(baseline_curve), sequence), sequence))
+                zero_loss = float(event_loss(model(with_curve(zero_curve), sequence), sequence))
+                shuffled_loss = float(event_loss(model(with_curve(shuffled_curve), sequence), sequence))
+                diagnostics.update(curve_baseline_ce=baseline_loss,
+                    zero_curve_ce=zero_loss, shuffled_curve_ce=shuffled_loss,
+                    delta_zero=zero_loss-baseline_loss,
+                    delta_shuffled=shuffled_loss-baseline_loss)
             values.append(dict(index=index, mode=row['mode'], component=row['component'],
                                chart_id=row['chart_id'], request_ce=float(loss), **diagnostics))
         if ema is not None and plan['ema'].get('evaluate', True):
@@ -563,7 +621,7 @@ def run(plan_path, resume=False, yield_after=None):
             onset_auc=(float(np.mean([r['onset_auc'] for r in values if r.get('onset_auc') is not None]))
                        if any(r.get('onset_auc') is not None for r in values) else None),
             control_response=control or None,
-            scope='teacher-forced midpoint requests; control response via zero/shuffled curve; not product generation'))
+            scope='teacher-forced midpoint requests; control response vs target-density baseline curve (zero/shuffled specified); not product generation'))
         model.train()
         save('heldout_teacher_diagnostic')
 
@@ -959,10 +1017,10 @@ def run(plan_path, resume=False, yield_after=None):
                         train_s=round(report.get('train_s', 0.), 3)), ensure_ascii=False), flush=True)
                     if device == 'cuda':
                         torch.cuda.reset_peak_memory_stats()
-                if stepped and (step % int(plan.get('checkpoint_every', 25)) == 0 or step in plan['checkpoints']):
+                if checkpoint_due(plan, step, stepped):
                     checkpoint()
                     save('training')
-                if step in plan['checkpoints']:
+                if evaluation_due(plan, step):
                     evaluate()
                     last_evaluated_step = step
                 if stepped and plan.get('requirement_eval'):

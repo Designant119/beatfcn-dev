@@ -14,13 +14,13 @@ from beatfcn.audio.mert2 import SR
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def chart(root, features, name, audio, split, mode='phira'):
+def chart(root, features, name, audio, split, mode='phira', chart_id=None):
     folder = root/name
     folder.mkdir()
     onsets = np.arange(0, 9_000_000, 250_000, dtype=np.int64)
     values = np.stack([onsets, onsets, np.zeros_like(onsets), np.full_like(onsets, -1 if mode == 'phira' else 0)], 1)
     np.save(folder/'filtered.npy', values)
-    (folder/'receipt.json').write_text(json.dumps(dict(chart_id=f'phira:{name}', audio_sha256=audio,
+    (folder/'receipt.json').write_text(json.dumps(dict(chart_id=chart_id or f'phira:{name}', audio_sha256=audio,
         split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio)))
     (features/audio).mkdir(exist_ok=True)
     (features/audio/'receipt.json').write_text(json.dumps(dict(metadata=dict(real_samples=10*SR))))
@@ -86,7 +86,7 @@ class FullNativeTapeTests(unittest.TestCase):
             current_sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
             manifest = tmp/'charts.jsonl'
             manifest.write_text(json.dumps({'chart_id': 'phira:1', 'status': 'parsed',
-                'split': 'train', 'audio_sha256': audio}) + '\n')
+                'kept': True, 'source': 'phira', 'split': 'train', 'audio_sha256': audio}) + '\n')
             chart(self.targets, self.features, '1', audio, 'train')
             old = self.targets/'000-old'
             (self.targets/'1').rename(old)
@@ -120,8 +120,10 @@ class FullNativeTapeTests(unittest.TestCase):
             canonical.write_text(json.dumps({'audio_sha256': audio}))
             manifest = tmp/'charts.jsonl'
             rows = [
-                {'chart_id': 'phira:1', 'status': 'parsed', 'split': 'train', 'audio_sha256': audio},
-                {'chart_id': 'phira:2', 'status': 'parsed', 'split': 'val', 'audio_sha256': 'b'*64},
+                {'chart_id': 'phira:1', 'status': 'parsed', 'kept': True, 'source': 'phira',
+                 'split': 'train', 'audio_sha256': audio},
+                {'chart_id': 'phira:2', 'status': 'parsed', 'kept': True, 'source': 'phira',
+                 'split': 'val', 'audio_sha256': 'b'*64},
             ]
             manifest.write_text('\n'.join(json.dumps(row) for row in rows) + '\n')
             chart(self.targets, self.features, '1', audio, 'train')  # wrong canonical sha c*64
@@ -160,7 +162,7 @@ class FullNativeTapeTests(unittest.TestCase):
             canonical.write_text(json.dumps({'audio_sha256': audio}))
             manifest = tmp/'charts.jsonl'
             manifest.write_text(json.dumps({'chart_id': 'phira:1', 'status': 'parsed',
-                'split': 'train', 'audio_sha256': audio}) + '\n')
+                'kept': True, 'source': 'phira', 'split': 'train', 'audio_sha256': audio}) + '\n')
             chart(self.targets, self.features, '1', audio, 'train')  # wrong canonical sha
             build = self.run_builder('--limit', '1', '--manifest', str(manifest),
                                      '--canonical-root', str(tmp/'canon'), check=False)
@@ -168,6 +170,54 @@ class FullNativeTapeTests(unittest.TestCase):
             tape = json.loads((self.output/'tape-limit1.json').read_text())
             self.assertFalse(tape['complete'])
             self.assertTrue(any(row.get('reason') == 'limit_not_met' for row in tape['failures']))
+
+
+def test_manifest_admission_filters_quarantined_and_unapproved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            canonical_root = tmp/'canon'
+            rows = [
+                dict(chart_id='phira:1', audio='a'*64, mode='phira', kept=True,
+                     source='phira', split='train'),
+                dict(chart_id='phira:2', audio='b'*64, mode='phira', kept=False,
+                     source='phira', split='train', quarantined=True,
+                     quarantine_reasons=['corrupt']),
+                dict(chart_id='osu:3', audio='c'*64, mode='mania_4k', kept=True,
+                     source='osu', approved=4, split='train'),
+                dict(chart_id='osu:4', audio='d'*64, mode='mania_4k', kept=True,
+                     source='osu', approved=1, split='val'),
+                dict(chart_id='phira:5', audio='e'*64, mode='phira', kept=False,
+                     source='phira', split='train', status='failed'),
+            ]
+            for index, row in enumerate(rows, 1):
+                chart(self.targets, self.features, str(index), row['audio'], row['split'],
+                      mode=row['mode'], chart_id=row['chart_id'])
+                source, native = row['chart_id'].split(':', 1)
+                canonical = canonical_root/source/(native + '.json')
+                canonical.parent.mkdir(parents=True, exist_ok=True)
+                canonical.write_text(json.dumps({'chart_id': row['chart_id'],
+                                                 'audio_sha256': row['audio']}))
+                receipt_path = self.targets/str(index)/'receipt.json'
+                receipt = json.loads(receipt_path.read_text())
+                receipt['canonical_sha256'] = hashlib.sha256(canonical.read_bytes()).hexdigest()
+                receipt_path.write_text(json.dumps(receipt))
+            manifest = tmp/'manifest'/'charts.jsonl'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('\n'.join(json.dumps(
+                dict({k: v for k, v in row.items() if k != 'audio'},
+                     status=row.get('status', 'parsed'), audio_sha256=row['audio']))
+                for row in rows) + '\n')
+            self.run_builder('--manifest', str(manifest),
+                             '--canonical-root', str(canonical_root))
+            tape = json.loads((self.output/'tape.json').read_text())
+            self.assertTrue(tape['complete'])
+            self.assertEqual({c['chart_id'] for c in tape['charts']}, {'phira:1', 'osu:4'})
+            excluded = {row['chart_id'] for row in tape['stale_targets']
+                        if row.get('reason') == 'not_admitted'}
+            self.assertEqual(excluded, {'phira:2', 'osu:3'})
+            self.assertEqual(tape['missing_charts'], [])
 
 
 if __name__ == '__main__':

@@ -35,14 +35,19 @@ def run(cmd, label):
 def find_tape(root, limit=0):
     """Where this run's tape actually landed.
 
-    The phrase rebuild always writes ``tape.json``; a ``--limit`` fixed-grid build
-    writes ``tape-limit{N}.json`` instead. A complete phrase rebuild deletes the
-    fixed-grid directory, so phrase wins whenever it exists.
+    Full builds use ``native-v2-tape-phrase/tape.json`` (or ``tape.json`` before
+    a phrase rebuild). Limited smoke builds keep their own
+    ``native-v2-tape-limit{N}-phrase/tape.json`` so they never overwrite or
+    delete the full phrase/base artifacts.
     """
     base = Path(root) / 'full-database-v1' / 'native-v2-tape'
-    phrase = Path(root) / 'full-database-v1' / 'native-v2-tape-phrase'
-    for path in (phrase / 'tape.json',
-                 base / ('tape.json' if not limit else f'tape-limit{limit}.json')):
+    if limit:
+        phrase = Path(root) / 'full-database-v1' / f'native-v2-tape-limit{limit}-phrase'
+        candidates = (phrase / 'tape.json', base / f'tape-limit{limit}.json')
+    else:
+        phrase = Path(root) / 'full-database-v1' / 'native-v2-tape-phrase'
+        candidates = (phrase / 'tape.json', base / 'tape.json')
+    for path in candidates:
         if path.is_file():
             return path
     return None

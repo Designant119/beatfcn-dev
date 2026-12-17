@@ -12,6 +12,15 @@ class CloudTrainEntryTests(unittest.TestCase):
         self.assertEqual(_rewrite(value, '/data', '/mnt/data'), {
             'tape': '/mnt/data/x/tape.json', 'other': '/data2/y', 'list': ['/mnt/data/z', 1]})
 
+    def test_rewrite_also_rewrites_path_keys_like_inputs_sha256(self):
+        value = {'inputs_sha256': {'/data/tape.json': 'abc', '/other/file': 'def'},
+                 '/data/token': 'xyz'}
+        self.assertEqual(_rewrite(value, '/data', '/mnt/data'), {
+            'inputs_sha256': {'/mnt/data/tape.json': 'abc', '/other/file': 'def'},
+            '/mnt/data/token': 'xyz'})
+        with self.assertRaises(ValueError):
+            _rewrite({'/data/x': 1, '/mnt/data/x': 2}, '/data', '/mnt/data')
+
     def test_prepare_plan_keeps_native_data_root_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -38,11 +47,29 @@ class CloudTrainEntryTests(unittest.TestCase):
             plan_path.write_text(json.dumps({
                 'tape': '/data/tape.json',
                 'mert_features': '/data/features',
+                'inputs_sha256': {'/data/tape.json': 'abc', '/data/features/x': 'def'},
                 'output': '/data/out/model.pt'}))
             plan, staged = _prepare_plan(plan_path, str(root))
             self.assertEqual(staged.name, 'plan.data-root.json')
             self.assertEqual(plan['tape'], str(root / 'tape.json'))
             self.assertEqual(plan['mert_features'], str(root / 'features'))
+            self.assertEqual(plan['inputs_sha256'], {
+                str(root / 'tape.json'): 'abc', str(root / 'features' / 'x'): 'def'})
+            self.assertTrue((root / 'out').is_dir())
+
+    def test_prepare_plan_resolves_relative_inputs_against_repo(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'inputs').mkdir()
+            (root / 'inputs' / 'tape.json').write_text('{}')
+            (root / 'features').mkdir()
+            plan_path = root / 'plan.json'
+            plan_path.write_text(json.dumps({
+                'tape': 'inputs/tape.json', 'mert_features': 'features',
+                'output': 'out/model.pt'}))
+            plan, staged = _prepare_plan(plan_path, '/data', repo=root)
+            self.assertEqual(staged, plan_path)
+            self.assertEqual(plan['tape'], 'inputs/tape.json')
             self.assertTrue((root / 'out').is_dir())
 
     def test_prepare_plan_rejects_missing_inputs(self):

@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from beatfcn.audio.mert2 import SR
+from beatfcn.data_prep.tape import manifest_row_admitted
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
 from beatfcn.train.event_density_drag_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
@@ -127,15 +128,17 @@ def main():
     parser.add_argument('--canonical-root', default=None,
                         help='canon/ root used to verify each target receipt canonical_sha256 against the current file')
     args = parser.parse_args()
-    root = Path(args.targets_root)
-    output = Path(args.output)
+    root = Path(args.targets_root).expanduser().resolve()
+    features_root = Path(args.features_root).expanduser().resolve()
+    output = Path(args.output).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     jobs, seen, splits, skipped, stale_targets, failures = [], set(), {}, [], [], []
     if not root.is_dir():
         raise SystemExit(f'targets 目录不存在：{root}（先跑 prepare --stage targets）')
     manifest_rows = None
+    admitted_ids = None
     if args.manifest:
-        manifest_path = Path(args.manifest)
+        manifest_path = Path(args.manifest).expanduser().resolve()
         if not manifest_path.is_file():
             raise SystemExit(f'manifest 不存在：{manifest_path}（先跑 ingest）')
         manifest_rows = {}
@@ -147,9 +150,11 @@ def main():
                 if row['chart_id'] in manifest_rows:
                     raise SystemExit('manifest contains duplicate chart_id: ' + row['chart_id'])
                 manifest_rows[row['chart_id']] = row
-    canonical_root = Path(args.canonical_root) if args.canonical_root else None
+        admitted_ids = {chart_id for chart_id, row in manifest_rows.items()
+                        if manifest_row_admitted(row)}
+    canonical_root = Path(args.canonical_root).expanduser().resolve() if args.canonical_root else None
     if manifest_rows is not None and canonical_root is None:
-        inferred = Path(args.manifest).resolve().parent.parent / 'canon'
+        inferred = Path(args.manifest).expanduser().resolve().parent.parent / 'canon'
         if inferred.is_dir():
             canonical_root = inferred
         else:
@@ -172,6 +177,9 @@ def main():
             row = manifest_rows.get(receipt.get('chart_id'))
             if row is None:
                 return folder, None, None, dict(reason='stale_not_in_manifest',
+                    chart_id=receipt.get('chart_id'))
+            if receipt.get('chart_id') not in admitted_ids:
+                return folder, None, None, dict(reason='not_admitted',
                     chart_id=receipt.get('chart_id'))
             if (receipt.get('split') != row.get('split')
                     or receipt.get('audio_sha256') != row.get('audio_sha256')):
@@ -218,14 +226,17 @@ def main():
             skipped.append(dict(chart_id=chart_id, reason='audio_cross_split'))
             continue
         splits[audio] = receipt['split']
-        jobs.append((str(folder), receipt, args.features_root, str(output)))
+        jobs.append((str(folder), receipt, str(features_root), str(output)))
         if args.limit and len(jobs) >= args.limit:
             break
     missing_charts = []
-    if manifest_rows is not None and not args.limit:
-        missing_charts = [dict(chart_id=chart_id, reason='no_valid_target_receipt')
-                          for chart_id in sorted(set(manifest_rows) - valid_receipt_ids)]
-        failures.extend(missing_charts)
+    if manifest_rows is not None:
+        if not admitted_ids:
+            failures.append(dict(reason='no_admitted_charts'))
+        if not args.limit:
+            missing_charts = [dict(chart_id=chart_id, reason='no_valid_target_receipt')
+                              for chart_id in sorted(admitted_ids - valid_receipt_ids)]
+            failures.extend(missing_charts)
     if args.limit and len(jobs) < args.limit:
         failures.append(dict(reason='limit_not_met', requested=args.limit, selected=len(jobs)))
     started, charts = time.monotonic(), []

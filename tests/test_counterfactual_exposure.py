@@ -144,8 +144,11 @@ class ConditionTest(unittest.TestCase):
         self.assertGreater(raw['hold_occupancy_ratio'], 1_000_000 / 8_000_000)  # carry counted
         update, _ = sample_conditions('mania_4k', edited, self.request,
             curve_specified=True, specified_fields=list(range(len(CONTROL_FIELDS))))
+        exact = {field: raw[field] for field in CONTROL_FIELDS
+                 if field in raw and raw[field] is not None}
         np.testing.assert_array_equal(update['controls'],
-            encode_controls('mania_4k', bands, (8_000_000, 16_000_000), origin_us=8_000_000))
+            encode_controls('mania_4k', {}, (8_000_000, 16_000_000), origin_us=8_000_000,
+                            values=exact))
         native, _ = target_conditions('mania_4k', self.events, self.request, carry=self.request.known_carry)
         self.assertNotEqual(native['density_notes_per_second'], bands['density_notes_per_second'])
 
@@ -178,9 +181,11 @@ class ConditionTest(unittest.TestCase):
                 from beatfcn.events.canonical import TYPES
                 events = [RhythmEvent(int(h), int(t), TYPES[int(k)], int(l)) for h, t, k, l in
                           zip(*(values[key][sl] for key in ('onset_us', 'end_us', 'kind', 'lane')))]
-                bands, _ = target_conditions(request.mode, events, request, carry=request.known_carry)
-                np.testing.assert_allclose(encode_controls(request.mode, bands,
-                    (request.start_us, request.end_us), origin_us=request.start_us),
+                _, raw = target_conditions(request.mode, events, request, carry=request.known_carry)
+                exact = {field: raw[field] for field in CONTROL_FIELDS
+                         if field in raw and raw[field] is not None}
+                np.testing.assert_allclose(encode_controls(request.mode, {},
+                    (request.start_us, request.end_us), origin_us=request.start_us, values=exact),
                     np.asarray(row['controls'], np.float32))
                 checked += 1
         self.assertGreater(checked, 20)
