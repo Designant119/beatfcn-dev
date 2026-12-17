@@ -16,6 +16,35 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+DUP_REASONS = {'duplicate_object', 'duplicate_object_in_source'}
+OSU_APPROVED = (1, 2)
+
+
+def manifest_row_admitted(row):
+    """Mirror beatfcn.train.data.load_manifest(kept_only=True, select=True).
+
+    Target materialization audits every parsed chart, but only admitted charts
+    may enter a training tape. Keep the two predicates in lockstep with
+    beatfcn/train/data.py.
+    """
+    if row.get('status') != 'parsed':
+        return False
+    reasons = set(row.get('quarantine_reasons') or [])
+    if not row.get('kept') and not (reasons and reasons <= DUP_REASONS):
+        return False
+    source = row.get('source')
+    if source == 'phira':
+        return True
+    if source == 'osu':
+        return int(row.get('approved') or 0) in OSU_APPROVED
+    return False
+
+
+def _resolve_path(value, repo):
+    path = Path(value).expanduser()
+    return path.resolve() if path.is_absolute() else (repo / path).resolve()
+
+
 def validate_tape_manifest(manifest, label, *, require_limit_key=False):
     """Reject incomplete, skipped, or limited tapes before production training.
 
@@ -84,35 +113,44 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
 
     ``build_full_native_tape`` cuts at a fixed ``MAX_CORE_US`` grid; the phrase
     rebuild is what makes requests follow the music. ``rephrase`` keeps the
-    fixed-grid tape untouched and writes a ``-phrase`` sibling.
+    fixed-grid tape untouched and writes a ``-phrase`` sibling. Limited smoke
+    builds get their own ``-limit{N}`` phrase sibling and never delete/overwrite
+    the full training artifacts.
     """
-    data_root = str(data_root)
-    targets_root = targets_root or f'{data_root}/full-database-v1/targets/targets'
-    features_root = features_root or f'{data_root}/full-database-v1/mert-graph-diagnostic-v2/features'
-    output = output or f'{data_root}/full-database-v1/native-v2-tape'
-    repo = str(repo or Path(__file__).resolve().parents[2])
+    repo_path = Path(repo or Path(__file__).resolve().parents[2]).expanduser().resolve()
+    data_root = _resolve_path(data_root, repo_path)
+    targets_root = (_resolve_path(targets_root, repo_path) if targets_root
+                    else data_root / 'full-database-v1' / 'targets' / 'targets')
+    features_root = (_resolve_path(features_root, repo_path) if features_root
+                     else data_root / 'full-database-v1' / 'mert-graph-diagnostic-v2' / 'features')
+    output = (_resolve_path(output, repo_path) if output
+              else data_root / 'full-database-v1' / 'native-v2-tape')
+    repo = str(repo_path)
+    manifest = data_root / 'manifest' / 'charts.jsonl'
+    if not manifest.is_file():
+        print(f'manifest 不存在：{manifest}（先跑 ingest，拒绝无准入信息的 tape 构建）', flush=True)
+        return dict(returncode=1, output=str(output), phrase_output=None,
+                    failure='manifest missing')
     cmd = [sys.executable, '-u', '-m', 'scripts.build_full_native_tape',
-           '--targets-root', targets_root, '--features-root', features_root,
-           '--output', output, '--workers', str(workers)]
+           '--targets-root', str(targets_root), '--features-root', str(features_root),
+           '--output', str(output), '--workers', str(workers),
+           # Reject stale target receipts left by an earlier smoke manifest whose
+           # canonical sha / split no longer matches the current dataset.
+           '--manifest', str(manifest)]
     if limit:
         cmd += ['--limit', str(limit)]
-    manifest = Path(data_root) / 'manifest' / 'charts.jsonl'
-    if manifest.is_file():
-        # Reject stale target receipts left by an earlier smoke manifest whose
-        # canonical sha / split no longer matches the current dataset.
-        cmd += ['--manifest', str(manifest)]
-        canonical_root = Path(data_root) / 'canon'
-        if canonical_root.is_dir():
-            cmd += ['--canonical-root', str(canonical_root)]
+    canonical_root = data_root / 'canon'
+    if canonical_root.is_dir():
+        cmd += ['--canonical-root', str(canonical_root)]
     env = dict(os.environ, PYTHONPATH=repo)
     if os.environ.get('PYTHONPATH'):
         env['PYTHONPATH'] += os.pathsep + os.environ['PYTHONPATH']
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
-    result = dict(returncode=proc.returncode, output=output, phrase_output=None)
+    result = dict(returncode=proc.returncode, output=str(output), phrase_output=None)
     if proc.returncode or phrase_bounds == 'none':
         return result
-    tape_json = Path(output)/('tape.json' if not limit else f'tape-limit{limit}.json')
+    tape_json = output / ('tape.json' if not limit else f'tape-limit{limit}.json')
     if not tape_json.is_file():
         return result
     base_manifest = json.loads(tape_json.read_text(encoding='utf-8'))
@@ -121,25 +159,28 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
         result['returncode'] = 1
         result['failure'] = 'base tape is incomplete'
         return result
-    phrase_output = f'{output}-phrase'
-    # ``build_full_native_tape`` takes the ``features`` folder itself;
-    # ``rebuild_native_tape_mert`` takes its parent and appends ``features`` internally.
+    suffix = '-phrase' if not limit else f'-limit{limit}-phrase'
+    phrase_output = output.with_name(output.name + suffix)
     cmd = [sys.executable, '-u', '-m', 'scripts.rebuild_native_tape_mert',
-           '--tape', str(tape_json), '--features-root', str(Path(features_root).parent),
-           '--output', phrase_output, '--phrase-bounds', phrase_bounds]
+           '--tape', str(tape_json), '--features-dir', str(features_root),
+           '--output', str(phrase_output), '--phrase-bounds', phrase_bounds]
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
-    result.update(returncode=proc.returncode, phrase_output=phrase_output, phrase_bounds=phrase_bounds)
-    phrase_tape = Path(phrase_output)/'tape.json'
-    if proc.returncode == 0 and phrase_tape.is_file() and not keep_base:
+    result.update(returncode=proc.returncode, phrase_output=str(phrase_output),
+                  phrase_bounds=phrase_bounds)
+    phrase_tape = phrase_output / 'tape.json'
+    if (proc.returncode == 0 and phrase_tape.is_file() and not keep_base
+            and not limit and base_manifest.get('limit') is None):
         rebuilt = json.loads(phrase_tape.read_text())
         base_ids = {c.get('chart_id') for c in base_manifest.get('charts', [])}
         phrase_ids = {c.get('chart_id') for c in rebuilt.get('charts', [])}
         if (rebuilt.get('complete') and not rebuilt.get('skipped')
                 and not rebuilt.get('failures')
                 and base_ids and base_ids == phrase_ids):
-            # The fixed-grid tape was only the phrase rebuild's source; keeping it
-            # next to a complete phrase tape just doubles the disk for nothing.
-            shutil.rmtree(Path(output), ignore_errors=True)
+            # The fixed-grid full tape was only the phrase rebuild's source;
+            # keeping it next to a complete phrase tape just doubles the disk.
+            # Limiting builds never remove the full base, and never overwrite
+            # the full phrase tape above.
+            shutil.rmtree(output, ignore_errors=True)
             result['base_removed'] = True
     return result

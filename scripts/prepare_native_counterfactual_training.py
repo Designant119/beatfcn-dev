@@ -304,8 +304,14 @@ def main(argv=None):
         checkpoint_every=every(args.checkpoint_every_updates, accum), checkpoint_keep=1,
         light_checkpoint_every=every(args.light_checkpoint_every_updates, accum),
         light_checkpoint_keep=2,
-        checkpoints=list(range(every(args.eval_every_updates, accum), steps+1,
-                               every(args.eval_every_updates, accum))) if args.eval_every_updates else [],
+        # Legacy ``checkpoints`` also triggered full checkpoint saves; new plans
+        # separate heavy checkpoint cadence from evaluation cadence.
+        checkpoints=(list(range(every(args.checkpoint_every_updates, accum), steps+1,
+                                every(args.checkpoint_every_updates, accum)))
+                     if args.checkpoint_every_updates else []),
+        eval_checkpoints=(list(range(every(args.eval_every_updates, accum), steps+1,
+                                     every(args.eval_every_updates, accum)))
+                          if args.eval_every_updates else []),
         max_train_wall_s=int(args.max_train_wall_s),
         output=f'reports/data-contract-v2-final/{args.name}-training.json',
         checkpoint_dir=f'inputs/{args.name}/checkpoints',

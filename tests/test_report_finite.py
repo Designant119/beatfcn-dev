@@ -5,8 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.run_local_song_baseline import (ROOT, checkpoint_number,
-    existing_checkpoint_matches, finite_or_none, portable_path, write_json)
+import numpy as np
+
+from types import SimpleNamespace
+
+from scripts.run_local_song_baseline import (ROOT, checkpoint_due, checkpoint_number,
+    diagnostic_density_curves, evaluation_due, existing_checkpoint_matches,
+    finite_or_none, portable_path, write_json)
 
 
 class PortablePathTests(unittest.TestCase):
@@ -60,6 +65,47 @@ class FiniteReportTests(unittest.TestCase):
             self.assertIsNone(after['latest_train_objective'])
             self.assertEqual(after['ok'], 1.5)
             self.assertTrue(math.isfinite(after['ok']))
+
+
+class ProductionCadenceAndCurveTests(unittest.TestCase):
+    def test_heavy_checkpoints_follow_checkpoint_every_not_eval_cadence(self):
+        plan = dict(checkpoint_every=2000,
+                    checkpoints=[2000, 4000, 6000, 8000],
+                    eval_checkpoints=[1000, 2000, 3000, 4000, 6000, 8000, 9000])
+        self.assertFalse(checkpoint_due(plan, 1000))
+        self.assertTrue(checkpoint_due(plan, 2000))
+        self.assertFalse(checkpoint_due(plan, 3000))
+        self.assertTrue(checkpoint_due(plan, 4000))
+        self.assertFalse(checkpoint_due(plan, 2000, stepped=False))
+        self.assertTrue(evaluation_due(plan, 1000))
+        self.assertTrue(evaluation_due(plan, 2000))
+        self.assertFalse(evaluation_due(plan, 5000))
+
+    def test_legacy_plan_without_eval_checkpoints_keeps_old_cadence(self):
+        plan = dict(checkpoint_every=2000, checkpoints=[1000, 2000])
+        self.assertTrue(checkpoint_due(plan, 1000))
+        self.assertTrue(evaluation_due(plan, 1000))
+        self.assertTrue(checkpoint_due(plan, 2000))
+        self.assertFalse(checkpoint_due(plan, 1000, stepped=False))
+
+    def test_diagnostic_curves_are_valid_and_mutate_only_density(self):
+        events = [SimpleNamespace(onset_us=t) for t in range(8_000_000, 12_000_000, 250_000)]
+        request = SimpleNamespace(start_us=8_000_000, end_us=16_000_000)
+        baseline, zero, shuffled = diagnostic_density_curves(
+            events, request, cell_us=100_000, curve_cell_us=2_000_000)
+        self.assertEqual(baseline['intensity'].shape, (80, 3))
+        self.assertTrue(baseline['intensity_valid'].all())
+        self.assertTrue(zero['intensity_valid'].all())
+        self.assertTrue(shuffled['intensity_valid'].all())
+        self.assertTrue((zero['intensity'][:, 0] == 0).all())
+        self.assertFalse(np.array_equal(baseline['intensity'][:, 0],
+                                        shuffled['intensity'][:, 0]))
+        np.testing.assert_array_equal(shuffled['intensity'][:, 0],
+                                      baseline['intensity'][::-1, 0])
+        np.testing.assert_array_equal(shuffled['intensity'][:, 1:],
+                                      baseline['intensity'][:, 1:])
+        np.testing.assert_array_equal(shuffled['intensity_times'],
+                                      baseline['intensity_times'])
 
 
 if __name__ == '__main__':

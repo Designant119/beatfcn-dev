@@ -20,8 +20,8 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def duration(features_root, audio):
-    receipt = json.loads((Path(features_root)/'features'/audio/'receipt.json').read_text())
+def duration(features_dir, audio):
+    receipt = json.loads((Path(features_dir)/audio/'receipt.json').read_text())
     return int(receipt['metadata']['real_samples']) * 1_000_000 // SR
 
 
@@ -36,7 +36,11 @@ def events_from(path, mode):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tape', required=True)
-    parser.add_argument('--features-root', required=True)
+    features = parser.add_mutually_exclusive_group(required=True)
+    features.add_argument('--features-dir',
+                          help='folder directly containing <audio_sha256>/receipt.json (preferred)')
+    features.add_argument('--features-root',
+                          help='legacy parent folder containing a features/ subdirectory')
     parser.add_argument('--output', required=True)
     parser.add_argument('--phrase-bounds', choices=('none', 'mert', 'auto'), default='auto',
                         help='Cut requests at MERT phrase boundaries instead of a fixed grid; '
@@ -48,12 +52,25 @@ def main():
     args = parser.parse_args()
     if args.core_us:
         os.environ['BEATFCN_CORE_US'] = str(args.core_us)
-    source = json.loads(Path(args.tape).read_text())
+    source_path = Path(args.tape).expanduser().resolve()
+    source = json.loads(source_path.read_text())
     if (not source.get('complete') or source.get('failures')
             or source.get('missing_charts') or source.get('skipped')):
         raise SystemExit('源 tape 不完整或有 failures/missing_charts/skipped，先修数据集再重建乐段版：'
-                         + args.tape)
-    output = Path(args.output)
+                         + str(source_path))
+    if args.features_dir:
+        features_dir = Path(args.features_dir).expanduser().resolve()
+    else:
+        features_dir = (Path(args.features_root).expanduser() / 'features').resolve()
+    output = Path(args.output).expanduser().resolve()
+    existing_tape = output / 'tape.json'
+    if source.get('limit') and existing_tape.is_file():
+        try:
+            existing = json.loads(existing_tape.read_text())
+        except Exception:
+            existing = {}
+        if existing.get('limit') is None:
+            raise SystemExit('限额重建拒绝覆盖全量乐段 tape：%s' % existing_tape)
     output.mkdir(parents=True, exist_ok=True)
     charts, skipped = [], []
     retries = int(os.environ.get('BEATFCN_REBUILD_RETRIES', '2'))
@@ -61,15 +78,15 @@ def main():
         reason = None
         for attempt in range(retries + 1):
             try:
-                dur = duration(args.features_root, chart['audio_sha256'])
+                dur = duration(features_dir, chart['audio_sha256'])
                 raw_target = Path(chart['target_path'])
                 if not raw_target.is_absolute():
-                    raw_target = Path(args.tape).parent / raw_target
+                    raw_target = source_path.parent / raw_target
                 events = events_from(str(raw_target), chart['mode'])
                 bounds = ()
                 phrase_mode = args.phrase_bounds
                 if phrase_mode == 'auto':
-                    cached = Path(args.features_root)/'features'/chart['audio_sha256']/'L12.npy'
+                    cached = features_dir / chart['audio_sha256'] / 'L12.npy'
                     phrase_mode = 'mert' if cached.is_file() else 'none'
                 if phrase_mode == 'mert':
                     from beatfcn.audio.phrases import bounds_from_features
@@ -78,9 +95,9 @@ def main():
                     caps = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
                                             if os.environ.get('BEATFCN_CORE_US') else 0)
                     bounds, _record = bounds_from_features(
-                        args.features_root, chart['audio_sha256'], dur,
+                        features_dir, chart['audio_sha256'], dur,
                         count=args.phrase_count, gap=args.phrase_gap,
-                        max_phrase_us=caps or None)
+                        max_phrase_us=caps or None, direct_dir=True)
                 rows, tokens, targets = requests_for_chart(
                     events, chart['mode'], dur, chart['split'], bounds=bounds)
                 stem = chart['chart_id'].replace(':', '-')
@@ -103,7 +120,7 @@ def main():
          for c in charts for q in c['requests']), default=0)
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
-        source_tape_sha256=sha(args.tape), canonical_receipt_sha256=None,
+        source_tape_sha256=sha(source_path), canonical_receipt_sha256=None,
         longest_request_us=longest_request_us, charts=charts, removals=[],
         limit=source.get('limit'))
     (output/'tape.json').write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')

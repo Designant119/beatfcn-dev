@@ -29,6 +29,23 @@ class RootedPathTests(unittest.TestCase):
             prepare.set_root(original)
 
 
+class AdmissionTests(unittest.TestCase):
+    def test_matches_training_manifest_admission(self):
+        from beatfcn.data_prep.tape import manifest_row_admitted
+        base = dict(status='parsed', kept=True, source='phira')
+        self.assertTrue(manifest_row_admitted(base))
+        self.assertFalse(manifest_row_admitted(dict(base, kept=False)))
+        self.assertTrue(manifest_row_admitted(dict(base, kept=False,
+            quarantine_reasons=['duplicate_object'])))
+        self.assertFalse(manifest_row_admitted(dict(base, kept=False,
+            quarantine_reasons=['corrupt'])))
+        self.assertTrue(manifest_row_admitted(dict(status='parsed', kept=True,
+            source='osu', approved=1)))
+        self.assertFalse(manifest_row_admitted(dict(status='parsed', kept=True,
+            source='osu', approved=4)))
+        self.assertFalse(manifest_row_admitted(dict(base, status='failed')))
+
+
 class FindTapeTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -48,10 +65,15 @@ class FindTapeTests(unittest.TestCase):
         self.assertEqual(find_tape(self.root, 1), self.base / 'tape-limit1.json')
         self.assertIsNone(find_tape(self.root, 0))
 
-    def test_phrase_tape_wins_over_base(self):
+    def test_limit_phrase_tape_wins_over_its_base_but_not_full_phrase(self):
         self.write(self.base / 'tape-limit3.json')
         self.write(self.phrase / 'tape.json')
-        self.assertEqual(find_tape(self.root, 3), self.phrase / 'tape.json')
+        # A full phrase tape is not a result for a limited run.
+        self.assertEqual(find_tape(self.root, 3), self.base / 'tape-limit3.json')
+        limit_phrase = self.root / 'full-database-v1' / 'native-v2-tape-limit3-phrase'
+        self.write(limit_phrase / 'tape.json')
+        self.assertEqual(find_tape(self.root, 3), limit_phrase / 'tape.json')
+        self.assertEqual(find_tape(self.root, 0), self.phrase / 'tape.json')
 
     def test_missing_tape_returns_none(self):
         self.assertIsNone(find_tape(self.root, 0))
@@ -165,89 +187,129 @@ class ProductionInvariantTests(unittest.TestCase):
 
 
 class TapeBuildRemovalTests(unittest.TestCase):
-    """A successful phrase rebuild may delete the fixed-grid tape; anything else must keep it."""
+    """A successful full phrase rebuild may delete the fixed-grid tape; a limited
+    smoke build must never overwrite the full phrase tape or delete the base."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.output = self.root / 'native-v2-tape'
         self.output.mkdir(parents=True)
+        (self.output / 'tape.json').write_text(json.dumps(
+            {'complete': True, 'charts': [{'chart_id': 'phira:1'}], 'limit': None}))
         (self.output / 'tape-limit1.json').write_text(json.dumps(
-            {'complete': True, 'charts': [{'chart_id': 'phira:1'}]}))
+            {'complete': True, 'charts': [{'chart_id': 'phira:1'}], 'limit': 1}))
         (self.output / 'keep-me.npz').write_bytes(b'x')
+        manifest = self.root / 'manifest' / 'charts.jsonl'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(dict(chart_id='phira:1', status='parsed',
+            kept=True, source='phira', split='train', audio_sha256='a'*64)) + '\n')
+        self.commands = []
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_build(self, *, phrase_complete=True, phrase_skipped=(), rebuild_code=0, keep_base=False):
-        phrase = Path(f'{self.output}-phrase')
+    def run_build(self, *, limit=0, phrase_complete=True, phrase_skipped=(), rebuild_code=0,
+                  keep_base=False, phrase_chart_id='phira:1', data_root=None, features_root=None):
+        phrase = Path(str(self.output) + ('-phrase' if not limit else f'-limit{limit}-phrase'))
 
         def fake_run(cmd, **_kwargs):
+            self.commands.append(list(cmd))
             if 'scripts.build_full_native_tape' in cmd:
                 return SimpleNamespace(returncode=0)
             phrase.mkdir(parents=True, exist_ok=True)
             (phrase / 'tape.json').write_text(json.dumps(
                 {'complete': phrase_complete, 'skipped': list(phrase_skipped),
-                 'charts': [{'chart_id': 'phira:1'}]}))
+                 'charts': [{'chart_id': phrase_chart_id}]}))
             return SimpleNamespace(returncode=rebuild_code)
 
         original, tape.subprocess.run = tape.subprocess.run, fake_run
         try:
-            return tape.build(data_root=str(self.root), targets_root=str(self.root / 'targets'),
-                              features_root=str(self.root / 'features'), output=str(self.output),
-                              workers=1, limit=1, repo=str(self.root), keep_base=keep_base)
+            return tape.build(data_root=data_root or str(self.root),
+                              targets_root=str(self.root / 'targets'),
+                              features_root=features_root or str(self.root / 'features'),
+                              output=str(self.output), workers=1, limit=limit,
+                              repo=str(self.root), keep_base=keep_base)
         finally:
             tape.subprocess.run = original
 
-    def test_complete_rebuild_removes_the_fixed_grid_tape(self):
-        result = self.run_build()
+    def test_complete_full_rebuild_removes_the_fixed_grid_tape(self):
+        result = self.run_build(limit=0)
         self.assertEqual(result['returncode'], 0)
         self.assertTrue(result.get('base_removed'))
         self.assertFalse(self.output.exists())
         self.assertTrue((Path(f'{self.output}-phrase') / 'tape.json').is_file())
 
+    def test_complete_limit_rebuild_keeps_base_and_full_phrase_untouched(self):
+        full_phrase = Path(f'{self.output}-phrase')
+        full_phrase.mkdir(parents=True)
+        sentinel = json.dumps({'complete': True, 'limit': None, 'charts': [{'chart_id': 'phira:9'}]})
+        (full_phrase / 'tape.json').write_text(sentinel)
+        result = self.run_build(limit=1)
+        self.assertEqual(result['returncode'], 0)
+        self.assertFalse(result.get('base_removed'))
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+        self.assertEqual((full_phrase / 'tape.json').read_text(), sentinel)
+        limit_phrase = Path(f'{self.output}-limit1-phrase')
+        self.assertTrue((limit_phrase / 'tape.json').is_file())
+        self.assertEqual(result['phrase_output'], str(limit_phrase))
+
+    def test_relative_data_root_and_custom_features_dir_are_resolved_absolute(self):
+        custom = self.root / 'custom-mert-cache'
+        self.run_build(limit=0, data_root='.', features_root=str(custom))
+        build_cmd, rebuild_cmd = self.commands
+        self.assertEqual(build_cmd[build_cmd.index('--manifest') + 1],
+                         str(self.root.resolve() / 'manifest' / 'charts.jsonl'))
+        self.assertEqual(build_cmd[build_cmd.index('--output') + 1], str(self.output.resolve()))
+        self.assertIn('--features-dir', rebuild_cmd)
+        self.assertEqual(rebuild_cmd[rebuild_cmd.index('--features-dir') + 1],
+                         str(custom.resolve()))
+        self.assertNotIn('--features-root', rebuild_cmd)
+
+    def test_missing_manifest_fails_closed_without_spawning_builder(self):
+        (self.root / 'manifest' / 'charts.jsonl').unlink()
+        called = []
+
+        def fake_run(cmd, **kwargs):
+            called.append(cmd)
+            return SimpleNamespace(returncode=0)
+
+        original, tape.subprocess.run = tape.subprocess.run, fake_run
+        try:
+            result = tape.build(data_root=str(self.root), output=str(self.output),
+                                features_root=str(self.root / 'features'), workers=1,
+                                repo=str(self.root))
+        finally:
+            tape.subprocess.run = original
+        self.assertEqual(result['returncode'], 1)
+        self.assertEqual(result['failure'], 'manifest missing')
+        self.assertEqual(called, [])
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+
     def test_skipped_charts_keep_the_fixed_grid_tape(self):
-        result = self.run_build(phrase_skipped=[{'chart_id': 'phira:1', 'reason': 'boom'}])
+        result = self.run_build(limit=0, phrase_skipped=[{'chart_id': 'phira:1', 'reason': 'boom'}])
         self.assertFalse(result.get('base_removed'))
         self.assertTrue((self.output / 'keep-me.npz').is_file())
 
     def test_keep_base_flag_keeps_it_even_when_complete(self):
-        result = self.run_build(keep_base=True)
+        result = self.run_build(limit=0, keep_base=True)
         self.assertFalse(result.get('base_removed'))
         self.assertTrue((self.output / 'keep-me.npz').is_file())
 
     def test_failed_rebuild_keeps_the_fixed_grid_tape(self):
-        result = self.run_build(rebuild_code=1, phrase_skipped=[{'chart_id': 'x'}])
+        result = self.run_build(limit=0, rebuild_code=1, phrase_skipped=[{'chart_id': 'x'}])
         self.assertEqual(result['returncode'], 1)
         self.assertTrue((self.output / 'keep-me.npz').is_file())
 
     def test_incomplete_base_tape_blocks_rebuild_and_keeps_base(self):
-        (self.output / 'tape-limit1.json').write_text(json.dumps(
+        (self.output / 'tape.json').write_text(json.dumps(
             {'complete': False, 'charts': [], 'failures': [{'reason': 'missing_chart'}]}))
-        result = self.run_build()
+        result = self.run_build(limit=0)
         self.assertEqual(result['returncode'], 1)
         self.assertFalse(result.get('base_removed'))
         self.assertTrue((self.output / 'keep-me.npz').is_file())
 
     def test_phrase_with_different_chart_set_does_not_delete_base(self):
-        phrase = Path(f'{self.output}-phrase')
-        result = None
-        original = tape.subprocess.run
-
-        def fake_run(cmd, **kwargs):
-            if 'scripts.build_full_native_tape' in cmd:
-                return SimpleNamespace(returncode=0)
-            phrase.mkdir(parents=True, exist_ok=True)
-            (phrase / 'tape.json').write_text(json.dumps(
-                {'complete': True, 'skipped': [], 'charts': [{'chart_id': 'phira:2'}]}))
-            return SimpleNamespace(returncode=0)
-
-        tape.subprocess.run = fake_run
-        try:
-            result = tape.build(data_root=str(self.root), targets_root=str(self.root / 'targets'),
-                                features_root=str(self.root / 'features'), output=str(self.output),
-                                workers=1, limit=1, repo=str(self.root))
-        finally:
-            tape.subprocess.run = original
+        result = self.run_build(limit=0, phrase_chart_id='phira:2')
         self.assertFalse(result.get('base_removed'))
         self.assertTrue((self.output / 'keep-me.npz').is_file())

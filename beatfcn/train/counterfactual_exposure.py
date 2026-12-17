@@ -316,10 +316,13 @@ def sample_conditions(mode, events, request, *, curve_specified, specified_field
     """
     bands, raw = target_conditions(mode, events, request, carry=request.known_carry)
     keep = {CONTROL_FIELDS[i] for i in specified_fields}
-    shown = {field: band for field, band in bands.items() if field in keep}
+    # Production notalix controls use exact values (same as request tape and
+    # generation); bands remain only in audit for legacy diagnostics.
+    shown = {field: raw[field] for field in keep
+             if field in bands and raw.get(field) is not None}
     segments = (achieved_density_segments(events, request.start_us, request.end_us,
                                           cell_us=curve_cell_us) if curve_specified else [])
-    inputs = condition_inputs(mode, request, bands=shown, segments=segments,
+    inputs = condition_inputs(mode, request, values=shown, segments=segments,
                               render_cell_us=render_cell_us, scale=scale)
     audit = dict(bands=bands, raw=raw, shown_fields=sorted(shown), curve_segments=segments)
     return inputs, audit

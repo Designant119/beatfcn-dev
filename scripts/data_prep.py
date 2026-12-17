@@ -62,11 +62,12 @@ def _run_prepare(args):
 
 def _run_jobs(args):
     from collections import defaultdict
+    from beatfcn.data_prep.tape import manifest_row_admitted
     rows = [json.loads(line) for line in Path(args.manifest).read_text(encoding='utf-8').splitlines()
             if line.strip()]
     grouped = defaultdict(list)
     for row in rows:
-        if row.get('status') != 'parsed':
+        if not manifest_row_admitted(row):
             continue
         grouped[row['audio_sha256']].append(row)
     jobs, missing = [], []

@@ -256,8 +256,9 @@ class CounterfactualExposureDataset(ExposureDataset):
         # chart's song-level mean onset rate (x the edit rate), the format of a difficulty request at inference,
         # so a flat request means "overall level", not "flatten the song". None keeps the inputs byte for byte.
         self.level_curve = normalize_level_curve(level_curve)
-        # Products ask for one style per song while windows train on their own bands: with probability p a native
-        # window sees its whole chart's bands, so a song-level request means what it says.
+        # Products ask for one style per song while windows train on their own exact
+        # values: with probability p a native window sees its whole chart's exact
+        # style values, so a song-level request means what it says.
         self.song_style = None if not song_style else float(song_style['p'])
         self._song_bands_cache = {}
         self._song_rate = {}
@@ -296,7 +297,7 @@ class CounterfactualExposureDataset(ExposureDataset):
         if self.song_style is not None and rate is None:
             shown = self._song_style_shown(request_index, record, request, edit_seed, audit)
             if shown is not None:
-                conditions = dict(conditions, controls=condition_inputs(request.mode, request, bands=shown, segments=(),
+                conditions = dict(conditions, controls=condition_inputs(request.mode, request, values=shown, segments=(),
                                   render_cell_us=self.cell_us, scale=self.density_scale)['controls'])
                 audit['song_style'] = True
         inputs = _base_inputs(self.panel, request_index, request, conditions['controls'])
@@ -326,9 +327,15 @@ class CounterfactualExposureDataset(ExposureDataset):
             a = chart_arrays(self.panel, chart)
             events = [RhythmEvent(int(x), int(y), TYPES[int(k)], int(l)) for x, y, k, l in zip(a['onset_us'], a['end_us'], a['kind'], a['lane'])]
             whole = SimpleNamespace(start_us=0, end_us=int(request.duration_us))
-            self._song_bands_cache[chart], _ = target_conditions(request.mode, events, whole, carry=())
+            _, self._song_bands_cache[chart] = target_conditions(request.mode, events, whole, carry=())
         song = self._song_bands_cache[chart]
-        return {f: song.get(f, audit['bands'].get(f)) if f in SONG_STYLE_FIELDS else audit['bands'].get(f) for f in audit['shown_fields']}
+        window = audit['raw']
+        shown = {}
+        for field in audit['shown_fields']:
+            value = song.get(field, window.get(field)) if field in SONG_STYLE_FIELDS else window.get(field)
+            if value is not None:
+                shown[field] = value
+        return shown or None
 
     def _level_request(self, request_index, record, request, rate, edit_seed):
         u = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, LEVEL_CURVE_TAG, int(request_index) & 0xFFFFFFFF,

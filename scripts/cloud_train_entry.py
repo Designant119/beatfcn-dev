@@ -32,32 +32,45 @@ def _check_gpu():
 
 
 def _rewrite(value, old, new):
-    """Replace an absolute path prefix inside a plan, recursively."""
+    """Replace an absolute path prefix inside a plan, including dict keys."""
     if isinstance(value, str) and (value == old or value.startswith(old + '/')):
         return new + value[len(old):]
     if isinstance(value, dict):
-        return {k: _rewrite(v, old, new) for k, v in value.items()}
+        rewritten = {}
+        for key, item in value.items():
+            new_key = _rewrite(key, old, new) if isinstance(key, str) else key
+            if new_key in rewritten:
+                raise ValueError('path rewrite would merge duplicate keys: ' + str(new_key))
+            rewritten[new_key] = _rewrite(item, old, new)
+        return rewritten
     if isinstance(value, list):
         return [_rewrite(v, old, new) for v in value]
     return value
 
 
-def _prepare_plan(plan_path, data_root):
+def _prepare_plan(plan_path, data_root, *, repo=REPO):
     plan_path = Path(plan_path)
+    repo = Path(repo).resolve()
+    data_root = str(Path(data_root).expanduser().resolve())
     plan = json.loads(plan_path.read_text())
     if data_root != '/data':
         plan = _rewrite(plan, '/data', data_root.rstrip('/'))
         staged = plan_path.with_name(plan_path.stem + '.data-root.json')
         staged.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n')
         plan_path = staged
+
+    def resolve(value):
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else (repo / path).resolve()
+
     for key in ('tape', 'mert_features'):
         value = plan.get(key)
-        if value and not Path(value).exists():
+        if value and not resolve(value).exists():
             raise SystemExit(f'plan {key} is missing: {value}')
     for key in ('output', 'checkpoint_dir'):
         value = plan.get(key)
         if value:
-            Path(value).parent.mkdir(parents=True, exist_ok=True)
+            resolve(value).parent.mkdir(parents=True, exist_ok=True)
     return plan, plan_path
 
 
@@ -73,10 +86,10 @@ def main():
     args = parser.parse_args()
 
     gpu = dict(skipped=True) if args.dry_run else _check_gpu()
-    plan, plan_path = _prepare_plan(args.plan, args.data_root)
     repo = Path(args.repo).resolve()
     if not (repo / 'scripts' / 'run_local_song_baseline.py').is_file():
         raise SystemExit(f'not a beatfcn repo: {repo}')
+    plan, plan_path = _prepare_plan(args.plan, args.data_root, repo=repo)
     log = Path(args.log) if args.log else repo / 'logs' / (plan_path.stem + '.log')
     log.parent.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, '-m', 'scripts.run_local_song_baseline', '--plan', str(plan_path.resolve())]
