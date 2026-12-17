@@ -125,7 +125,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--tape', required=True)
     parser.add_argument('--mert-features', required=True)
-    parser.add_argument('--mel-stats', required=True)
+    parser.add_argument('--mel-stats', default=None,
+                        help='train-only mel statistics JSON (default: none, no mel normalization)')
     parser.add_argument('--scale-config', required=True)
     parser.add_argument('--name', default='600m-native-cf')
     parser.add_argument('--optimizer-updates', type=int, default=None,
@@ -210,7 +211,8 @@ def main(argv=None):
         counterfactual_cell_us=100_000, counterfactual_curve_cell_us=int(args.curve_cell_us),
         counterfactual_relative=True,
         multiprocess_loader=True, loader_workers=12, loader_prefetch=4,
-        mel_normalization=dict(path=args.mel_stats, sha256=digest(ROOT/args.mel_stats)),
+        mel_normalization=(dict(path=args.mel_stats, sha256=digest(ROOT/args.mel_stats))
+                           if args.mel_stats else 'none'),
         skip_initial_eval=True, skip_generation=True,
         checkpoint_every=every(args.checkpoint_every_updates, accum), checkpoint_keep=1,
         light_checkpoint_every=every(args.light_checkpoint_every_updates, accum),
@@ -288,7 +290,9 @@ def main(argv=None):
         realized=summary)
     plan['budget_note'] = (f'{updates} optimizer updates x accum {accum} = {steps} exposure steps; '
                            'cosine LR over optimizer updates; first_token_weight=1 (5 clipped 84% of updates)')
-    inputs = [Path(args.tape), exposure_path, Path(args.mel_stats)]
+    inputs = [Path(args.tape), exposure_path]
+    if args.mel_stats:
+        inputs.append(Path(args.mel_stats))
     inputs = [path if path.is_absolute() else ROOT/path for path in inputs]
     preflight = REPORT/'preflight.json'
     if preflight.is_file():

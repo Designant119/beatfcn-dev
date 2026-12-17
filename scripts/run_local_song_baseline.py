@@ -147,7 +147,14 @@ def run(plan_path, resume=False, yield_after=None):
         continuation = load_resume(ROOT, plan)
     model = FullEventModel(FullEventConfig(**plan['config']), vocab).to(device)
     autocast_dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(plan.get('autocast'))
-    scaler = torch.amp.GradScaler('cuda') if autocast_dtype == torch.float16 else None
+    if autocast_dtype == torch.bfloat16 and torch.device(device).type == 'cuda':
+        from beatfcn.train.amp import gpu_supports_bf16
+        if not gpu_supports_bf16(device):
+            raise ValueError('Plan requests bf16 autocast but this GPU has no native bf16 '
+                '(compute capability < 8.0, e.g. V100/T4); rebuild with --autocast fp16 '
+                'or set "autocast": "fp16" in the recipe.')
+    scaler = (torch.amp.GradScaler('cuda')
+              if autocast_dtype == torch.float16 and torch.device(device).type == 'cuda' else None)
     if scaler is not None:
         # The graph scales its loss with a static device scalar, so GradScaler's
         # lazy _scale initialization must happen before the first unscale_.
