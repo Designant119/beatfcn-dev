@@ -77,11 +77,11 @@ def _prefetch(job, data_root, temporary_root):
     return dict(job=job, audio=audio, original=original, wave=wave, mel=mel)
 
 
-def _write_feature(prefetched, output_root_path, temporary_root, features, expected):
+def _write_feature(prefetched, output_root_path, temporary_root, features, expected, backend):
     from beatfcn.train.full_database import commit_feature
     started = time.monotonic()
     result = commit_feature(prefetched['audio'], Path(prefetched['original']), output_root_path,
-        temporary_root, features, prefetched['mel'], expected)
+        temporary_root, features, prefetched['mel'], expected, backend=backend)
     result['wall_s'] = time.monotonic() - started
     return result
 
@@ -109,6 +109,8 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
     model = encoder(checkpoint, device)
     if model.spec.layers != (12, 23):
         raise ValueError('Full database requires frozen MERT layers 12/23')
+    encoder_dtype = str(getattr(model, 'dtype', 'torch.bfloat16')).split('.')[-1]
+    backend = 'cuda_fp16' if encoder_dtype == 'float16' else 'cuda_bf16'
     output_root_path = Path(data_root) / output_root
     temporary_root = Path(temporary_root or Path(data_root) / 'work' / 'audio-cache').resolve()
     temporary_root.mkdir(parents=True, exist_ok=True)
@@ -153,7 +155,7 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
                     features, _, expected = feature_payloads(prefetched['wave'], model,
                         mel=prefetched['mel'])
                     writer_futures.append((job, pool.submit(_write_feature, prefetched,
-                        output_root_path, temporary_root, features, expected)))
+                        output_root_path, temporary_root, features, expected, backend)))
                 except Exception as exc:
                     failures.append(dict(audio_sha256=job['audio_sha256'],
                         error=f'{type(exc).__name__}: {exc}'))

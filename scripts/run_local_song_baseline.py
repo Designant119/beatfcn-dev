@@ -46,6 +46,13 @@ def write_json(path, value):
     tmp.replace(path)
 
 
+def finite_or_none(value):
+    """Report floats must be JSON-safe: GradScaler keeps training alive through an
+    inf/nan loss, but allow_nan=False would crash save() on the raw value."""
+    value = float(value)
+    return value if np.isfinite(value) else None
+
+
 def run(plan_path, resume=False, yield_after=None):
     plan = json.loads(plan_path.read_text())
     output = ROOT/plan['output']
@@ -812,7 +819,8 @@ def run(plan_path, resume=False, yield_after=None):
                     if scaler is not None:
                         scaler.unscale_(optimizer)
                     if plan.get('gradient_diagnostics'):
-                        report['per_layer_preclip_norm'] = gradient_norms(model)
+                        report['per_layer_preclip_norm'] = {
+                            key: finite_or_none(value) for key, value in gradient_norms(model).items()}
                     # With a GradScaler a non-finite gradient is normal (its step is
                     # skipped and the scale shrinks); raising here would crash the
                     # run instead of letting AMP recover. Without a scaler (fp32/bf16)
@@ -832,9 +840,9 @@ def run(plan_path, resume=False, yield_after=None):
                     accum_count = 0
                     report['optimizer_updates'] = report.get('optimizer_updates', 0)+1
                     count = max(loss_batches, 1)
-                    report['latest_train_objective'] = float(loss_sum_gpu)
-                    report['latest_train_ce'] = float(loss_sum_gpu) if not plan.get('loss') else None
-                    report['latest_train_ce_unscaled'] = (float(unscaled_sum_gpu)/count
+                    report['latest_train_objective'] = finite_or_none(loss_sum_gpu)
+                    report['latest_train_ce'] = finite_or_none(loss_sum_gpu) if not plan.get('loss') else None
+                    report['latest_train_ce_unscaled'] = (finite_or_none(float(unscaled_sum_gpu)/count)
                         if not plan.get('loss') else None)
                     if (device == 'cuda' and plan.get('empty_cache_every', 5)
                             and step % int(plan.get('empty_cache_every', 5)) == 0):
@@ -851,7 +859,7 @@ def run(plan_path, resume=False, yield_after=None):
                 update_fields = dict(updates=step,
                     valid_tokens=report['valid_tokens']+step_tokens, requests=report['requests']+4*exposure_stride)
                 if norm is not None:
-                    update_fields['gradient_norm'] = float(norm)
+                    update_fields['gradient_norm'] = finite_or_none(norm)
                 report.update(update_fields)
                 for index in update['indices']:
                     row = panel.records[index]
