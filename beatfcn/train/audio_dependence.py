@@ -16,7 +16,6 @@ decoder predicts the chart from its own history and the request alone.
 Forced tokens (a single legal choice) are excluded from field means and counted.
 """
 from collections import Counter
-from contextlib import nullcontext
 import hashlib
 import math
 import time
@@ -26,6 +25,7 @@ import torch
 from torch.nn import functional as F
 
 from beatfcn.model.full_event_codec import FIELDS, encode_events, teacher_sequence
+from beatfcn.train.amp import cuda_amp
 from beatfcn.train.density_curve import grid_density_curve
 from beatfcn.train.local_panel import collate
 from beatfcn.train.local_request_panel import event_request, request_inputs
@@ -289,8 +289,7 @@ def run_teacher_screen(model, panel, protocol, *, device, batch_size=8, deadline
     validate_windows(panel, protocol['windows'])
     device = torch.device(device)
     vocab = getattr(model, 'vocab', None)
-    amp = (torch.autocast('cuda', dtype=torch.bfloat16)
-           if autocast and device.type == 'cuda' else nullcontext())
+    amp = cuda_amp(device, enabled=bool(autocast))
     onset_capable = bool(getattr(model.c, 'onset_head', False))
     records, started = [], time.monotonic()
     windows = protocol['windows']

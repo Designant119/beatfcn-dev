@@ -13,6 +13,7 @@ from dataclasses import replace
 import torch
 
 from beatfcn.model.full_event_codec import FIELDS, EventVocabulary
+from beatfcn.train.amp import cuda_amp
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
 
 FLAGS = ('timed_intensity', 'timed_memory_values', 'onset_head')
@@ -56,7 +57,7 @@ def run(config, flags, *, batch, tokens, iters, device):
     times = []
     for i in range(iters + 2):
         torch.cuda.synchronize(); t = time.perf_counter()
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with cuda_amp():
             loss = event_loss(model(x, s), s)
         loss.backward()
         model.zero_grad(set_to_none=True)
@@ -65,7 +66,7 @@ def run(config, flags, *, batch, tokens, iters, device):
             times.append(time.perf_counter() - t)
     from torch.profiler import ProfilerActivity, profile
     with profile(activities=[ProfilerActivity.CUDA]) as prof:
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with cuda_amp():
             loss = event_loss(model(x, s), s)
         loss.backward()
         torch.cuda.synchronize()
