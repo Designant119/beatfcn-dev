@@ -153,7 +153,8 @@ def song_phases(model, head, features, audio_sha256, mode, duration_us, device, 
                 metas.append((s, np.asarray(inp['mel_times'], np.float64), np.asarray(inp['mel_valid'], bool)))
             inputs, _ = collate(rows)
             inputs = {key: v.to(device) for key, v in inputs.items()}
-            with torch.no_grad(), torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=str(device).startswith('cuda')):
+            from beatfcn.train.amp import cuda_amp
+            with torch.no_grad(), cuda_amp(device):
                 model.encode(inputs)
                 out = head(tap['x'].float()).float().cpu().numpy()
             for b, (s, mt, mv) in enumerate(metas):

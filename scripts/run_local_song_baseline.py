@@ -806,14 +806,22 @@ def run(plan_path, resume=False, yield_after=None):
                         scaler.unscale_(optimizer)
                     if plan.get('gradient_diagnostics'):
                         report['per_layer_preclip_norm'] = gradient_norms(model)
-                    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+                    # With a GradScaler a non-finite gradient is normal (its step is
+                    # skipped and the scale shrinks); raising here would crash the
+                    # run instead of letting AMP recover. Without a scaler (fp32/bf16)
+                    # keep the hard error.
+                    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.,
+                        error_if_nonfinite=scaler is None)
+                    finite = bool(torch.isfinite(norm))
                     if scaler is not None:
                         scaler.step(optimizer)
                         scaler.update()
                     else:
                         optimizer.step()
-                    if ema is not None:
+                    if ema is not None and finite:
                         ema.update()
+                    if not finite:
+                        report['skipped_optimizer_updates'] = report.get('skipped_optimizer_updates', 0)+1
                     accum_count = 0
                     report['optimizer_updates'] = report.get('optimizer_updates', 0)+1
                     count = max(loss_batches, 1)

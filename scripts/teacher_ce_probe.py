@@ -8,7 +8,6 @@ calibration: teacher-forced marginal vs target share, at T 1 and T .3. Windows w
       --protocol /data/evolve/teacher-panel.json --out probe/CAND.json [--baseline probe/r5.json]
 """
 import argparse
-from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -22,6 +21,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from beatfcn.events.canonical import TYPES  # noqa: E402
+from beatfcn.train.amp import cuda_amp  # noqa: E402
 from beatfcn.model.full_event_codec import FIELDS  # noqa: E402
 from beatfcn.train.audio_dependence import (FIELD_GROUPS, base_inputs, run_teacher_screen,  # noqa: E402
                                             teacher_target)
@@ -46,7 +46,7 @@ def kind_calibration(model, panel, protocol, *, device, batch_size=8, autocast=T
     """Phira kind tokens under teacher forcing: does the model's marginal match the target mix?"""
     vocab, device = model.vocab, torch.device(device)
     kinds = torch.as_tensor([vocab.token('kind', i) for i in range(len(TYPES))], device=device)
-    amp = torch.autocast('cuda', dtype=torch.bfloat16) if autocast and device.type == 'cuda' else nullcontext()
+    amp = cuda_amp(device, enabled=bool(autocast))
     windows = [w for w in protocol['windows'] if w['mode'] == 'phira']
     target = torch.zeros(len(TYPES))
     predicted = {t: torch.zeros(len(TYPES)) for t in CALIBRATION_T}

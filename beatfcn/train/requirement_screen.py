@@ -12,6 +12,7 @@ import torch
 from beatfcn.model.full_event_codec import encode_events, teacher_sequence
 from beatfcn.model.full_event_generate import generate_batch
 from beatfcn.model.full_event_model import event_loss
+from beatfcn.train.amp import cuda_amp
 from beatfcn.train.checkpoint_resume import file_sha
 from beatfcn.train.counterfactual_density import real_density_curve
 from beatfcn.train.density_curve import grid_density_curve
@@ -141,7 +142,7 @@ def run_requirement_screen(model,panel,protocol,*,checkpoint,plan_sha256,output,
     write_result(output,result)
     flags=[(module,module.training)for module in model.modules()]
     force_eager=torch.compiler.set_stance('force_eager')if compiled else nullcontext()
-    amp=torch.autocast('cuda',dtype=torch.bfloat16)if device.type=='cuda'else nullcontext()
+    amp=cuda_amp(device)
     cuda_devices=[device.index or 0]if device.type=='cuda'else []
     try:
         with torch.random.fork_rng(devices=cuda_devices),force_eager,torch.no_grad(),amp:

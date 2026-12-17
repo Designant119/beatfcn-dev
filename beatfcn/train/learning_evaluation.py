@@ -17,7 +17,6 @@ signatures; ``run_checkpoint_screen`` now uses the batched v2 engine and writes
 schema ``learning-watch-evaluation-v2`` (old dashboard keys are preserved).
 """
 from collections import Counter
-from contextlib import nullcontext
 from dataclasses import asdict
 import hashlib
 import inspect
@@ -32,6 +31,7 @@ import torch
 from beatfcn.model.full_event_codec import encode_events, teacher_sequence
 from beatfcn.model.full_event_generate import generate_batch
 from beatfcn.model.evaluation import score_events
+from beatfcn.train.amp import cuda_amp
 from beatfcn.train.audio_dependence import (base_inputs, find_donor, foreign_features, intervene,
     teacher_target, token_losses, val_candidates, validate_windows, _rank)
 from beatfcn.train.checkpoint_resume import file_sha
@@ -668,7 +668,7 @@ def teacher_ce_for_samples(model, panel, protocol, *, device, batch_size=8, dead
     """Joint teacher CE per free sample (real audio), for the legacy dashboard keys."""
     device = torch.device(device)
     vocab = getattr(model, 'vocab', None)
-    amp = torch.autocast('cuda', dtype=torch.bfloat16) if device.type == 'cuda' else nullcontext()
+    amp = cuda_amp(device)
     out = {}
     samples = protocol['samples']
     for first in range(0, len(samples), batch_size):

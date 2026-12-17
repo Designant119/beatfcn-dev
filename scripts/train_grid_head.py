@@ -71,7 +71,8 @@ def batch_frames(model, panel, table, indices, device, tap):
         rows.append(dict(inputs=inp, sequence=panel.sequence(i)))
     inputs, _ = collate(rows)
     inputs = {k: v.to(device) for k, v in inputs.items()}
-    with torch.no_grad(), torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=str(device).startswith('cuda')):
+    from beatfcn.train.amp import cuda_amp
+    with torch.no_grad(), cuda_amp(device):
         model.encode(inputs)
     feats = tap.value.float()
     T = feats.shape[1]
