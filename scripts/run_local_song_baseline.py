@@ -46,6 +46,37 @@ def write_json(path, value):
     tmp.replace(path)
 
 
+def portable_path(path):
+    """Repo-relative when inside the checkout, absolute otherwise.
+
+    Production plans write checkpoints/reports to /data/... outside the repo;
+    calling Path.relative_to(ROOT) there crashes right after saving the file.
+    """
+    path = Path(path)
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def existing_checkpoint_matches(path, updates, plan_sha256):
+    """True only for a readable dict checkpoint of exactly this step and plan."""
+    try:
+        saved = torch.load(path, map_location='cpu', weights_only=False)
+        return (isinstance(saved, dict) and saved.get('updates') == updates
+                and saved.get('plan_sha256') == plan_sha256)
+    except Exception:
+        return False
+
+
+def checkpoint_number(path):
+    """Numeric step for pruning, so step-10000 sorts after step-9000."""
+    try:
+        return int(Path(path).stem.rsplit('-', 1)[1])
+    except (ValueError, IndexError):
+        return -1
+
+
 def finite_or_none(value):
     """Report floats must be JSON-safe: GradScaler keeps training alive through an
     inf/nan loss, but allow_nan=False would crash save() on the raw value."""
@@ -413,22 +444,34 @@ def run(plan_path, resume=False, yield_after=None):
         path = ROOT/plan['checkpoint_dir']/f"step-{report['updates']:04d}.pt"
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
-            raise FileExistsError('Checkpoint already exists; inspect rather than overwrite')
-        temporary = path.with_suffix('.partial')
-        torch.save(dict(model={k: v.detach().cpu() for k, v in model.state_dict().items()},
-            optimizer=optimizer.state_dict(), config=asdict(model.c), vocabulary=asdict(vocab),
-            ema=ema.state_dict(model) if ema is not None else None, updates=report['updates'],
-            progress=report.copy(),
-            scaler=scaler.state_dict() if scaler is not None else None,
-            plan_sha256=report['plan_sha256'], cpu_rng=torch.get_rng_state(),
-            mps_rng=torch.mps.get_rng_state() if device == 'mps' else None,
-            cuda_rng=torch.cuda.get_rng_state_all() if device == 'cuda' else None), temporary)
-        temporary.replace(path)
-        report.update(checkpoint=str(path.relative_to(ROOT)), checkpoint_sha256=sha(path))
+            # Crash between writing the checkpoint and save('training') leaves a
+            # valid file on disk while the report still points at the previous
+            # step. Reuse it only when it is exactly this step/plan.
+            if not existing_checkpoint_matches(path, report['updates'], report['plan_sha256']):
+                raise FileExistsError('Existing checkpoint cannot be verified for this step/plan; inspect rather than overwrite')
+            path.with_suffix('.partial').unlink(missing_ok=True)
+            report.update(checkpoint=portable_path(path), checkpoint_sha256=sha(path))
+        else:
+            temporary = path.with_suffix('.partial')
+            torch.save(dict(model={k: v.detach().cpu() for k, v in model.state_dict().items()},
+                optimizer=optimizer.state_dict(), config=asdict(model.c), vocabulary=asdict(vocab),
+                ema=ema.state_dict(model) if ema is not None else None, updates=report['updates'],
+                progress=report.copy(),
+                scaler=scaler.state_dict() if scaler is not None else None,
+                plan_sha256=report['plan_sha256'], cpu_rng=torch.get_rng_state(),
+                mps_rng=torch.mps.get_rng_state() if device == 'mps' else None,
+                cuda_rng=torch.cuda.get_rng_state_all() if device == 'cuda' else None), temporary)
+            temporary.replace(path)
+            report.update(checkpoint=portable_path(path), checkpoint_sha256=sha(path))
+        # Persist the new checkpoint pointer before pruning the previous one,
+        # otherwise a crash between prune and the caller's save leaves the
+        # report pointing at a deleted file.
+        save('checkpoint')
         keep = int(plan.get('checkpoint_keep', 0))
         if keep > 0:
-            saved = sorted(path.parent.glob('step-*.pt'), key=lambda item: item.name)
-            for old in saved[:-keep]:
+            saved_files = sorted(path.parent.glob('step-*.pt'),
+                                 key=lambda item: (checkpoint_number(item), item.name))
+            for old in saved_files[:-keep]:
                 if old != path:
                     old.unlink(missing_ok=True)
 
@@ -446,9 +489,10 @@ def run(plan_path, resume=False, yield_after=None):
             config=asdict(model.c), vocabulary=asdict(vocab), ema=light_ema, updates=report['updates'],
             plan_sha256=report['plan_sha256']), temporary)
         temporary.replace(path)
-        report['light_checkpoint'] = str(path.relative_to(ROOT))
+        report['light_checkpoint'] = portable_path(path)
         keep = int(plan.get('light_checkpoint_keep', 2))
-        saved = sorted(path.parent.glob('light-step-*.pt'), key=lambda item: item.name)
+        saved = sorted(path.parent.glob('light-step-*.pt'),
+                       key=lambda item: (checkpoint_number(item), item.name))
         for old in saved[:-keep]:
             if old != path:
                 old.unlink(missing_ok=True)
@@ -523,6 +567,7 @@ def run(plan_path, resume=False, yield_after=None):
         model.train()
         save('heldout_teacher_diagnostic')
 
+    last_evaluated_step = None
     try:
         if not resume and not initial and not plan.get('resume_checkpoint'):
             save('actual_tensor_preflight')
@@ -580,7 +625,7 @@ def run(plan_path, resume=False, yield_after=None):
             return exposure_group_loss(model(inp, sequence), sequence, plan.get('loss'))
 
         def forward_loss(inp, sequence):
-            if autocast_dtype is not None:
+            if autocast_dtype is not None and torch.device(device).type == 'cuda':
                 with torch.autocast('cuda', dtype=autocast_dtype):
                     return objective(inp, sequence)
             return objective(inp, sequence)
@@ -919,6 +964,7 @@ def run(plan_path, resume=False, yield_after=None):
                     save('training')
                 if step in plan['checkpoints']:
                     evaluate()
+                    last_evaluated_step = step
                 if stepped and plan.get('requirement_eval'):
                     from beatfcn.train.periodic_requirements import requirement_due, evaluate_training_checkpoint
                     if requirement_due(report['optimizer_updates'], plan['requirement_eval']):
@@ -955,6 +1001,19 @@ def run(plan_path, resume=False, yield_after=None):
             gpu_stop.set()
             if resources is not None:
                 resources.close()
+        final_step = report['updates']
+        if final_step:
+            # The recipe's last eval/checkpoint cadence may land before the final
+            # optimizer update (e.g. 9600 steps with checkpoints up to 9000).
+            # Persist and evaluate the actual final model before marking complete.
+            final_name = f'step-{final_step:04d}.pt'
+            if not report.get('checkpoint') or not report['checkpoint'].endswith(final_name):
+                checkpoint()
+                save('training')
+            already_evaluated = any(point.get('step') == final_step
+                                    for point in report.get('curve', []))
+            if last_evaluated_step != final_step and not already_evaluated:
+                evaluate()
         model.eval()
         if plan.get('skip_generation'):
             del optimizer
@@ -977,7 +1036,7 @@ def run(plan_path, resume=False, yield_after=None):
         def progress(song):
             path = ROOT/plan['generation_dir']/(song['chart_id'].replace(':', '-')+'.json')
             write_json(path, song)
-            gen['song_files'][song['chart_id']] = str(path.relative_to(ROOT))
+            gen['song_files'][song['chart_id']] = portable_path(path)
             gen['song_progress'][song['chart_id']] = dict(complete=song['complete'], failure=song['failure'],
                 generated_notes=len(song['events']), completed_until_us=song['next_start_us'], duration_us=song['duration_us'])
             gen['completed_songs'] = sum(s['complete'] for s in gen['song_progress'].values())

@@ -33,6 +33,20 @@ class MarkerScopeTests(unittest.TestCase):
         self.assertEqual(set(loaded), {0})
         self.assertEqual(loaded[0]['manifest_sha256'], 'old-smoke-sha')
 
+    def test_completed_raw_or_mel_report_from_old_manifest_is_recomputed(self):
+        reports = self.root / 'full-database-v1' / 'reports'
+        reports.mkdir(parents=True)
+        destination = self.root / 'full-database-v1' / 'raw-content.jsonl'
+        destination.write_text('{}\n')
+        report = reports / 'raw-content-receipt-v1.json'
+        report.write_text(json.dumps({'manifest_sha256': 'old-smoke-sha', 'complete': True}))
+        self.assertIsNone(prepare.completed_report(report, destination, 'full-manifest-sha'))
+        # Same manifest but broken destination still raises.
+        report.write_text(json.dumps({'manifest_sha256': 'full-manifest-sha', 'complete': True,
+                                      'sha256': 'not-the-file'}))
+        with self.assertRaises(ValueError):
+            prepare.completed_report(report, destination, 'full-manifest-sha')
+
 
 class StaleTargetReceiptTests(unittest.TestCase):
     def setUp(self):

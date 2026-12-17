@@ -25,9 +25,14 @@ class ModeRatioWeightTests(unittest.TestCase):
         self.assertAlmostEqual(mix['exposure_fraction']['phira'], 0.75, delta=0.03)
         self.assertAlmostEqual(mix['exposure_fraction']['mania_4k'], 0.25, delta=0.03)
 
-    def test_single_mode_pool_gets_full_slots(self):
+    def test_single_mode_pool_rejects_explicit_ratio_that_needs_the_other_mode(self):
         records = make_records(20, 0)
-        weights = mode_ratio_weights(records, list(range(20)))
+        with self.assertRaisesRegex(ValueError, 'lacks'):
+            mode_ratio_weights(records, list(range(20)))
+
+    def test_zero_weight_mode_may_be_absent(self):
+        records = make_records(20, 0)
+        weights = mode_ratio_weights(records, list(range(20)), '1:0')
         self.assertEqual(weights, {'phira': 1.0})
 
     def test_invalid_ratios_rejected(self):

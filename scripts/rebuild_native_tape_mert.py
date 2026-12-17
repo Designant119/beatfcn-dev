@@ -49,6 +49,10 @@ def main():
     if args.core_us:
         os.environ['BEATFCN_CORE_US'] = str(args.core_us)
     source = json.loads(Path(args.tape).read_text())
+    if (not source.get('complete') or source.get('failures')
+            or source.get('missing_charts') or source.get('skipped')):
+        raise SystemExit('源 tape 不完整或有 failures/missing_charts/skipped，先修数据集再重建乐段版：'
+                         + args.tape)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     charts, skipped = [], []
@@ -100,7 +104,8 @@ def main():
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
         source_tape_sha256=sha(args.tape), canonical_receipt_sha256=None,
-        longest_request_us=longest_request_us, charts=charts, removals=[])
+        longest_request_us=longest_request_us, charts=charts, removals=[],
+        limit=source.get('limit'))
     (output/'tape.json').write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
     print(json.dumps(dict(charts=len(charts), requests=sum(len(c['requests']) for c in charts),
         skipped=len(skipped), output=str(output)), ensure_ascii=False))

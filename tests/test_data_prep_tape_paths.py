@@ -2,6 +2,7 @@
 
 这两处都会决定一份几 GB 的目录留不留，写错就是把好数据删了或者把成功的跑判成失败。
 """
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -75,7 +76,8 @@ class ResolveTapeTests(unittest.TestCase):
         path.write_text(json.dumps(payload))
 
     def test_phrase_tape_wins_after_base_was_deleted(self):
-        self.write(self.phrase / 'tape.json', {'complete': True, 'skipped': []})
+        self.write(self.phrase / 'tape.json', {'complete': True, 'skipped': [], 'limit': None,
+                                               'source_tape_sha256': 'a'*64, 'charts': []})
         self.assertEqual(self.resolve(self.base / 'tape.json'), self.phrase / 'tape.json')
 
     def test_base_tape_used_when_no_phrase_exists(self):
@@ -92,6 +94,75 @@ class ResolveTapeTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.resolve(self.base / 'tape.json')
 
+    def test_limited_smoke_phrase_tape_is_rejected_for_production(self):
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'limit': 1, 'charts': []})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+    def test_old_phrase_tape_without_limit_field_is_rejected(self):
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'source_tape_sha256': 'a'*64, 'charts': []})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+    def test_direct_phrase_path_checks_source_hash(self):
+        self.write(self.base / 'tape.json', {'complete': True, 'skipped': [], 'limit': None})
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'source_tape_sha256': 'not-current',
+                    'limit': None, 'charts': []})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.phrase / 'tape.json')
+
+    def test_direct_phrase_path_valid_full_tape_is_accepted(self):
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'source_tape_sha256': 'a'*64,
+                    'limit': None, 'charts': []})
+        self.assertEqual(self.resolve(self.phrase / 'tape.json'), self.phrase / 'tape.json')
+
+    def test_stale_phrase_tape_with_wrong_source_hash_is_rejected(self):
+        self.write(self.base / 'tape.json', {'complete': True, 'skipped': [], 'limit': None})
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'source_tape_sha256': 'not-current',
+                    'limit': None, 'charts': []})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+    def test_phrase_chart_set_mismatch_is_rejected_even_with_matching_sha(self):
+        base_payload = {'complete': True, 'skipped': [], 'limit': None,
+                        'charts': [{'chart_id': 'phira:1'}]}
+        self.write(self.base / 'tape.json', base_payload)
+        digest = hashlib.sha256((self.base / 'tape.json').read_bytes()).hexdigest()
+        self.write(self.phrase / 'tape.json',
+                   {'complete': True, 'skipped': [], 'source_tape_sha256': digest,
+                    'limit': None, 'charts': [{'chart_id': 'phira:2'}]})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+
+class ProductionInvariantTests(unittest.TestCase):
+    def test_explicit_empty_mel_stats_does_not_inherit_base_mel(self):
+        from scripts import build_l322m_production as prod
+        base = {'mel_normalization': {'path': '/data/mel.json'}}
+        self.assertIsNone(prod.select_mel_stats({'mel_stats': ''}, base))
+        self.assertEqual(prod.select_mel_stats({}, base), '/data/mel.json')
+
+    def test_final_plan_rejects_legacy_vocab_bf16_and_mel(self):
+        from scripts import build_l322m_production as prod
+        good = dict(data_contract_version=2,
+                    vocabulary={'relative_blocks': True, 'tail_query': True},
+                    mel_normalization='none', autocast='fp16')
+        prod.validate_production_invariants(good, autocast='fp16', uses_mel=False)
+        for key, value in (('vocabulary', {}),
+                           ('vocabulary', {'relative_blocks': True, 'tail_query': False}),
+                           ('autocast', 'bf16'),
+                           ('mel_normalization', {'path': '/data/mel.json'}),
+                           ('data_contract_version', 1),
+                           ('reference_intensity', {'source': 'audio'})):
+            broken = dict(good, **{key: value})
+            with self.assertRaises(SystemExit):
+                prod.validate_production_invariants(broken, autocast='fp16', uses_mel=False)
+
 
 class TapeBuildRemovalTests(unittest.TestCase):
     """A successful phrase rebuild may delete the fixed-grid tape; anything else must keep it."""
@@ -101,7 +172,8 @@ class TapeBuildRemovalTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.output = self.root / 'native-v2-tape'
         self.output.mkdir(parents=True)
-        (self.output / 'tape-limit1.json').write_text(json.dumps({'complete': True, 'charts': []}))
+        (self.output / 'tape-limit1.json').write_text(json.dumps(
+            {'complete': True, 'charts': [{'chart_id': 'phira:1'}]}))
         (self.output / 'keep-me.npz').write_bytes(b'x')
 
     def tearDown(self):
@@ -115,7 +187,8 @@ class TapeBuildRemovalTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0)
             phrase.mkdir(parents=True, exist_ok=True)
             (phrase / 'tape.json').write_text(json.dumps(
-                {'complete': phrase_complete, 'skipped': list(phrase_skipped), 'charts': []}))
+                {'complete': phrase_complete, 'skipped': list(phrase_skipped),
+                 'charts': [{'chart_id': 'phira:1'}]}))
             return SimpleNamespace(returncode=rebuild_code)
 
         original, tape.subprocess.run = tape.subprocess.run, fake_run
@@ -146,4 +219,35 @@ class TapeBuildRemovalTests(unittest.TestCase):
     def test_failed_rebuild_keeps_the_fixed_grid_tape(self):
         result = self.run_build(rebuild_code=1, phrase_skipped=[{'chart_id': 'x'}])
         self.assertEqual(result['returncode'], 1)
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+
+    def test_incomplete_base_tape_blocks_rebuild_and_keeps_base(self):
+        (self.output / 'tape-limit1.json').write_text(json.dumps(
+            {'complete': False, 'charts': [], 'failures': [{'reason': 'missing_chart'}]}))
+        result = self.run_build()
+        self.assertEqual(result['returncode'], 1)
+        self.assertFalse(result.get('base_removed'))
+        self.assertTrue((self.output / 'keep-me.npz').is_file())
+
+    def test_phrase_with_different_chart_set_does_not_delete_base(self):
+        phrase = Path(f'{self.output}-phrase')
+        result = None
+        original = tape.subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if 'scripts.build_full_native_tape' in cmd:
+                return SimpleNamespace(returncode=0)
+            phrase.mkdir(parents=True, exist_ok=True)
+            (phrase / 'tape.json').write_text(json.dumps(
+                {'complete': True, 'skipped': [], 'charts': [{'chart_id': 'phira:2'}]}))
+            return SimpleNamespace(returncode=0)
+
+        tape.subprocess.run = fake_run
+        try:
+            result = tape.build(data_root=str(self.root), targets_root=str(self.root / 'targets'),
+                                features_root=str(self.root / 'features'), output=str(self.output),
+                                workers=1, limit=1, repo=str(self.root))
+        finally:
+            tape.subprocess.run = original
+        self.assertFalse(result.get('base_removed'))
         self.assertTrue((self.output / 'keep-me.npz').is_file())

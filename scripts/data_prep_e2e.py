@@ -94,8 +94,10 @@ def main():
     if tape is None:
         raise SystemExit(f'tape 缺失：{root}/full-database-v1 下没有 native-v2-tape(-phrase)/tape*.json')
     manifest = json.loads(tape.read_text())
-    if not manifest.get('complete') or manifest.get('failures'):
-        raise SystemExit('tape 不完整或有失败项，看上面的输出')
+    if not manifest.get('complete') or manifest.get('failures') or manifest.get('missing_charts'):
+        raise SystemExit('tape 不完整或有失败/缺失项，看上面的输出')
+    if not manifest.get('charts'):
+        raise SystemExit('tape 的 charts 为空，拒绝判通过')
     skipped = manifest.get('skipped') or []
     if skipped:
         print(f'\n有 {len(skipped)} 首没切成，前 3 条：')

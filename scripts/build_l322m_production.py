@@ -22,6 +22,7 @@ import sys
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from beatfcn.data_prep.tape import resolve_tape, validate_tape_manifest
 from scripts import prepare_native_counterfactual_training as prep
 
 
@@ -29,23 +30,48 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def resolve_tape(path):
-    """训练要用 MERT 乐段版 tape：硬切版只是重建的原料，完整重建成功后会被删掉。
+def is_notalix_vocabulary(value):
+    return (isinstance(value, dict) and value.get('relative_blocks') is True
+            and value.get('tail_query') is True)
 
-    所以配置里写的哪怕还是 native-v2-tape/tape.json，也先看旁边的
-    native-v2-tape-phrase/tape.json；乐段版不完整就直接报错，不退回硬切版。
-    乐段版不存在（旧数据只有硬切版）才用配置的原路径。
-    """
-    path = Path(path)
-    phrase = path.parent.with_name(path.parent.name + '-phrase') / 'tape.json'
-    if not path.parent.name.endswith('-phrase') and phrase.is_file():
-        manifest = json.loads(phrase.read_text(encoding='utf-8'))
-        if not manifest.get('complete') or manifest.get('skipped'):
-            raise SystemExit('乐段版 tape 不完整（有 skipped 或未 complete）：%s；先修好再训练，别退回硬切版' % phrase)
-        return phrase
-    if not path.is_file():
-        raise SystemExit('tape 不存在：%s（也没有乐段版 %s）' % (path, phrase))
-    return path
+
+def validate_base_contract(base):
+    if base.get('data_contract_version') != 2:
+        raise SystemExit('生产 base_plan 必须是 data_contract_version=2，当前是 %r；'
+                         '旧模板不能拿来跑生产' % (base.get('data_contract_version'),))
+
+
+def validate_production_invariants(plan, *, autocast, uses_mel):
+    """Production plan must never silently inherit a non-notalix / bf16 / mel layout."""
+    if plan.get('data_contract_version') != 2:
+        raise SystemExit('生产 plan 的 data_contract_version 必须是 2')
+    if not is_notalix_vocabulary(plan.get('vocabulary')):
+        raise SystemExit('生产 plan 的 vocabulary 必须是 notalix 布局 '
+                         '{"relative_blocks": true, "tail_query": true}，'
+                         '当前是 %r' % (plan.get('vocabulary'),))
+    if uses_mel:
+        norm = plan.get('mel_normalization')
+        if not isinstance(norm, dict) or not norm.get('path'):
+            raise SystemExit('配方给了 mel_stats，但 plan 里没有 mel_normalization 字典')
+    elif plan.get('mel_normalization') != 'none':
+        raise SystemExit('生产配方 mel_stats 为空时必须 mel_normalization=none，当前是 %r'
+                         % (plan.get('mel_normalization'),))
+    if plan.get('autocast') != autocast:
+        raise SystemExit('plan.autocast=%r 与配方请求 %r 不一致' % (plan.get('autocast'), autocast))
+    for forbidden in ('reference_intensity', 'learning_eval', 'requirement_eval'):
+        if plan.get(forbidden):
+            raise SystemExit('生产 plan 不应继承旧 %s 字段；请在清理后再生成' % forbidden)
+
+
+def select_mel_stats(recipe, base):
+    """An explicit empty recipe mel_stats means none; only inherit when the key is absent."""
+    if 'mel_stats' in recipe:
+        return recipe['mel_stats'] or None
+    norm = base.get('mel_normalization')
+    return norm.get('path') if isinstance(norm, dict) else None
+
+
+
 
 
 def main():
@@ -58,6 +84,8 @@ def main():
     recipe_path = Path(args.recipe)
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
     base_path = Path(recipe['base_plan'])
+    if not base_path.is_absolute():
+        base_path = ROOT / base_path
     if not base_path.is_file():
         template = ROOT / 'plans' / 'base-plan-round5.json'
         if not template.is_file():
@@ -65,17 +93,30 @@ def main():
         print('base_plan %s 不存在，改用仓库里的结构模板 %s' % (base_path, template), flush=True)
         base_path = template
     base = json.loads(base_path.read_text(encoding='utf-8'))
+    validate_base_contract(base)
     tape = recipe.get('tape') or base.get('tape')
     mert = recipe.get('mert_features') or base.get('mert_features')
-    norm = base.get('mel_normalization')
-    base_mel = norm.get('path') if isinstance(norm, dict) else None
-    mel = recipe.get('mel_stats') or base_mel
+    mel = select_mel_stats(recipe, base)
     if not tape or not mert:
         raise SystemExit('recipe/base_plan 缺少 tape / mert_features')
+    vocab = recipe['vocabulary'] if 'vocabulary' in recipe else base.get('vocabulary')
+    if not is_notalix_vocabulary(vocab):
+        raise SystemExit('生产配方要求 notalix 词表 '
+                         '{"relative_blocks": true, "tail_query": true}，当前是 %r' % (vocab,))
+    mode_ratio = str(recipe.get('mode_ratio') or '3:1')
+    autocast = str(recipe.get('autocast') or 'fp16')
+    if autocast not in ('fp16', 'bf16'):
+        raise SystemExit('不支持的 autocast：%r' % (autocast,))
+    if not Path(tape).is_absolute():
+        tape = str(ROOT / tape)
     tape = resolve_tape(tape)
     print('使用 tape：%s' % tape, flush=True)
+    if not Path(mert).is_absolute():
+        mert = str(ROOT / mert)
     if not Path(mert).is_dir():
         raise SystemExit('MERT 特征目录不存在：%s' % mert)
+    if mel and not Path(mel).is_absolute():
+        mel = str(ROOT / mel)
     if mel and not Path(mel).is_file():
         raise SystemExit('mel statistics 不存在：%s（想不做 mel 归一化就把 recipe/base_plan 里的 mel 统计留空）' % mel)
 
@@ -114,19 +155,15 @@ def main():
         argv += ['--treatment-mix', json.dumps(recipe['treatment_mix'], ensure_ascii=False)]
     if recipe.get('condition_dropout') is not None:
         argv += ['--condition-dropout', json.dumps(recipe['condition_dropout'], ensure_ascii=False)]
-    if recipe.get('mode_ratio'):
-        argv += ['--mode-ratio', str(recipe['mode_ratio'])]
+    argv += ['--mode-ratio', mode_ratio]
     if mel:
         argv += ['--mel-stats', str(mel)]
     # Vocabulary layout lives in base_plan unless the recipe overrides it; prepare's
     # own --vocabulary default ({}) would otherwise silently downgrade the template's
     # notalix layout (relative_blocks/tail_query) to the legacy defaults.
-    vocab = recipe['vocabulary'] if 'vocabulary' in recipe else base.get('vocabulary')
-    if vocab is not None:
-        argv += ['--vocabulary', json.dumps(vocab, ensure_ascii=False)]
-    if recipe.get('autocast'):
-        # bf16 (default, Ampere+) or fp16 (V100/T4: no bf16 hardware; GradScaler is automatic).
-        argv += ['--autocast', str(recipe['autocast'])]
+    argv += ['--vocabulary', json.dumps(vocab, ensure_ascii=False)]
+    # bf16 (Ampere+) or fp16 (V100/T4: no bf16 hardware; GradScaler is automatic).
+    argv += ['--autocast', autocast]
     if recipe.get('health'):
         argv += ['--health', str(recipe['health'])]
     if recipe.get('features'):
@@ -137,10 +174,12 @@ def main():
     # 从0：base_plan 只贡献结构/字段，不允许继承任何旧权重或续跑状态。
     for key in ('initialize_from', 'resume_checkpoint', 'init_weights', 'round4', 'relaunch',
                 'context_training_source_plan', 'memory_probe', 'cuda_graph', 'compile_loss',
-                'grouped_max_tokens', 'efficiency_profile', 'yield_control_file'):
+                'grouped_max_tokens', 'efficiency_profile', 'yield_control_file',
+                'learning_eval', 'requirement_eval', 'reference_intensity'):
         plan.pop(key, None)
     plan['config']['grad_checkpointing'] = True
     plan['device'] = 'cuda'
+    plan['compile'] = bool(recipe.get('compile', False))
     plan['loader_workers'] = int(recipe.get('loader_workers', 4))
     plan['loader_prefetch'] = int(recipe.get('loader_prefetch', 2))
     plan['multiprocess_loader'] = True
@@ -153,6 +192,7 @@ def main():
     plan['production_recipe'] = str(recipe_path)
     plan['recipe_sha256'] = digest(recipe_path)
     plan.setdefault('code_sha256', {})[str(Path(__file__).relative_to(ROOT))] = digest(__file__)
+    validate_production_invariants(plan, autocast=autocast, uses_mel=bool(mel))
     plan_output.write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     print(json.dumps(dict(plan=str(plan_output), exposure=str(exposure),
                           optimizer_updates=plan['optimizer_updates'], steps=plan['steps'],

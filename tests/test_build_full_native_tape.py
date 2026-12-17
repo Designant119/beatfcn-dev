@@ -1,4 +1,6 @@
+import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,11 +27,11 @@ def chart(root, features, name, audio, split, mode='phira'):
 
 
 class FullNativeTapeTests(unittest.TestCase):
-    def run_builder(self, *extra):
+    def run_builder(self, *extra, check=True):
         return subprocess.run([sys.executable, '-m', 'scripts.build_full_native_tape',
             '--targets-root', str(self.targets), '--features-root', str(self.features),
             '--output', str(self.output), '--workers', '2', *extra],
-            cwd=ROOT, capture_output=True, text=True, check=True)
+            cwd=ROOT, capture_output=True, text=True, check=check)
 
     def test_parallel_resume_and_split_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -42,15 +44,130 @@ class FullNativeTapeTests(unittest.TestCase):
             self.run_builder('--limit', '1')
             self.assertFalse((self.output/'tape.json').exists())
             self.assertTrue((self.output/'tape-limit1.json').exists())
-            self.run_builder()
+            split_run = self.run_builder(check=False)
+            self.assertEqual(split_run.returncode, 1)
             tape = json.loads((self.output/'tape.json').read_text())
+            self.assertFalse(tape['complete'])
             self.assertEqual([c['chart_id'] for c in tape['charts']], ['phira:1', 'phira:2'])
             self.assertEqual(tape['skipped'][0]['reason'], 'audio_cross_split')
             first = (self.output/'phira-1-chart.json').stat().st_mtime_ns
-            self.run_builder()  # resume: verified sidecar is reused, not rewritten
+            self.run_builder(check=False)  # resume: verified sidecar is reused, not rewritten
             self.assertEqual((self.output/'phira-1-chart.json').stat().st_mtime_ns, first)
             again = json.loads((self.output/'tape.json').read_text())
             self.assertEqual(again['charts'], tape['charts'])
+
+    def test_sidecar_rebuilds_when_source_split_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            chart(self.targets, self.features, '1', 'a'*64, 'train')
+            self.run_builder()
+            sidecar = self.output/'phira-1-chart.json'
+            first = sidecar.stat().st_mtime_ns
+            self.assertEqual(json.loads((self.output/'tape.json').read_text())['charts'][0]['split'], 'train')
+            receipt_path = self.targets/'1'/'receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            receipt['split'] = 'val'
+            receipt_path.write_text(json.dumps(receipt))
+            self.run_builder()
+            self.assertNotEqual(sidecar.stat().st_mtime_ns, first)
+            self.assertEqual(json.loads((self.output/'tape.json').read_text())['charts'][0]['split'], 'val')
+
+    def test_stale_orphan_target_directory_is_ignored_using_manifest_and_canonical_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            audio = 'a'*64
+            canonical = tmp/'canon'/'phira'/'1.json'
+            canonical.parent.mkdir(parents=True)
+            canonical.write_text(json.dumps({'audio_sha256': audio, 'mode': 'phira'}))
+            current_sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
+            manifest = tmp/'charts.jsonl'
+            manifest.write_text(json.dumps({'chart_id': 'phira:1', 'status': 'parsed',
+                'split': 'train', 'audio_sha256': audio}) + '\n')
+            chart(self.targets, self.features, '1', audio, 'train')
+            old = self.targets/'000-old'
+            (self.targets/'1').rename(old)
+            new = self.targets/'zzz-new'
+            shutil.copytree(old, new)
+            receipt_path = new/'receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            receipt['canonical_sha256'] = current_sha
+            receipt_path.write_text(json.dumps(receipt))
+            # Old directory sorts first and has a different canonical sha; without
+            # filtering it would win the chart_id de-duplication below.
+            old_receipt = json.loads((old/'receipt.json').read_text())
+            old_receipt['canonical_sha256'] = 'c'*64
+            (old/'receipt.json').write_text(json.dumps(old_receipt))
+            self.run_builder('--manifest', str(manifest), '--canonical-root', str(tmp/'canon'))
+            tape = json.loads((self.output/'tape.json').read_text())
+            self.assertEqual(tape['charts'][0]['canonical_sha256'], current_sha)
+            self.assertEqual(tape['stale_targets'][0]['reason'], 'stale_canonical_sha')
+            self.assertEqual(tape['skipped'], [])
+            self.assertTrue(tape['complete'])
+            self.assertEqual(tape['missing_charts'], [])
+
+    def test_manifest_chart_with_only_stale_receipt_marks_tape_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            audio = 'a'*64
+            canonical = tmp/'canon'/'phira'/'1.json'
+            canonical.parent.mkdir(parents=True)
+            canonical.write_text(json.dumps({'audio_sha256': audio}))
+            manifest = tmp/'charts.jsonl'
+            rows = [
+                {'chart_id': 'phira:1', 'status': 'parsed', 'split': 'train', 'audio_sha256': audio},
+                {'chart_id': 'phira:2', 'status': 'parsed', 'split': 'val', 'audio_sha256': 'b'*64},
+            ]
+            manifest.write_text('\n'.join(json.dumps(row) for row in rows) + '\n')
+            chart(self.targets, self.features, '1', audio, 'train')  # wrong canonical sha c*64
+            build = self.run_builder('--manifest', str(manifest),
+                                     '--canonical-root', str(tmp/'canon'), check=False)
+            self.assertEqual(build.returncode, 1)
+            tape = json.loads((self.output/'tape.json').read_text())
+            self.assertFalse(tape['complete'])
+            self.assertEqual({row['chart_id'] for row in tape['missing_charts']},
+                             {'phira:1', 'phira:2'})
+            self.assertEqual(tape['charts'], [])
+
+    def test_old_sidecar_without_source_signature_is_rebuilt_and_upgraded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            chart(self.targets, self.features, '1', 'a'*64, 'train')
+            self.run_builder()
+            sidecar = self.output/'phira-1-chart.json'
+            payload = json.loads(sidecar.read_text())
+            payload.pop('source_signature')
+            sidecar.write_text(json.dumps(payload))
+            self.run_builder()
+            upgraded = json.loads(sidecar.read_text())
+            self.assertEqual(upgraded['source_signature']['build_contract'], 2)
+
+    def test_limit_with_stale_canonical_errors_out_instead_of_writing_empty_smoke(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            audio = 'a'*64
+            canonical = tmp/'canon'/'phira'/'1.json'
+            canonical.parent.mkdir(parents=True)
+            canonical.write_text(json.dumps({'audio_sha256': audio}))
+            manifest = tmp/'charts.jsonl'
+            manifest.write_text(json.dumps({'chart_id': 'phira:1', 'status': 'parsed',
+                'split': 'train', 'audio_sha256': audio}) + '\n')
+            chart(self.targets, self.features, '1', audio, 'train')  # wrong canonical sha
+            build = self.run_builder('--limit', '1', '--manifest', str(manifest),
+                                     '--canonical-root', str(tmp/'canon'), check=False)
+            self.assertEqual(build.returncode, 1)
+            tape = json.loads((self.output/'tape-limit1.json').read_text())
+            self.assertFalse(tape['complete'])
+            self.assertTrue(any(row.get('reason') == 'limit_not_met' for row in tape['failures']))
 
 
 if __name__ == '__main__':

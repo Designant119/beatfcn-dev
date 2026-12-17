@@ -1,4 +1,5 @@
 """合成小 tape 跑一遍生产 plan 生成：准入 JSON、3:1 配比、词表和 mel 开关都要真打通。"""
+import hashlib
 import json
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from beatfcn.audio.mert2 import REVISION
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc
 from beatfcn.train.event_density_drag_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
@@ -18,12 +20,23 @@ def make_features(features_root, audio, frames=450, samples=18 * 24000):
     folder = features_root / audio
     folder.mkdir(parents=True)
     rng = np.random.default_rng(7)
-    np.save(folder / 'L12.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
-    np.save(folder / 'L23.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
-    np.save(folder / 'times_s.npy', np.arange(frames) * .04 + .02)
-    np.save(folder / 'mel10_complete.npy', rng.normal(size=(frames * 4, 128)).astype(np.float16))
+    ids = np.arange(frames, dtype=np.int64) * 960
+    values = {
+        'L12.npy': rng.normal(size=(frames, 1024)).astype(np.float16),
+        'L23.npy': rng.normal(size=(frames, 1024)).astype(np.float16),
+        'times_s.npy': (ids + 360) / 24000,
+        'intervals_s.npy': np.stack((ids, np.minimum(ids + 960, samples)), axis=-1) / 24000,
+        'mel10_complete.npy': rng.normal(size=(frames * 4, 128)).astype(np.float16),
+    }
+    files = {}
+    for name, value in values.items():
+        np.save(folder / name, value, allow_pickle=False)
+        files[name] = dict(bytes=(folder / name).stat().st_size,
+            sha256=hashlib.sha256((folder / name).read_bytes()).hexdigest())
     (folder / 'receipt.json').write_text(json.dumps(
-        {'complete': True, 'metadata': {'real_samples': samples}}))
+        {'complete': True, 'audio_sha256': audio, 'decoded_samples': samples,
+         'frames': frames, 'metadata': {'revision': REVISION, 'real_samples': samples},
+         'files': files}))
 
 
 def add_chart(root, features_root, audio, mode, split, event, *, phira=False):
@@ -65,7 +78,7 @@ class SyntheticProductionPlanTests(unittest.TestCase):
                 'grad_checkpointing': True}}))
             plan_path = root / 'plan.json'
             exposure_path = root / 'exposure.json'
-            prep.main([
+            argv = [
                 '--tape', str(tape), '--mert-features', str(features_root),
                 '--scale-config', str(scale), '--name', 'synthetic',
                 '--optimizer-updates', '2', '--accum-steps', '4',
@@ -75,7 +88,8 @@ class SyntheticProductionPlanTests(unittest.TestCase):
                 '--validation-count', '1', '--autocast', 'fp16', '--warmup-updates', '1',
                 '--benchmark-every-updates', '0',
                 '--vocabulary', json.dumps({'relative_blocks': True, 'tail_query': True}),
-            ])
+            ]
+            prep.main(argv)
             plan = json.loads(plan_path.read_text())
             self.assertEqual(plan['autocast'], 'fp16')
             self.assertEqual(plan['mel_normalization'], 'none')
@@ -88,6 +102,38 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             self.assertEqual(plan['mode_weights'], {'mania_4k': 0.5, 'phira': 1.5})
             self.assertEqual(plan['counterfactual']['realized']['mode_mix']['target_fraction'],
                              {'mania_4k': 0.25, 'phira': 0.75})
+            # Omitting --vocabulary must inherit the base plan's notalix layout,
+            # not overwrite it with the legacy {} defaults.
+            inherited = list(argv)
+            index = inherited.index('--vocabulary')
+            del inherited[index:index + 2]
+            prep.main(inherited)
+            inherited_plan = json.loads(plan_path.read_text())
+            self.assertEqual(inherited_plan['vocabulary'],
+                             {'relative_blocks': True, 'tail_query': True})
+
+    def test_feature_admission_rejects_changed_or_missing_feature_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            features = Path(folder) / 'features'
+            features.mkdir()
+            audio = '4' * 64
+            make_features(features, audio)
+            self.assertEqual(prep.verify_feature_admission(features, [audio]), [])
+            (features / audio / 'L12.npy').write_bytes(b'corrupt')
+            errors = prep.verify_feature_admission(features, [audio])
+            self.assertEqual(len(errors), 1)
+            self.assertIn('feature', errors[0]['error'].lower())
+
+    def test_prepare_direct_entry_rejects_limited_smoke_tape(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tape = root / 'tape-limit1.json'
+            tape.write_text(json.dumps({'complete': True, 'failures': [], 'skipped': [],
+                                        'limit': 1, 'charts': []}))
+            with self.assertRaises(SystemExit):
+                prep.main(['--tape', str(tape), '--mert-features', str(root / 'features'),
+                           '--scale-config', str(ROOT / 'plans' / 'base-plan-round5.json'),
+                           '--exposure', str(root / 'e.json'), '--plan-output', str(root / 'p.json')])
 
 
 if __name__ == '__main__':

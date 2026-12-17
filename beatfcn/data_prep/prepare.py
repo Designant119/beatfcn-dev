@@ -343,7 +343,9 @@ def completed_report(report_path, destination, manifest_sha):
         return None
     value = json.loads(path.read_text())
     if value.get('manifest_sha256') != manifest_sha:
-        raise ValueError('Existing content report belongs to another manifest')
+        # Smoke -> full rerun on the same data root: the old completed report
+        # belongs to another manifest and must be recomputed, not fatal.
+        return None
     if not value.get('complete'):
         return None
     if not Path(destination).is_file() or digest(destination) != value.get('sha256'):
