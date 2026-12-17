@@ -79,18 +79,37 @@ def validate_local_source(path,expected_files=None):
     return str(folder.resolve())
 
 
+def resolve_dtype(device, dtype=None):
+    """bf16 on GPUs with native bf16 (Ampere+), fp16 on pre-Ampere CUDA cards
+    (V100 sm70 / T4 sm75 have no bf16 hardware), bf16 elsewhere. An explicit
+    torch.dtype or 'bf16'/'fp16' string overrides the automatic choice."""
+    if isinstance(dtype, str):
+        if dtype not in ('bf16', 'fp16'):
+            raise ValueError(f'Unknown MERT2 dtype {dtype!r}')
+        dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}[dtype]
+    if dtype is not None:
+        if dtype not in (torch.bfloat16, torch.float16):
+            raise ValueError('MERT2 dtype must be bfloat16 or float16')
+        return dtype
+    if (torch.device(device).type == 'cuda' and torch.cuda.is_available()
+            and not torch.cuda.is_bf16_supported()):
+        return torch.float16
+    return torch.bfloat16
+
+
 class FrozenMert2:
-    def __init__(self,device='cuda',spec=None,cache_dir=None,local_source=None):
+    def __init__(self,device='cuda',spec=None,cache_dir=None,local_source=None,dtype=None):
         from transformers import AutoModel
         self.spec=spec or Mert2Spec()
         self.device=device
         self.revision=REVISION
+        self.dtype=resolve_dtype(device,dtype)
         source=REPO if local_source is None else validate_local_source(local_source)
         model,loading=AutoModel.from_pretrained(source,
             revision=None if local_source is not None else REVISION,
             code_revision=None if local_source is not None else REVISION,
             trust_remote_code=True,attn_implementation='sdpa',cache_dir=cache_dir,
-            torch_dtype=torch.bfloat16,output_loading_info=True)
+            torch_dtype=self.dtype,output_loading_info=True)
         if any(loading.get(k) for k in ('missing_keys','unexpected_keys','mismatched_keys','error_msgs')):
             raise ValueError('Pinned checkpoint did not load exactly: '+str(loading))
         self.model=model.to(device).eval().requires_grad_(False)

@@ -398,7 +398,10 @@ def make_extractor(device, source):
     of scripts/cache_local_mert_features.py (CPU FP32 frontend, query-chunked SDPA, bf16 encoder on MPS)."""
     from beatfcn.audio.mert2 import FrozenMert2
     if device != 'mps':
-        return FrozenMert2(device=device, local_source=source), f'{device}_bf16'
+        import torch
+        encoder = FrozenMert2(device=device, local_source=source)
+        tag = 'bf16' if encoder.dtype == torch.bfloat16 else 'fp16'
+        return encoder, f'{device}_{tag}'
     from beatfcn.audio.local_mert import CpuMelTransfer, LocalFrozenMert2
     from beatfcn.audio.mert_attention import install_query_chunks
     base = FrozenMert2(device='cpu', local_source=source)  # pinned-identity load (validate_local_source)
@@ -418,10 +421,11 @@ def extractor_identity(extractor, backend, device, source_identity):
     except ImportError:
         transformers_version = None
     spec = getattr(extractor, 'spec', None) or Mert2Spec()
+    forward = 'bf16' if getattr(extractor, 'dtype', torch.bfloat16) == torch.bfloat16 else 'fp16'
     return dict(cls=f'{type(extractor).__module__}.{type(extractor).__qualname__}', backend=backend, device=device,
                 repo=REPO, revision=REVISION, spec=asdict(spec), sample_rate=SR, cell_samples=CELL_SAMPLES,
                 frame_clock='times_s = (k*960+360)/24000, intervals [k*960, min((k+1)*960, samples)]/24000',
-                dtype='float16 (bf16 forward)', mel='beatfcn.audio.local_mel_cache.complete_song_mel (fp16, '
+                dtype=f'float16 ({forward} forward)', mel='beatfcn.audio.local_mel_cache.complete_song_mel (fp16, '
                 '4 frames per 40 ms cell, complete zero-padded tail)', mel_recipe=PREPROCESS_RECIPE,
                 torch=torch.__version__, transformers=transformers_version, source=source_identity,
                 database=DATABASE_FEATURES)
