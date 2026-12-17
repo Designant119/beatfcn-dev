@@ -203,7 +203,8 @@ def feature_payloads(wave, encoder, *, mel=None, phase_callback=None):
     return features, mel, expected
 
 
-def commit_feature(audio, original, output_root, temporary_root, features, mel, expected):
+def commit_feature(audio, original, output_root, temporary_root, features, mel, expected,
+                   backend='cuda_bf16'):
     folder = Path(output_root) / 'features' / audio
     folder.mkdir(parents=True, exist_ok=True)
     values = {'L12.npy': features['layers'][0], 'L23.npy': features['layers'][1],
@@ -217,7 +218,7 @@ def commit_feature(audio, original, output_root, temporary_root, features, mel, 
             np.save(stream, np.ascontiguousarray(value), allow_pickle=False)
         temporary.replace(folder / name)
     result = dict(schema=SCHEMA, audio_sha256=audio, decoded_samples=features['metadata']['real_samples'],
-        frames=expected, metadata=features['metadata'], backend='cuda_bf16',
+        frames=expected, metadata=features['metadata'], backend=backend,
         files={name:dict(bytes=(folder/name).stat().st_size, sha256=digest(folder/name)) for name in values},
         optimizer_updates=0, wall_s=None, complete=True)
     write_json(folder / 'receipt.json', result)
