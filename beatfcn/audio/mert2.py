@@ -91,8 +91,8 @@ def resolve_dtype(device, dtype=None):
         if dtype not in (torch.bfloat16, torch.float16):
             raise ValueError('MERT2 dtype must be bfloat16 or float16')
         return dtype
-    if (torch.device(device).type == 'cuda' and torch.cuda.is_available()
-            and not torch.cuda.is_bf16_supported()):
+    from beatfcn.train.amp import gpu_supports_bf16
+    if torch.device(device).type == 'cuda' and not gpu_supports_bf16(device):
         return torch.float16
     return torch.bfloat16
 

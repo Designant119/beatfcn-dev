@@ -56,6 +56,43 @@ class FindTapeTests(unittest.TestCase):
         self.assertIsNone(find_tape(self.root, 0))
 
 
+class ResolveTapeTests(unittest.TestCase):
+    """生产配方入口：优先训练乐段版 tape，乐段版不完整就报错，绝不悄悄退回硬切版。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.base = self.root / 'full-database-v1' / 'native-v2-tape'
+        self.phrase = self.root / 'full-database-v1' / 'native-v2-tape-phrase'
+        from scripts.build_l322m_production import resolve_tape
+        self.resolve = resolve_tape
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, path, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload))
+
+    def test_phrase_tape_wins_after_base_was_deleted(self):
+        self.write(self.phrase / 'tape.json', {'complete': True, 'skipped': []})
+        self.assertEqual(self.resolve(self.base / 'tape.json'), self.phrase / 'tape.json')
+
+    def test_base_tape_used_when_no_phrase_exists(self):
+        self.write(self.base / 'tape.json', {'complete': True, 'skipped': []})
+        self.assertEqual(self.resolve(self.base / 'tape.json'), self.base / 'tape.json')
+
+    def test_incomplete_phrase_tape_is_an_error_not_a_fallback(self):
+        self.write(self.phrase / 'tape.json', {'complete': False, 'skipped': [{'chart_id': 'x'}]})
+        self.write(self.base / 'tape.json', {'complete': True, 'skipped': []})
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+    def test_missing_both_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self.resolve(self.base / 'tape.json')
+
+
 class TapeBuildRemovalTests(unittest.TestCase):
     """A successful phrase rebuild may delete the fixed-grid tape; anything else must keep it."""
 

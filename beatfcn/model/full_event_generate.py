@@ -32,7 +32,13 @@ def _autocast_context(device, autocast):
     dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(autocast)
     if dtype is None:
         raise ValueError(f'Unknown autocast {autocast!r}')
-    return torch.autocast(torch.device(device).type, dtype=dtype)
+    device_type = torch.device(device).type
+    if dtype is torch.bfloat16 and device_type == 'cuda':
+        from beatfcn.train.amp import gpu_supports_bf16
+        if not gpu_supports_bf16(device):
+            raise ValueError("autocast 'bf16' needs a GPU with native bf16 (compute capability >= 8.0, "
+                             "Ampere or newer); this card should use 'fp16' (e.g. V100/T4)")
+    return torch.autocast(device_type, dtype=dtype)
 
 
 def _decoding_rule(temperature, top_p):

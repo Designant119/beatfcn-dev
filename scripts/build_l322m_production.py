@@ -29,6 +29,25 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def resolve_tape(path):
+    """训练要用 MERT 乐段版 tape：硬切版只是重建的原料，完整重建成功后会被删掉。
+
+    所以配置里写的哪怕还是 native-v2-tape/tape.json，也先看旁边的
+    native-v2-tape-phrase/tape.json；乐段版不完整就直接报错，不退回硬切版。
+    乐段版不存在（旧数据只有硬切版）才用配置的原路径。
+    """
+    path = Path(path)
+    phrase = path.parent.with_name(path.parent.name + '-phrase') / 'tape.json'
+    if not path.parent.name.endswith('-phrase') and phrase.is_file():
+        manifest = json.loads(phrase.read_text(encoding='utf-8'))
+        if not manifest.get('complete') or manifest.get('skipped'):
+            raise SystemExit('乐段版 tape 不完整（有 skipped 或未 complete）：%s；先修好再训练，别退回硬切版' % phrase)
+        return phrase
+    if not path.is_file():
+        raise SystemExit('tape 不存在：%s（也没有乐段版 %s）' % (path, phrase))
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -47,14 +66,14 @@ def main():
     norm = base.get('mel_normalization')
     base_mel = norm.get('path') if isinstance(norm, dict) else None
     mel = recipe.get('mel_stats') or base_mel
-    if not tape or not mert or not mel:
-        raise SystemExit('recipe/base_plan 缺少 tape / mert_features / mel_stats')
-    if not Path(tape).exists():
-        raise SystemExit('tape 不存在：%s' % tape)
+    if not tape or not mert:
+        raise SystemExit('recipe/base_plan 缺少 tape / mert_features')
+    tape = resolve_tape(tape)
+    print('使用 tape：%s' % tape, flush=True)
     if not Path(mert).is_dir():
         raise SystemExit('MERT 特征目录不存在：%s' % mert)
-    if not Path(mel).is_file():
-        raise SystemExit('mel statistics 不存在：%s' % mel)
+    if mel and not Path(mel).is_file():
+        raise SystemExit('mel statistics 不存在：%s（想不做 mel 归一化就把 recipe/base_plan 里的 mel 统计留空）' % mel)
 
     plan_output = Path(args.plan_output or recipe['plan_output'])
     exposure = Path(args.exposure or recipe['exposure'])
@@ -66,7 +85,6 @@ def main():
     argv = [
         '--tape', str(tape),
         '--mert-features', str(mert),
-        '--mel-stats', str(mel),
         '--scale-config', str(scale),
         '--name', str(recipe.get('name') or 'l322m-production'),
         '--optimizer-updates', str(int(recipe.get('optimizer_updates', 2400))),
@@ -92,6 +110,8 @@ def main():
         argv += ['--treatment-mix', json.dumps(recipe['treatment_mix'], ensure_ascii=False)]
     if recipe.get('condition_dropout') is not None:
         argv += ['--condition-dropout', json.dumps(recipe['condition_dropout'], ensure_ascii=False)]
+    if mel:
+        argv += ['--mel-stats', str(mel)]
     if recipe.get('autocast'):
         # bf16 (default, Ampere+) or fp16 (V100/T4: no bf16 hardware; GradScaler is automatic).
         argv += ['--autocast', str(recipe['autocast'])]
