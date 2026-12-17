@@ -121,6 +121,38 @@ def every(updates, accum):
     return int(updates) * accum if updates else 0
 
 
+MODE_SLOTS = ('phira', 'mania_4k')
+
+
+def mode_ratio_weights(records, train, ratio='3:1'):
+    """把 phira:mania_4k 的槽位配比（默认 3:1）换算成 build_exposure 的 mode_weights。
+
+    训练一步固定 4 个请求槽位。直接按数据集里的请求数均匀抽，比例由语料大小决定；
+    这里按期望占比反推每首歌的重复权重，让 4 个槽位长期维持 3:1。
+    """
+    parts = str(ratio).replace(' ', '').split(':')
+    if len(parts) != 2:
+        raise ValueError('mode ratio must look like "3:1" (phira:mania_4k)')
+    try:
+        wanted = {mode: int(part) for mode, part in zip(MODE_SLOTS, parts)}
+    except ValueError:
+        raise ValueError('mode ratio counts must be integers')
+    counts = {}
+    for index in train:
+        mode = records[index]['mode']
+        if mode not in MODE_SLOTS:
+            raise ValueError(f'Unknown training mode {mode!r}; expected one of {MODE_SLOTS}')
+        counts[mode] = counts.get(mode, 0) + 1
+    if any(value < 0 for value in wanted.values()):
+        raise ValueError('mode ratio counts must be nonnegative')
+    present = {mode: wanted[mode] for mode in counts}
+    total = sum(present.values())
+    if total <= 0:
+        raise ValueError('mode ratio gives no slots to the modes present in the train pool')
+    n_total = sum(counts.values())
+    return {mode: present[mode] / total * n_total / counts[mode] for mode in sorted(counts)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--tape', required=True)
@@ -134,6 +166,8 @@ def main(argv=None):
     parser.add_argument('--steps', type=int, default=None,
                         help='legacy: exposure steps (must equal intended updates * accum)')
     parser.add_argument('--accum-steps', type=int, default=4)
+    parser.add_argument('--mode-ratio', default='3:1',
+                        help='training slot ratio phira:mania_4k (default 3:1)')
     parser.add_argument('--physical-microbatch', type=int, default=None,
                         help='default: 8 under the h100-v1 efficiency profile, else 4')
     parser.add_argument('--autocast', default='bf16', choices=('bf16', 'fp16'),
@@ -156,6 +190,8 @@ def main(argv=None):
                         help='JSON {all_probability,curve_probability,control_probability}')
     parser.add_argument('--curve-cell-us', type=int, default=DEFAULT_CURVE_CELL_US)
     parser.add_argument('--validation-count', type=int, default=200)
+    parser.add_argument('--cpu-threads', type=int, default=None,
+                        help='torch CPU threads stored in the plan (default: base plan value or 4)')
     parser.add_argument('--vocabulary', default=None, help='JSON EventVocabulary flags')
     parser.add_argument('--config-overrides', default=None, help='JSON merged into the scale config')
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
@@ -269,13 +305,64 @@ def main(argv=None):
     plan['validation_selection'] = validation_summary
     # The base plan's probe indices belong to another tape; probe this one.
     plan['tensor_probe_indices'] = [train[0], validation[0]]
+    if args.cpu_threads is not None:
+        plan['cpu_threads'] = int(args.cpu_threads)
+    elif not plan.get('cpu_threads'):
+        plan['cpu_threads'] = 4
+    # The old cloud-era health/feature admission JSONs have no producer in the
+    # local pipeline; check the current tape here and write the results next to
+    # the plan so the training entry point has real, fresh admissions to read.
+    plan_dir = Path(args.plan_output).parent
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    if not args.health:
+        import torch
+        from beatfcn.train.local_panel import collate
+        from beatfcn.train.local_request_panel import event_request
+        from beatfcn.train.exposure_loader import make_vocabulary, is_default_vocabulary, request_sequence
+        vocab = make_vocabulary(plan.get('vocabulary'))
+        probe_rows = []
+        for index in plan['tensor_probe_indices']:
+            row = panel.row(index)
+            if not is_default_vocabulary(vocab):
+                record = panel.records[index]
+                request = event_request(record['request'])
+                events = panel.targets(index)
+                row = dict(row, sequence=request_sequence(panel, index, request, vocab, events=events))
+            probe_rows.append(row)
+        probe_inputs, probe_sequence = collate(probe_rows)
+        tensors = {section: {name: dict(shape=list(value.shape), dtype=str(value.dtype))
+                             for name, value in values.items()}
+                   for section, values in (('inputs', probe_inputs), ('sequence', probe_sequence))}
+        finite = {section: {name: bool((not torch.is_floating_point(value))
+                    or bool(torch.isfinite(value).all())) for name, value in values.items()}
+                  for section, values in (('inputs', probe_inputs), ('sequence', probe_sequence))}
+        passed = all(all(checks.values()) for checks in finite.values())
+        health_path = plan_dir / f'{args.name}-health.json'
+        health_path.write_text(json.dumps(dict(passed=passed, finite=finite, tensors=tensors,
+            indices=list(plan['tensor_probe_indices']),
+            scope='native tape probe rows checked while freezing the plan'),
+            ensure_ascii=False, indent=1)+'\n')
+        if not passed:
+            raise ValueError('Health admission failed on probe rows; see '+str(health_path))
+        plan['health'] = key(health_path)
+    if not args.features:
+        feature_path = plan_dir / f'{args.name}-features.json'
+        songs = sorted({row['audio_sha256'] for row in panel.records})
+        feature_path.write_text(json.dumps(dict(complete=True, songs=len(songs),
+            records=len(panel.records),
+            scope='every tape song has a complete receipt; panel construction rejected missing receipts'),
+            ensure_ascii=False, indent=1)+'\n')
+        plan['features'] = key(feature_path)
     pool = hashlib.sha256(json.dumps(panel.records, sort_keys=True,
         separators=(',', ':')).encode()).hexdigest()
     song_chunk = int(args.song_chunk if args.song_chunk is not None
                      else (plan['physical_microbatch_requests'] if args.efficiency_profile == 'h100-v1' else 1))
+    weights = mode_ratio_weights(panel.records, train, args.mode_ratio)
     exposure = build_exposure(train, steps=steps, seed=seed, mix=mix, dropout=dropout,
                               pool_identity=pool, song_of={i: panel.records[i]['audio_sha256'] for i in train},
-                              song_chunk=song_chunk, unconditional_native=args.unconditional_native)
+                              song_chunk=song_chunk, unconditional_native=args.unconditional_native,
+                              mode_weights=weights, mode_of={i: panel.records[i]['mode'] for i in train})
+    plan['mode_weights'] = exposure['mode_weights']
     plan['exposure_song_chunk'] = song_chunk
     summary = exposure_summary(exposure)
     exposure_path = Path(args.exposure)

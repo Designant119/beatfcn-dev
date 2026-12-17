@@ -92,22 +92,23 @@ def prepare_chart(row, canonical, output_root, *, canonical_sha256=None):
     receipt = folder / 'receipt.json'
     if receipt.exists():
         prior = json.loads(receipt.read_text())
-        expected_shift = model_shift_us(row, True) if row.get('offset_decision') else 0
-        identity_matches = (
-            prior['canonical_sha256'] == source_sha and prior['rule'] == RULE
-            and prior.get('chart_id') == row.get('chart_id')
-            and prior.get('audio_sha256') == row.get('audio_sha256')
-            and prior.get('split') == row.get('split')
-            and prior.get('statistics', {}).get('model_shift_us') == expected_shift)
-        if not identity_matches:
+        if (prior.get('canonical_sha256') != source_sha or prior.get('chart_id') != row.get('chart_id')
+                or prior.get('audio_sha256') != row.get('audio_sha256')):
             raise ValueError('Existing target receipt belongs to another contract or manifest row')
-        if set(prior['files']) != {'native.npy', 'filtered.npy', 'removed_drag.npy'}:
-            raise ValueError('Existing target receipt has an incomplete file closure')
-        for name, info in prior['files'].items():
-            path = folder / name
-            if not path.is_file() or path.stat().st_size != info['bytes'] or digest(path) != info['sha256']:
-                raise ValueError('Previously committed target changed')
-        return prior
+        expected_shift = model_shift_us(row, True) if row.get('offset_decision') else 0
+        same_target = (prior.get('rule') == RULE and prior.get('split') == row.get('split')
+                       and prior.get('statistics', {}).get('model_shift_us') == expected_shift)
+        if same_target:
+            if set(prior['files']) != {'native.npy', 'filtered.npy', 'removed_drag.npy'}:
+                raise ValueError('Existing target receipt has an incomplete file closure')
+            for name, info in prior['files'].items():
+                path = folder / name
+                if not path.is_file() or path.stat().st_size != info['bytes'] or digest(path) != info['sha256']:
+                    raise ValueError('Previously committed target changed')
+            return prior
+        # Same canonical chart but the manifest changed the split or the fitted
+        # clock offset (e.g. small-scale smoke manifest -> full manifest): this
+        # receipt is derived data, so rebake the arrays below instead of failing.
     raw, clean, removed, stats = event_arrays(document, row)
     folder.mkdir(parents=True, exist_ok=True)
     for name, value in [('native.npy', raw), ('filtered.npy', clean), ('removed_drag.npy', removed)]:

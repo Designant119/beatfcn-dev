@@ -58,7 +58,10 @@ def main():
         for attempt in range(retries + 1):
             try:
                 dur = duration(args.features_root, chart['audio_sha256'])
-                events = events_from(str(Path(args.tape).parent / chart['target_path']), chart['mode'])
+                raw_target = Path(chart['target_path'])
+                if not raw_target.is_absolute():
+                    raw_target = Path(args.tape).parent / raw_target
+                events = events_from(str(raw_target), chart['mode'])
                 bounds = ()
                 phrase_mode = args.phrase_bounds
                 if phrase_mode == 'auto':

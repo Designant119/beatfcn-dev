@@ -98,13 +98,21 @@ def marker_path(batch):
     return Path(ROOT) / REMOTE_ROOT / 'batches' / f'{batch:04d}.json'
 
 
-def load_markers():
+def load_markers(manifest_sha=None):
+    """Load completed target batches belonging to this manifest.
+
+    A prior small-scale run leaves batch markers under the same data root; when
+    the full manifest is built its SHA differs, and those stale markers must not
+    be compared against the new batch layout.
+    """
     root = Path(ROOT) / REMOTE_ROOT / 'batches'
     if not root.exists():
         return {}
     result = {}
     for path in root.glob('*.json'):
         value = json.loads(path.read_text())
+        if manifest_sha is not None and value.get('manifest_sha256') != manifest_sha:
+            continue
         result[value['batch']] = value
     return result
 
@@ -168,7 +176,7 @@ def prepare_targets(run_id, contract_json):
     rows = contract_rows(contract)
     manifest_sha = hashlib.sha256(rooted(contract['manifest']).read_bytes()).hexdigest()
     batches = [rows[index:index + BATCH_SIZE] for index in range(0, len(rows), BATCH_SIZE)]
-    markers = load_markers()
+    markers = load_markers(manifest_sha)
     if not set(markers).issubset(set(range(len(batches)))):
         raise ValueError('Existing target markers contain out-of-range batches')
     row_by_id = {row['chart_id']: row for row in rows}

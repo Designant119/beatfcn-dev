@@ -59,7 +59,11 @@ def main():
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
     base_path = Path(recipe['base_plan'])
     if not base_path.is_file():
-        raise SystemExit('生产配方需要 base_plan（结构模板）：%s' % base_path)
+        template = ROOT / 'plans' / 'base-plan-round5.json'
+        if not template.is_file():
+            raise SystemExit('生产配方需要 base_plan（结构模板）：%s' % base_path)
+        print('base_plan %s 不存在，改用仓库里的结构模板 %s' % (base_path, template), flush=True)
+        base_path = template
     base = json.loads(base_path.read_text(encoding='utf-8'))
     tape = recipe.get('tape') or base.get('tape')
     mert = recipe.get('mert_features') or base.get('mert_features')
@@ -110,8 +114,16 @@ def main():
         argv += ['--treatment-mix', json.dumps(recipe['treatment_mix'], ensure_ascii=False)]
     if recipe.get('condition_dropout') is not None:
         argv += ['--condition-dropout', json.dumps(recipe['condition_dropout'], ensure_ascii=False)]
+    if recipe.get('mode_ratio'):
+        argv += ['--mode-ratio', str(recipe['mode_ratio'])]
     if mel:
         argv += ['--mel-stats', str(mel)]
+    # Vocabulary layout lives in base_plan unless the recipe overrides it; prepare's
+    # own --vocabulary default ({}) would otherwise silently downgrade the template's
+    # notalix layout (relative_blocks/tail_query) to the legacy defaults.
+    vocab = recipe['vocabulary'] if 'vocabulary' in recipe else base.get('vocabulary')
+    if vocab is not None:
+        argv += ['--vocabulary', json.dumps(vocab, ensure_ascii=False)]
     if recipe.get('autocast'):
         # bf16 (default, Ampere+) or fp16 (V100/T4: no bf16 hardware; GradScaler is automatic).
         argv += ['--autocast', str(recipe['autocast'])]

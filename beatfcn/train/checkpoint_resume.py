@@ -10,7 +10,7 @@ from beatfcn.model.full_event_model import FullEventConfig
 
 SCIENTIFIC_FIELDS = (
     'data_contract_version', 'seed', 'config', 'tape', 'mert_features', 'features',
-    'exposure', 'steps', 'accum_steps',
+    'exposure', 'steps', 'accum_steps', 'autocast',
     'learning_rate', 'optimizer', 'learning_rate_schedule', 'loss',
     'mel_normalization', 'inputs_sha256', 'counterfactual_rates',
     'counterfactual_cell_us', 'counterfactual_relative',
