@@ -20,10 +20,36 @@ from beatfcn.train.event_density_drag_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {index: name for index, name in enumerate(TYPES)}
+BUILD_CONTRACT_VERSION = 2
 
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+REQUEST_CODE_SHA = sha(Path(__file__).with_name('prepare_local_request_tape.py'))
+
+
+def source_signature(folder, receipt, *, features_receipt_sha256):
+    """Identity of everything a chart's requests were derived from.
+
+    Sidecars only validated the output files they wrote themselves; after a
+    smoke->full rerun the target receipt can change split/shift (or point to a
+    different canonical) while old outputs still hash fine. Also bind to the
+    features receipt (duration source), current rule id and request builder.
+    """
+    filtered = Path(folder) / 'filtered.npy'
+    actual = sha(filtered)
+    recorded = receipt.get('files', {}).get('filtered.npy', {}).get('sha256')
+    if recorded is not None and recorded != actual:
+        raise ValueError('filtered.npy changed from its source receipt')
+    return dict(build_contract=BUILD_CONTRACT_VERSION,
+        canonical_sha256=receipt.get('canonical_sha256'),
+        split=receipt.get('split'), rule=receipt.get('rule'),
+        rule_id=RULE['id'], request_code_sha256=REQUEST_CODE_SHA,
+        features_receipt_sha256=features_receipt_sha256,
+        model_shift_us=receipt.get('statistics', {}).get('model_shift_us'),
+        filtered_sha256=actual)
 
 
 def chart_events(path, mode):
@@ -47,12 +73,16 @@ def build_chart(job):
     stem = chart_id.replace(':', '-')
     tp, kp = Path(output)/f'{stem}-targets.npz', Path(output)/f'{stem}-tokens.npy'
     sidecar = Path(output)/f'{stem}-chart.json'
-    if sidecar.is_file() and tp.is_file() and kp.is_file():
-        chart = json.loads(sidecar.read_text())
-        chart['component'] = chart.get('component') or f'a:{audio}'
-        if chart.get('target_sha256') == sha(tp) and chart.get('token_sha256') == sha(kp):
-            return chart
     try:
+        features_receipt = Path(features_root)/audio/'receipt.json'
+        signature = source_signature(folder, receipt,
+            features_receipt_sha256=sha(features_receipt))
+        if sidecar.is_file() and tp.is_file() and kp.is_file():
+            chart = json.loads(sidecar.read_text())
+            chart['component'] = chart.get('component') or f'a:{audio}'
+            if (chart.get('source_signature') == signature
+                    and chart.get('target_sha256') == sha(tp) and chart.get('token_sha256') == sha(kp)):
+                return chart
         raw = chart_events(Path(folder)/'filtered.npy', mode)
         # Same millisecond model view and lossless rule as the 580-chart tape
         # (scripts/prepare_native_training_tape.py): quantize, reject collisions.
@@ -70,7 +100,8 @@ def build_chart(job):
             audio_sha256=audio, canonical_sha256=receipt['canonical_sha256'],
             model_rhythm_sha256=receipt.get('model_rhythm_sha256'),
             duration_us=duration, target_path=str(tp), token_path=str(kp),
-            target_sha256=sha(tp), token_sha256=sha(kp), requests=rows)
+            target_sha256=sha(tp), token_sha256=sha(kp),
+            source_signature=signature, requests=rows)
         temporary = sidecar.with_suffix('.tmp')
         temporary.write_text(json.dumps(chart, ensure_ascii=False))
         temporary.replace(sidecar)
@@ -91,35 +122,90 @@ def main():
     parser.add_argument('--limit', type=int, default=0)
     parser.add_argument('--workers', type=int, default=os.cpu_count() or 1)
     parser.add_argument('--io-threads', type=int, default=32)
+    parser.add_argument('--manifest', default=None,
+                        help='current manifest/charts.jsonl; rejects stale target receipts from old manifests')
+    parser.add_argument('--canonical-root', default=None,
+                        help='canon/ root used to verify each target receipt canonical_sha256 against the current file')
     args = parser.parse_args()
     root = Path(args.targets_root)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    jobs, seen, splits, skipped = [], set(), {}, []
+    jobs, seen, splits, skipped, stale_targets, failures = [], set(), {}, [], [], []
     if not root.is_dir():
         raise SystemExit(f'targets 目录不存在：{root}（先跑 prepare --stage targets）')
+    manifest_rows = None
+    if args.manifest:
+        manifest_path = Path(args.manifest)
+        if not manifest_path.is_file():
+            raise SystemExit(f'manifest 不存在：{manifest_path}（先跑 ingest）')
+        manifest_rows = {}
+        for line in manifest_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get('status') == 'parsed':
+                if row['chart_id'] in manifest_rows:
+                    raise SystemExit('manifest contains duplicate chart_id: ' + row['chart_id'])
+                manifest_rows[row['chart_id']] = row
+    canonical_root = Path(args.canonical_root) if args.canonical_root else None
+    if manifest_rows is not None and canonical_root is None:
+        inferred = Path(args.manifest).resolve().parent.parent / 'canon'
+        if inferred.is_dir():
+            canonical_root = inferred
+        else:
+            raise SystemExit('--manifest 需要同时提供 --canonical-root（也未能从 manifest 推导出 canon/ 目录）')
+    elif canonical_root is not None and manifest_rows is None:
+        raise SystemExit('--canonical-root 必须与 --manifest 一起使用')
     folders = sorted(root.iterdir())
 
     def read_receipt(folder):
         # Network-volume metadata reads dominate; done concurrently, decided serially.
         try:
             if not (folder/'filtered.npy').is_file():
-                return folder, None, None
-            return folder, json.loads((folder/'receipt.json').read_text()), None
+                return folder, None, None, None
+            receipt = json.loads((folder/'receipt.json').read_text())
         except FileNotFoundError:
-            return folder, None, None
+            return folder, None, None, None
         except Exception as exc:
-            return folder, None, f'{type(exc).__name__}: {exc}'
+            return folder, None, f'{type(exc).__name__}: {exc}', None
+        if manifest_rows is not None:
+            row = manifest_rows.get(receipt.get('chart_id'))
+            if row is None:
+                return folder, None, None, dict(reason='stale_not_in_manifest',
+                    chart_id=receipt.get('chart_id'))
+            if (receipt.get('split') != row.get('split')
+                    or receipt.get('audio_sha256') != row.get('audio_sha256')):
+                return folder, None, None, dict(reason='stale_manifest_mismatch',
+                    chart_id=receipt.get('chart_id'))
+            if canonical_root is not None:
+                try:
+                    source, native = str(receipt['chart_id']).split(':', 1)
+                    canonical = canonical_root / source / (native + '.json')
+                    if not canonical.is_file():
+                        return folder, None, None, dict(reason='stale_canonical_missing',
+                            chart_id=receipt.get('chart_id'))
+                    if receipt.get('canonical_sha256') != sha(canonical):
+                        return folder, None, None, dict(reason='stale_canonical_sha',
+                            chart_id=receipt.get('chart_id'))
+                except Exception as exc:
+                    return folder, None, None, dict(
+                        reason=f'stale_canonical_error:{type(exc).__name__}: {exc}',
+                        chart_id=receipt.get('chart_id'))
+        return folder, receipt, None, None
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=args.io_threads) as io:
         receipts = list(io.map(read_receipt, folders))
     print(json.dumps(dict(phase='receipts', folders=len(folders),
-                          readable=sum(r is not None for _, r, _ in receipts))), flush=True)
+                          readable=sum(r is not None for _, r, _, _ in receipts))), flush=True)
     # Cheap serial decisions: identity, de-duplication and audio-level split checks.
-    for folder, receipt, error in receipts:
+    valid_receipt_ids = set()
+    for folder, receipt, error, stale in receipts:
         if error:
-            skipped.append(dict(folder=str(folder), reason=error))
+            failures.append(dict(folder=str(folder), reason=error, stage='receipt'))
+            continue
+        if stale:
+            stale_targets.append(dict(folder=str(folder), **stale))
             continue
         if receipt is None:
             continue
@@ -127,6 +213,7 @@ def main():
         if chart_id in seen:
             continue
         seen.add(chart_id)
+        valid_receipt_ids.add(chart_id)
         if audio in splits and splits[audio] != receipt['split']:
             skipped.append(dict(chart_id=chart_id, reason='audio_cross_split'))
             continue
@@ -134,18 +221,28 @@ def main():
         jobs.append((str(folder), receipt, args.features_root, str(output)))
         if args.limit and len(jobs) >= args.limit:
             break
+    missing_charts = []
+    if manifest_rows is not None and not args.limit:
+        missing_charts = [dict(chart_id=chart_id, reason='no_valid_target_receipt')
+                          for chart_id in sorted(set(manifest_rows) - valid_receipt_ids)]
+        failures.extend(missing_charts)
+    if args.limit and len(jobs) < args.limit:
+        failures.append(dict(reason='limit_not_met', requested=args.limit, selected=len(jobs)))
     started, charts = time.monotonic(), []
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         for index, result in enumerate(pool.map(build_chart, jobs, chunksize=8)):
             if result.get('failure'):
-                skipped.append(result)
+                failures.append(result)
             else:
                 charts.append(result)
             if index % 500 == 0:
                 print(json.dumps(dict(done=index+1, of=len(jobs), charts=len(charts),
-                    skipped=len(skipped), elapsed_s=round(time.monotonic()-started, 1))), flush=True)
+                    skipped=len(skipped), failures=len(failures),
+                    elapsed_s=round(time.monotonic()-started, 1))), flush=True)
     charts.sort(key=lambda c: c['chart_id'])
-    tape = dict(complete=True, failures=[], skipped=skipped,
+    tape = dict(complete=not failures and not skipped, failures=failures,
+        missing_charts=missing_charts, skipped=skipped,
+        stale_targets=stale_targets,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
         source_tape_sha256=None, canonical_receipt_sha256=None,
         charts=charts, removals=[], limit=args.limit or None,
@@ -155,7 +252,11 @@ def main():
     temporary.write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
     temporary.replace(output/name)
     print(json.dumps(dict(charts=len(charts), requests=sum(len(c['requests']) for c in charts),
-        skipped=len(skipped), complete=tape['complete'], output=str(output/name)), ensure_ascii=False))
+        skipped=len(skipped), stale=len(stale_targets), missing=len(missing_charts),
+        failures=len(failures), complete=tape['complete'], output=str(output/name)),
+        ensure_ascii=False))
+    if not tape['complete']:
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

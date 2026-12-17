@@ -19,6 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from beatfcn.data_prep.tape import resolve_tape
 from beatfcn.train.counterfactual_exposure import (DEFAULT_CONDITION_DROPOUT,
     DEFAULT_CURVE_CELL_US, DEFAULT_TREATMENT_MIX, build_exposure, exposure_summary,
     normalize_dropout, normalize_mix, select_validation)
@@ -145,12 +146,54 @@ def mode_ratio_weights(records, train, ratio='3:1'):
         counts[mode] = counts.get(mode, 0) + 1
     if any(value < 0 for value in wanted.values()):
         raise ValueError('mode ratio counts must be nonnegative')
-    present = {mode: wanted[mode] for mode in counts}
-    total = sum(present.values())
+    missing = [mode for mode in MODE_SLOTS if wanted[mode] > 0 and mode not in counts]
+    if missing:
+        raise ValueError(f'train pool lacks {missing}, required by explicit mode ratio {ratio!r}; '
+                         'refusing to silently degenerate the production mix')
+    total = sum(wanted[mode] for mode in counts)
     if total <= 0:
         raise ValueError('mode ratio gives no slots to the modes present in the train pool')
     n_total = sum(counts.values())
-    return {mode: present[mode] / total * n_total / counts[mode] for mode in sorted(counts)}
+    return {mode: wanted[mode] / total * n_total / counts[mode] for mode in sorted(counts)}
+
+
+def verify_feature_admission(features_root, audios):
+    """Reopen every tape song's feature folder with the full extract contract.
+
+    A receipt alone is not evidence: the receipt closure, file hashes, shapes,
+    dtypes, finiteness and physical clocks are all checked before admitting
+    a production plan. Returns a list of {audio_sha256, error}.
+    """
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from beatfcn.audio.mert2 import REVISION
+    from beatfcn.data_prep.contract import verify_feature_folder
+    root = Path(features_root)
+    root = root if root.is_absolute() else ROOT / root
+
+    def check(audio):
+        folder = root / audio
+        try:
+            receipt = json.loads((folder / 'receipt.json').read_text())
+            decoded = receipt.get('decoded_samples')
+            if type(decoded) is not int or decoded <= 0:
+                raise ValueError('receipt lacks positive decoded_samples')
+            verify_feature_folder(folder,
+                dict(audio_sha256=audio, expected_mel_frames=4 * (decoded // 960)), REVISION)
+            return audio, None
+        except Exception as exc:
+            return audio, f'{type(exc).__name__}: {exc}'
+
+    workers = min(16, max(1, os.cpu_count() or 4))
+    failures = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for checked, (audio, error) in enumerate(pool.map(check, audios), 1):
+            if error:
+                failures.append(dict(audio_sha256=audio, error=error))
+            if checked % 500 == 0 or checked == len(audios):
+                print(json.dumps(dict(phase='feature_admission', checked=checked,
+                    songs=len(audios), failed=len(failures))), flush=True)
+    return failures
 
 
 def main(argv=None):
@@ -212,6 +255,10 @@ def main(argv=None):
     parser.add_argument('--health', default=None, help='health admission JSON with passed=true (default: base plan)')
     parser.add_argument('--features', default=None, help='feature admission JSON (default: base plan)')
     args = parser.parse_args(argv)
+    tape_arg = Path(args.tape)
+    if not tape_arg.is_absolute():
+        tape_arg = ROOT / tape_arg
+    tape_path = resolve_tape(tape_arg)
     updates, steps = budget(args)
     accum = int(args.accum_steps)
     warmup = (min(500, max(1, round(.05 * updates))) if args.warmup_updates is None
@@ -223,6 +270,10 @@ def main(argv=None):
     vocabulary = parse_json(args.vocabulary, {})
     base_path = Path(args.base_plan) if args.base_plan else REPORT/'probe-plan.json'
     base = copy.deepcopy(json.loads(base_path.read_text()))
+    if args.vocabulary is None:
+        # Honor the base plan's vocabulary layout when no explicit override was
+        # passed; coercing to {} silently disables relative_blocks/tail_query.
+        vocabulary = copy.deepcopy(base.get('vocabulary') or {})
     scale = json.loads((ROOT/args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))
     loss = dict(type_weight=.1, z_weight=1e-4,
@@ -233,7 +284,7 @@ def main(argv=None):
     loss.update(parse_json(args.loss_overrides, {}))
     plan = copy.deepcopy(base)
     seed = int(plan.get('seed', 0) if args.seed is None else args.seed)
-    plan.update(id=args.name, tape=args.tape, mert_features=args.mert_features,
+    plan.update(id=args.name, tape=str(tape_path), mert_features=args.mert_features,
         steps=steps, optimizer_updates=updates, seed=seed, device='cuda', autocast=args.autocast,
         config=config, vocabulary=vocabulary,
         physical_microbatch_requests=int(args.physical_microbatch if args.physical_microbatch is not None
@@ -287,9 +338,10 @@ def main(argv=None):
         plan.pop('ema', None)
     if config.get('onset_head'):
         plan['onset_supervision'] = dict(scope=args.onset_scope)
-    for stale in ('intensity', 'input_shapes', 'sequence_buckets', 'cuda_graph'):
+    for stale in ('intensity', 'reference_intensity', 'input_shapes', 'sequence_buckets',
+                  'cuda_graph', 'learning_eval', 'requirement_eval'):
         plan.pop(stale, None)
-    bench, bench_reason = benchmark_settings(args, args.tape, ema=bool(args.ema_decay))
+    bench, bench_reason = benchmark_settings(args, str(tape_path), ema=bool(args.ema_decay))
     plan.pop('benchmark_v2', None); plan.pop('benchmark_v2_disabled_reason', None)
     if bench is not None:
         plan['benchmark_v2'] = bench
@@ -305,6 +357,8 @@ def main(argv=None):
     plan['validation_selection'] = validation_summary
     # The base plan's probe indices belong to another tape; probe this one.
     plan['tensor_probe_indices'] = [train[0], validation[0]]
+    # Fail fast on a missing 3:1 mode before spending minutes verifying features.
+    weights = mode_ratio_weights(panel.records, train, args.mode_ratio)
     if args.cpu_threads is not None:
         plan['cpu_threads'] = int(args.cpu_threads)
     elif not plan.get('cpu_threads'):
@@ -345,19 +399,44 @@ def main(argv=None):
         if not passed:
             raise ValueError('Health admission failed on probe rows; see '+str(health_path))
         plan['health'] = key(health_path)
-    if not args.features:
-        feature_path = plan_dir / f'{args.name}-features.json'
-        songs = sorted({row['audio_sha256'] for row in panel.records})
-        feature_path.write_text(json.dumps(dict(complete=True, songs=len(songs),
-            records=len(panel.records),
-            scope='every tape song has a complete receipt; panel construction rejected missing receipts'),
-            ensure_ascii=False, indent=1)+'\n')
+    # Full file-level verification always runs, even if an old --features admission
+    # was supplied; a legacy JSON only proved "receipt exists", not file integrity.
+    feature_path = plan_dir / f'{args.name}-features.json'
+    songs = sorted({row['audio_sha256'] for row in panel.records})
+    feature_errors = verify_feature_admission(args.mert_features, songs)
+    missing_audio = sorted(set(getattr(panel, 'missing_audio', set())))
+    failed_audio = {item['audio_sha256'] for item in feature_errors}
+    for audio in missing_audio:
+        if audio not in failed_audio:
+            feature_errors.append(dict(audio_sha256=audio, error='missing MERT receipt'))
+            failed_audio.add(audio)
+    feature_ok = not feature_errors
+    feature_path.write_text(json.dumps(dict(complete=feature_ok, songs=len(songs),
+        records=len(panel.records), verified_songs=len(songs) - len(failed_audio),
+        error_count=len(feature_errors), missing_audio=len(missing_audio),
+        errors=feature_errors[:50],
+        scope='every tape song verified: receipt closure, file sha256, shapes, dtypes, finite clocks'),
+        ensure_ascii=False, indent=1)+'\n')
+    if not feature_ok:
+        raise ValueError(f'{len(feature_errors)} feature folders failed admission; '
+                         f'first={feature_errors[0]}; see {feature_path}')
+    if args.features:
+        supplied_path = Path(args.features)
+        supplied_path = supplied_path if supplied_path.is_absolute() else ROOT / supplied_path
+        supplied = json.loads(supplied_path.read_text())
+        if not (supplied.get('complete') is True and supplied.get('errors') == []
+                and supplied.get('error_count', 0) == 0
+                and supplied.get('songs') == len(songs)
+                and supplied.get('verified_songs') == len(songs)):
+            raise ValueError('--features admission is legacy or incomplete; drop --features '
+                             'and let prepare regenerate the verified admission file')
+        plan['features'] = args.features
+    else:
         plan['features'] = key(feature_path)
     pool = hashlib.sha256(json.dumps(panel.records, sort_keys=True,
         separators=(',', ':')).encode()).hexdigest()
     song_chunk = int(args.song_chunk if args.song_chunk is not None
                      else (plan['physical_microbatch_requests'] if args.efficiency_profile == 'h100-v1' else 1))
-    weights = mode_ratio_weights(panel.records, train, args.mode_ratio)
     exposure = build_exposure(train, steps=steps, seed=seed, mix=mix, dropout=dropout,
                               pool_identity=pool, song_of={i: panel.records[i]['audio_sha256'] for i in train},
                               song_chunk=song_chunk, unconditional_native=args.unconditional_native,
@@ -377,7 +456,7 @@ def main(argv=None):
         realized=summary)
     plan['budget_note'] = (f'{updates} optimizer updates x accum {accum} = {steps} exposure steps; '
                            'cosine LR over optimizer updates; first_token_weight=1 (5 clipped 84% of updates)')
-    inputs = [Path(args.tape), exposure_path]
+    inputs = [Path(tape_path), exposure_path]
     if args.mel_stats:
         inputs.append(Path(args.mel_stats))
     inputs = [path if path.is_absolute() else ROOT/path for path in inputs]

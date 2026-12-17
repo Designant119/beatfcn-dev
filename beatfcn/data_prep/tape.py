@@ -3,12 +3,79 @@
 The Modal app only wrapped ``scripts.build_full_native_tape`` in a CPU
 container. Locally there is nothing to wrap: call the CLI with absolute paths.
 """
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def validate_tape_manifest(manifest, label, *, require_limit_key=False):
+    """Reject incomplete, skipped, or limited tapes before production training.
+
+    Phrase tapes written before the ``limit`` field existed cannot prove they
+    are not a smoke subset; require the explicit key for those.
+    """
+    if require_limit_key and 'limit' not in manifest:
+        raise SystemExit('乐段版 tape 缺少 limit 字段（旧版产物），无法确认不是 smoke；'
+                         '请重跑 data_prep tape：%s' % (label,))
+    if not manifest.get('complete') or manifest.get('failures'):
+        raise SystemExit('tape 不完整或有失败项：%s' % (label,))
+    if manifest.get('skipped'):
+        raise SystemExit('tape 有 skipped 谱面，先修好再训练：%s' % (label,))
+    if manifest.get('limit'):
+        raise SystemExit('tape 是限额 smoke（limit=%s），不能拿来跑生产全量：%s'
+                         % (manifest['limit'], label))
+
+
+def resolve_tape(path):
+    """训练要用 MERT 乐段版 tape：硬切版只是重建的原料，完整重建成功后会被删掉。
+
+    配置写硬切路径时优先用旁边的 -phrase/tape.json；直接写乐段路径也做同样
+    的完整性与来源校验。乐段版不完整就报错，不退回硬切版。旧数据只有硬切
+    版时才用原路径。
+    """
+    path = Path(path)
+    phrase_suffix = '-phrase'
+    if path.parent.name.endswith(phrase_suffix):
+        base = path.parent.with_name(path.parent.name[:-len(phrase_suffix)]) / 'tape.json'
+        return _validate_phrase_tape(path, base)
+    phrase = path.parent.with_name(path.parent.name + phrase_suffix) / 'tape.json'
+    if phrase.is_file():
+        return _validate_phrase_tape(phrase, path)
+    if not path.is_file():
+        raise SystemExit('tape 不存在：%s（也没有乐段版 %s）' % (path, phrase))
+    validate_tape_manifest(json.loads(path.read_text(encoding='utf-8')), path)
+    return path
+
+
+def _validate_phrase_tape(phrase, base):
+    if not phrase.is_file():
+        raise SystemExit('乐段版 tape 不存在：%s' % (phrase,))
+    manifest = json.loads(phrase.read_text(encoding='utf-8'))
+    validate_tape_manifest(manifest, phrase, require_limit_key=True)
+    source_sha = manifest.get('source_tape_sha256')
+    if not source_sha:
+        raise SystemExit('乐段版 tape 缺少 source_tape_sha256，无法验证来源；'
+                         '请重跑 data_prep tape：%s' % (phrase,))
+    if base.is_file():
+        base_manifest = json.loads(base.read_text(encoding='utf-8'))
+        validate_tape_manifest(base_manifest, base)
+        base_ids = {chart.get('chart_id') for chart in base_manifest.get('charts', [])}
+        phrase_ids = {chart.get('chart_id') for chart in manifest.get('charts', [])}
+        if not phrase_ids or base_ids != phrase_ids:
+            raise SystemExit('乐段版 tape 与硬切 tape 的谱面集合不一致（旧产物或漏谱面），'
+                             '请重跑 data_prep tape：%s' % (phrase,))
+        if digest(base) != source_sha:
+            raise SystemExit('乐段版 tape 与当前硬切 tape 的 SHA 不一致（旧产物），'
+                             '请重跑 data_prep tape：%s' % (phrase,))
+    return phrase
 
 
 def build(data_root='/data', targets_root=None, features_root=None, output=None,
@@ -29,6 +96,14 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
            '--output', output, '--workers', str(workers)]
     if limit:
         cmd += ['--limit', str(limit)]
+    manifest = Path(data_root) / 'manifest' / 'charts.jsonl'
+    if manifest.is_file():
+        # Reject stale target receipts left by an earlier smoke manifest whose
+        # canonical sha / split no longer matches the current dataset.
+        cmd += ['--manifest', str(manifest)]
+        canonical_root = Path(data_root) / 'canon'
+        if canonical_root.is_dir():
+            cmd += ['--canonical-root', str(canonical_root)]
     env = dict(os.environ, PYTHONPATH=repo)
     if os.environ.get('PYTHONPATH'):
         env['PYTHONPATH'] += os.pathsep + os.environ['PYTHONPATH']
@@ -39,6 +114,12 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
         return result
     tape_json = Path(output)/('tape.json' if not limit else f'tape-limit{limit}.json')
     if not tape_json.is_file():
+        return result
+    base_manifest = json.loads(tape_json.read_text(encoding='utf-8'))
+    if (not base_manifest.get('complete') or base_manifest.get('failures')
+            or base_manifest.get('missing_charts') or base_manifest.get('skipped')):
+        result['returncode'] = 1
+        result['failure'] = 'base tape is incomplete'
         return result
     phrase_output = f'{output}-phrase'
     # ``build_full_native_tape`` takes the ``features`` folder itself;
@@ -52,7 +133,11 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
     phrase_tape = Path(phrase_output)/'tape.json'
     if proc.returncode == 0 and phrase_tape.is_file() and not keep_base:
         rebuilt = json.loads(phrase_tape.read_text())
-        if rebuilt.get('complete') and not rebuilt.get('skipped'):
+        base_ids = {c.get('chart_id') for c in base_manifest.get('charts', [])}
+        phrase_ids = {c.get('chart_id') for c in rebuilt.get('charts', [])}
+        if (rebuilt.get('complete') and not rebuilt.get('skipped')
+                and not rebuilt.get('failures')
+                and base_ids and base_ids == phrase_ids):
             # The fixed-grid tape was only the phrase rebuild's source; keeping it
             # next to a complete phrase tape just doubles the disk for nothing.
             shutil.rmtree(Path(output), ignore_errors=True)
