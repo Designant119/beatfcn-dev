@@ -92,6 +92,9 @@ def main():
         argv += ['--treatment-mix', json.dumps(recipe['treatment_mix'], ensure_ascii=False)]
     if recipe.get('condition_dropout') is not None:
         argv += ['--condition-dropout', json.dumps(recipe['condition_dropout'], ensure_ascii=False)]
+    if recipe.get('autocast'):
+        # bf16 (default, Ampere+) or fp16 (V100/T4: no bf16 hardware; GradScaler is automatic).
+        argv += ['--autocast', str(recipe['autocast'])]
     if recipe.get('health'):
         argv += ['--health', str(recipe['health'])]
     if recipe.get('features'):

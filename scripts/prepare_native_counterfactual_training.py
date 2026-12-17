@@ -135,6 +135,8 @@ def main(argv=None):
     parser.add_argument('--accum-steps', type=int, default=4)
     parser.add_argument('--physical-microbatch', type=int, default=None,
                         help='default: 8 under the h100-v1 efficiency profile, else 4')
+    parser.add_argument('--autocast', default='bf16', choices=('bf16', 'fp16'),
+                        help='mixed-precision dtype for the forward pass: bf16 (default; Ampere+) or fp16 (V100/T4, comes with GradScaler)')
     parser.add_argument('--song-chunk', type=int, default=None,
                         help='adjacent same-song windows per epoch (default: physical microbatch under h100-v1)')
     parser.add_argument('--unconditional-native', action='store_true',
@@ -195,7 +197,7 @@ def main(argv=None):
     plan = copy.deepcopy(base)
     seed = int(plan.get('seed', 0) if args.seed is None else args.seed)
     plan.update(id=args.name, tape=args.tape, mert_features=args.mert_features,
-        steps=steps, optimizer_updates=updates, seed=seed, device='cuda', autocast='bf16',
+        steps=steps, optimizer_updates=updates, seed=seed, device='cuda', autocast=args.autocast,
         config=config, vocabulary=vocabulary,
         physical_microbatch_requests=int(args.physical_microbatch if args.physical_microbatch is not None
                                          else (8 if args.efficiency_profile == 'h100-v1' else 4)),

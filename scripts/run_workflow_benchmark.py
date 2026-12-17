@@ -2198,7 +2198,7 @@ def run_main():
                    'score later with --score-from')
     p.add_argument('--resume', action='store_true', help='continue in the same --out-dir: pairs in samples.jsonl that '
                    'finished are kept, wall-limit failures are decoded again (same draws)')
-    p.add_argument('--autocast', choices=('bf16',), help='decode under bf16 autocast (default fp32; not bit-identical)')
+    p.add_argument('--autocast', choices=('bf16', 'fp16'), help='decode under bf16/fp16 autocast (default fp32; not bit-identical; fp16 is for pre-Ampere GPUs such as V100/T4)')
     p.add_argument('--compile-decode', action='store_true', help='torch.compile the decode step (replaces CUDA graphs)')
     p.add_argument('--consensus-votes', type=int, help='samples an onset cluster needs in the consensus readouts '
                    '(default ceil(N/2))')

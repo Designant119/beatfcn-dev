@@ -167,7 +167,7 @@ def main(argv=None):
     p.add_argument('--arm-wall-s', type=float, default=60.)
     p.add_argument('--temperature', default='1')
     p.add_argument('--token-cap', type=int, default=4096)
-    p.add_argument('--autocast', choices=('bf16',))
+    p.add_argument('--autocast', choices=('bf16', 'fp16'))
     p.add_argument('--compile-decode', action='store_true')
     p.add_argument('--json', type=Path)
     a = p.parse_args(argv)
