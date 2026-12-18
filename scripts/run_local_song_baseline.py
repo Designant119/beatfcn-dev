@@ -133,9 +133,23 @@ def finite_or_none(value):
 
 def run(plan_path, resume=False, yield_after=None):
     plan = json.loads(plan_path.read_text())
+    continuation_modes = [key for key in ('resume_checkpoint', 'initialize_from', 'stage_from')
+                          if plan.get(key)]
+    if len(continuation_modes) > 1:
+        raise ValueError('Plan mixes incompatible continuation modes: '+', '.join(continuation_modes))
+    if plan.get('stage_from') and plan.get('init_weights'):
+        raise ValueError('Plan cannot combine stage_from with init_weights')
     output = ROOT/plan['output']
     if output.exists() and not resume:
         raise FileExistsError('Existing run requires inspected terminal state and explicit --resume')
+    prior_report = None
+    if plan.get('stage_from') and resume and output.exists():
+        prior_report = json.loads(output.read_text())
+    has_stage_progress = bool(prior_report and prior_report.get('checkpoint')
+                              and int(prior_report.get('updates', 0)) > 0)
+    # Without a stage-2 checkpoint there is nothing to resume inside this stage:
+    # --resume restarts the current stage from the parent stage's checkpoint.
+    fresh_stage_start = bool(plan.get('stage_from') and not (resume and has_stage_progress))
     for path, expected in plan['inputs_sha256'].items():
         if sha(ROOT/path) != expected:
             raise ValueError('Frozen baseline input changed: '+path)
@@ -199,8 +213,8 @@ def run(plan_path, resume=False, yield_after=None):
             raise ValueError('multiprocess_loader workers require an explicit cuda device; use loader_workers=0 locally')
         from beatfcn.train.exposure_loader import build_exposure_loader
         loader_start = 0
-        if resume:
-            loader_start = int(json.loads(output.read_text())['updates'])
+        if resume and not fresh_stage_start:
+            loader_start = int((prior_report or json.loads(output.read_text()))['updates'])
         elif plan.get('resume_checkpoint'):
             loader_start = int(plan['resume_checkpoint']['updates'])
         elif plan.get('initialize_from'):
@@ -230,6 +244,10 @@ def run(plan_path, resume=False, yield_after=None):
     if plan.get('resume_checkpoint'):
         from beatfcn.train.checkpoint_resume import load_resume
         continuation = load_resume(ROOT, plan)
+    stage_state = None
+    if plan.get('stage_from') and fresh_stage_start:
+        from beatfcn.train.checkpoint_resume import load_stage
+        stage_state = load_stage(ROOT, plan)
     model = FullEventModel(FullEventConfig(**plan['config']), vocab).to(device)
     autocast_dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(plan.get('autocast'))
     if autocast_dtype == torch.bfloat16 and torch.device(device).type == 'cuda':
@@ -334,6 +352,44 @@ def run(plan_path, resume=False, yield_after=None):
             optimizer_step_max=max(slot_steps), first_next_exposure=report['updates']+1)
         print(json.dumps(dict(phase='checkpoint_restored', **report['continuation'])), flush=True)
         del continuation
+    if stage_state is not None:
+        model.load_state_dict(stage_state['model'], strict=True)
+        optimizer.load_state_dict(stage_state['optimizer'])
+        if plan.get('ema'):
+            if not stage_state.get('ema'):
+                raise ValueError('Stage plan enables EMA but source checkpoint has no EMA state')
+            ema_state, ema_strict = stage_state['ema'], True
+        if scaler is not None:
+            if stage_state.get('scaler') is None:
+                raise ValueError('Stage continuation lacks GradScaler state')
+            scaler.load_state_dict(stage_state['scaler'])
+        torch.set_rng_state(stage_state['cpu_rng'])
+        if device == 'cuda':
+            if stage_state.get('cuda_rng') is None:
+                raise ValueError('Stage checkpoint lacks CUDA RNG state')
+            torch.cuda.set_rng_state_all(stage_state['cuda_rng'])
+        elif device == 'mps' and stage_state.get('mps_rng') is not None:
+            torch.mps.set_rng_state(stage_state['mps_rng'])
+        slot_steps = [float(state['step']) for state in optimizer.state.values() if 'step' in state]
+        progress = stage_state.get('progress') or {}
+        carried = ['model', 'optimizer'] + (['ema'] if plan.get('ema') else [])
+        carried += (['scaler'] if scaler is not None else []) + ['rng']
+        report['stage_from'] = dict(
+            source=plan['stage_from'], parent_updates=stage_state['updates'],
+            parent_optimizer_updates=progress.get('optimizer_updates'),
+            first_exposure_step=1, carried=carried,
+            reset=['updates', 'optimizer_updates', 'requests', 'valid_tokens', 'curve',
+                   'tensor_stats', 'learning_rate_schedule', 'validation_panel', 'exposure'],
+            optimizer_slots=len(slot_steps),
+            optimizer_step_min=min(slot_steps) if slot_steps else None,
+            optimizer_step_max=max(slot_steps) if slot_steps else None)
+        if resume and prior_report is not None:
+            report['stage_restart'] = dict(previous_phase=prior_report.get('phase'),
+                previous_updates=prior_report.get('updates'),
+                previous_error=prior_report.get('error'))
+        print(json.dumps(dict(phase='stage_checkpoint_restored', **report['stage_from']),
+                         ensure_ascii=False), flush=True)
+        del stage_state
     initial = plan.get('initialize_from')
     if initial and not resume:
         saved = torch.load(ROOT/initial['checkpoint'], map_location='cpu', weights_only=False)
@@ -363,7 +419,7 @@ def run(plan_path, resume=False, yield_after=None):
                 report['requests'] += 1; report['valid_tokens'] += row['tokens']
                 for field, key in [('song_exposure', row['component']), ('mode_exposure', row['mode'])]:
                     report[field][key] = report[field].get(key, 0)+1
-    if resume:
+    if resume and not fresh_stage_start:
         report = json.loads(output.read_text())
         if report['plan_sha256'] != sha(plan_path) or report.get('complete') or report.get('error'):
             raise ValueError('Run is complete, failed, or has another identity')
@@ -627,7 +683,16 @@ def run(plan_path, resume=False, yield_after=None):
 
     last_evaluated_step = None
     try:
-        if not resume and not initial and not plan.get('resume_checkpoint'):
+        if fresh_stage_start:
+            save('actual_tensor_preflight')
+            for index in plan['tensor_probe_indices']:
+                row = panel_row(index)
+                report['tensor_stats'].append(dict(index=index,
+                    tensors={section: {k: tensor_health(v) for k, v in values.items()} for section, values in row.items()}))
+            if not plan.get('skip_initial_eval'):
+                evaluate()
+            save('stage_transition_initialized')
+        elif not resume and not initial and not plan.get('resume_checkpoint'):
             save('actual_tensor_preflight')
             for index in plan['tensor_probe_indices']:
                 row = panel_row(index)

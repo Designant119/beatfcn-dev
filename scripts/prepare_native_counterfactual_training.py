@@ -17,17 +17,22 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from beatfcn.data_prep.tape import resolve_tape
+from beatfcn.train.checkpoint_resume import validate_stage_parent
 from beatfcn.train.counterfactual_exposure import (DEFAULT_CONDITION_DROPOUT,
-    DEFAULT_CURVE_CELL_US, DEFAULT_TREATMENT_MIX, build_exposure, exposure_summary,
-    normalize_dropout, normalize_mix, select_validation)
+    DEFAULT_CURVE_CELL_US, DEFAULT_TREATMENT_MIX, FORMAT as EXPOSURE_FORMAT,
+    build_exposure, exposure_summary, normalize_dropout, normalize_mix, select_validation)
 from beatfcn.train.training_panel import build_training_panel
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT/'reports/data-contract-v2-final'
+CONDITION_SOURCE = ('own actual (edited) target: 2 s achieved-density curve + '
+                    'recomputed 8x6 controls')
 CODE = ('scripts/run_local_song_baseline.py', 'scripts/prepare_native_counterfactual_training.py',
+        'beatfcn/train/checkpoint_resume.py',
         'beatfcn/train/exposure_loader.py', 'beatfcn/train/counterfactual_density.py',
         'beatfcn/train/counterfactual_exposure.py', 'beatfcn/train/ema.py',
         'beatfcn/train/local_panel.py', 'beatfcn/train/density_curve.py',
@@ -37,7 +42,11 @@ CODE = ('scripts/run_local_song_baseline.py', 'scripts/prepare_native_counterfac
 
 
 def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(8*2**20), b''):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def key(path):
@@ -220,6 +229,10 @@ def main(argv=None):
     parser.add_argument('--unconditional-native', action='store_true',
                         help='samples with all conditions dropped always use the native human target')
     parser.add_argument('--init-weights', default=None, help="file with a 'model' state dict to start from (fresh optimizer)")
+    parser.add_argument('--stage-from-plan', default=None,
+                        help='parent stage plan JSON for a dataset-switching continuation')
+    parser.add_argument('--stage-from-checkpoint', default=None,
+                        help='full step-*.pt checkpoint from the parent stage')
     parser.add_argument('--efficiency-profile', default='h100-v1', choices=('h100-v1', 'none'),
                         help='h100-v1 keeps the measured 600M-run throughput settings')
     parser.add_argument('--warmup-updates', type=int, default=None,
@@ -255,6 +268,35 @@ def main(argv=None):
     parser.add_argument('--health', default=None, help='health admission JSON with passed=true (default: base plan)')
     parser.add_argument('--features', default=None, help='feature admission JSON (default: base plan)')
     args = parser.parse_args(argv)
+    stage_args = (args.stage_from_plan is not None, args.stage_from_checkpoint is not None)
+    if any(stage_args) and not all(stage_args):
+        parser.error('--stage-from-plan and --stage-from-checkpoint must be given together')
+    if all(stage_args) and args.init_weights:
+        parser.error('--init-weights cannot be combined with --stage-from-plan/--stage-from-checkpoint')
+    stage_parent = stage_parent_path = stage_checkpoint_path = stage_from = None
+    if all(stage_args):
+        def resolve_stage_input(value):
+            path = Path(value).expanduser()
+            return path.resolve() if path.is_absolute() else (ROOT / path).resolve()
+        stage_parent_path = resolve_stage_input(args.stage_from_plan)
+        stage_checkpoint_path = resolve_stage_input(args.stage_from_checkpoint)
+        if not stage_parent_path.is_file():
+            raise FileNotFoundError(f'stage parent plan missing: {stage_parent_path}')
+        if not stage_checkpoint_path.is_file():
+            raise FileNotFoundError(f'stage checkpoint missing: {stage_checkpoint_path}')
+        if stage_checkpoint_path.name.startswith('light-'):
+            raise ValueError('--stage-from-checkpoint needs a full optimizer checkpoint, not a light checkpoint')
+        stage_parent = json.loads(stage_parent_path.read_text())
+        if not isinstance(stage_parent, dict):
+            raise ValueError('stage parent plan must be a JSON object')
+        stage_from = dict(
+            checkpoint=key(stage_checkpoint_path),
+            parent_plan=key(stage_parent_path),
+            sha256=digest(stage_checkpoint_path),
+            parent_plan_sha256=digest(stage_parent_path))
+        match = re.search(r'(?:^|/)step-(\d+)\.pt$', stage_checkpoint_path.name)
+        if match:
+            stage_from['updates'] = int(match.group(1))
     tape_arg = Path(args.tape)
     if not tape_arg.is_absolute():
         tape_arg = ROOT / tape_arg
@@ -283,6 +325,8 @@ def main(argv=None):
         loss['onset_weight'] = .1
     loss.update(parse_json(args.loss_overrides, {}))
     plan = copy.deepcopy(base)
+    for stale_key in ('initialize_from', 'resume_checkpoint', 'init_weights', 'stage_from'):
+        plan.pop(stale_key, None)
     seed = int(plan.get('seed', 0) if args.seed is None else args.seed)
     plan.update(id=args.name, tape=str(tape_path), mert_features=args.mert_features,
         steps=steps, optimizer_updates=updates, seed=seed, device='cuda', autocast=args.autocast,
@@ -318,8 +362,22 @@ def main(argv=None):
         generation_output=f'reports/{args.name}-generation.json',
         generation_dir=f'artifacts/{args.name}-generation',
         note='native tape; counterfactual variants + own-target conditions built in loader')
+    # Store the planned input-condition contract now so a stage mismatch fails
+    # before tape/feature admission; the full summary replaces this later.
+    plan['counterfactual'] = dict(
+        format=EXPOSURE_FORMAT, treatment_mix=mix, condition_dropout=dropout,
+        condition_source=CONDITION_SOURCE, curve_cell_us=int(args.curve_cell_us),
+        render_cell_us=100_000)
+    if stage_parent is not None:
+        if args.name == stage_parent.get('id'):
+            raise ValueError('Stage plan needs a new --name; parent id is '+str(args.name))
+        for field in ('output', 'checkpoint_dir'):
+            if plan.get(field) == stage_parent.get(field):
+                raise ValueError('Stage plan needs a separate '+field+'; refusing to overwrite the parent stage')
     if args.init_weights:
         plan['init_weights'] = args.init_weights
+    if stage_from is not None:
+        plan['stage_from'] = stage_from
     if args.health:
         plan['health'] = args.health
     if args.features:
@@ -344,9 +402,13 @@ def main(argv=None):
         plan.pop('ema', None)
     if config.get('onset_head'):
         plan['onset_supervision'] = dict(scope=args.onset_scope)
+    else:
+        plan.pop('onset_supervision', None)
     for stale in ('intensity', 'reference_intensity', 'input_shapes', 'sequence_buckets',
                   'cuda_graph', 'learning_eval', 'requirement_eval'):
         plan.pop(stale, None)
+    if stage_parent is not None:
+        validate_stage_parent(plan, stage_parent)
     bench, bench_reason = benchmark_settings(args, str(tape_path), ema=bool(args.ema_decay))
     plan.pop('benchmark_v2', None); plan.pop('benchmark_v2_disabled_reason', None)
     if bench is not None:
@@ -456,7 +518,7 @@ def main(argv=None):
     plan['exposure'] = key(exposure_path)
     plan['counterfactual'] = dict(format=exposure['format'], treatment_mix=mix,
         treatment_assignment=exposure['treatment_assignment'], condition_dropout=dropout,
-        condition_source='own actual (edited) target: 2 s achieved-density curve + recomputed 8x6 controls',
+        condition_source=CONDITION_SOURCE,
         curve_cell_us=int(args.curve_cell_us), render_cell_us=100_000,
         train_requests=len(train), epochs=exposure['epochs'], complete_epochs=exposure['complete_epochs'],
         realized=summary)
@@ -478,7 +540,8 @@ def main(argv=None):
     print(json.dumps(dict(plan=str(target), optimizer_updates=updates, steps=steps,
         records=len(panel.records), train=len(train), validation=len(validation),
         epochs=exposure['epochs'], pool=pool[:12], realized=summary,
-        benchmark_v2=bool(bench), benchmark_v2_disabled_reason=bench_reason), ensure_ascii=False))
+        benchmark_v2=bool(bench), benchmark_v2_disabled_reason=bench_reason,
+        stage_from=stage_from is not None), ensure_ascii=False))
     return plan
 
 

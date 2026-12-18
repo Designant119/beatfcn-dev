@@ -89,6 +89,38 @@ tail -f logs/<计划名>.log
 
 后台模式的 PID 会在启动时打印，停它就 `kill <pid>`。
 
+## 分阶段换数据续训（两阶段入口）
+
+盘不够一次放全量数据时，可以先用子集跑第一阶段，再把第一阶段完整 checkpoint 接着喂给新数据的第二阶段。
+
+**第一阶段**
+
+按正常流程用子集 A 的 tape / MERT 特征生成并训练计划，使用独立的 `--name`、`output`、`checkpoint_dir`。训练过程会写 `step-XXXX.pt` 完整 checkpoint（含模型、优化器动量、EMA、GradScaler、RNG）。换阶段只能用这种完整 checkpoint，`light-step-*.pt` 不行。
+
+**第二阶段**
+
+准备数据 B 的 tape / MERT 特征后，生成新计划时加两个参数：
+
+```bash
+python -m scripts.prepare_native_counterfactual_training \
+  --tape <数据B的tape.json> --mert-features <数据B的特征目录> \
+  --scale-config <config.json> --name stage2 \
+  --optimizer-updates 1200 --learning-rate 5e-5 \
+  --stage-from-plan <第一阶段实际执行的plan路径> \
+  --stage-from-checkpoint <第一阶段checkpoint目录>/step-XXXX.pt \
+  --exposure <stage2-exposure.json> --plan-output <stage2-plan.json>
+```
+
+用生产配方入口时，可以在 recipe 里写 `"stage_from_plan"` 和 `"stage_from_checkpoint"`，或直接给 `build_l322m_production.py` 传同名参数。
+
+注意：
+
+- `--stage-from-plan` 必须是**真正产出这个 checkpoint 的那份 plan 文件**。如果第一阶段用 `cloud_train_entry.py --data-root` 改写过路径，要传实际执行的 `.data-root.json`，不能用改路径之前的原计划。
+- 第二阶段必须换新的 `--name` / `output` / `checkpoint_dir`，不能覆盖第一阶段产物。
+- 保留状态：模型权重、优化器动量、EMA、GradScaler、RNG。清零重来：阶段内步数、学习率 warmup/余弦调度、训练曝光和验证集。
+- 必须保持一致：模型 config、词表、loss、优化器设置（weight_decay/betas）、autocast、EMA decay、mel 统计、反事实条件输入契约。可以改：数据 tape/特征、验证集、训练步数、学习率、seed、checkpoint 频率和日志路径。
+- 训练第二阶段照常用 `cloud_train_entry.py`。同阶段断点用 `--resume`；如果第二阶段还没写出自己的 checkpoint 就挂了，带 `--resume` 重跑会从第一阶段 checkpoint 重新开始第二阶段。
+
 ## 6. 数据准备
 
 先跑一遍自检，看机器缺什么（只读，不下载）：

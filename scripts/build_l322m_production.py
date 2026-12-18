@@ -27,7 +27,11 @@ from scripts import prepare_native_counterfactual_training as prep
 
 
 def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(8*2**20), b''):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def is_notalix_vocabulary(value):
@@ -80,9 +84,34 @@ def main():
     ap.add_argument('--recipe', required=True)
     ap.add_argument('--plan-output', default=None)
     ap.add_argument('--exposure', default=None)
+    ap.add_argument('--stage-from-plan', default=None,
+                    help='parent stage plan JSON (overrides recipe stage_from_plan)')
+    ap.add_argument('--stage-from-checkpoint', default=None,
+                    help='full checkpoint from the parent stage (overrides recipe stage_from_checkpoint)')
     args = ap.parse_args()
     recipe_path = Path(args.recipe)
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
+    stage_plan_value = args.stage_from_plan if args.stage_from_plan is not None else recipe.get('stage_from_plan')
+    stage_ckpt_value = args.stage_from_checkpoint if args.stage_from_checkpoint is not None else recipe.get('stage_from_checkpoint')
+    stage_plan_value, stage_ckpt_value = stage_plan_value or None, stage_ckpt_value or None
+    if (stage_plan_value is None) != (stage_ckpt_value is None):
+        raise SystemExit('stage_from_plan 和 stage_from_checkpoint 必须同时提供')
+    stage_plan_path = stage_checkpoint_path = stage_parent = None
+    if stage_plan_value is not None:
+        stage_plan_path = Path(stage_plan_value).expanduser()
+        if not stage_plan_path.is_absolute():
+            stage_plan_path = ROOT / stage_plan_path
+        stage_checkpoint_path = Path(stage_ckpt_value).expanduser()
+        if not stage_checkpoint_path.is_absolute():
+            stage_checkpoint_path = ROOT / stage_checkpoint_path
+        stage_plan_path, stage_checkpoint_path = stage_plan_path.resolve(), stage_checkpoint_path.resolve()
+        if not stage_plan_path.is_file():
+            raise SystemExit('第一阶段 plan 不存在：%s' % stage_plan_path)
+        if not stage_checkpoint_path.is_file():
+            raise SystemExit('第一阶段 checkpoint 不存在：%s' % stage_checkpoint_path)
+        if stage_checkpoint_path.name.startswith('light-'):
+            raise SystemExit('第二阶段必须用完整 checkpoint（step-XXXX.pt），不能用 light checkpoint')
+        stage_parent = json.loads(stage_plan_path.read_text(encoding='utf-8'))
     base_path = Path(recipe['base_plan'])
     if not base_path.is_absolute():
         base_path = ROOT / base_path
@@ -151,6 +180,9 @@ def main():
         '--exposure', str(exposure),
         '--plan-output', str(plan_output),
     ]
+    if stage_parent is not None:
+        argv += ['--stage-from-plan', str(stage_plan_path),
+                 '--stage-from-checkpoint', str(stage_checkpoint_path)]
     if recipe.get('treatment_mix') is not None:
         argv += ['--treatment-mix', json.dumps(recipe['treatment_mix'], ensure_ascii=False)]
     if recipe.get('condition_dropout') is not None:
@@ -172,10 +204,13 @@ def main():
 
     plan = json.loads(plan_output.read_text(encoding='utf-8'))
     # 从0：base_plan 只贡献结构/字段，不允许继承任何旧权重或续跑状态。
-    for key in ('initialize_from', 'resume_checkpoint', 'init_weights', 'round4', 'relaunch',
+    cleanup = ['initialize_from', 'resume_checkpoint', 'init_weights', 'round4', 'relaunch',
                 'context_training_source_plan', 'memory_probe', 'cuda_graph', 'compile_loss',
                 'grouped_max_tokens', 'efficiency_profile', 'yield_control_file',
-                'learning_eval', 'requirement_eval', 'reference_intensity'):
+                'learning_eval', 'requirement_eval', 'reference_intensity']
+    if stage_parent is None:
+        cleanup.append('stage_from')
+    for key in cleanup:
         plan.pop(key, None)
     plan['config']['grad_checkpointing'] = True
     plan['device'] = 'cuda'
@@ -188,7 +223,14 @@ def main():
     plan['checkpoint_dir'] = str(recipe.get('checkpoint_dir') or f'/data/evolve/{plan["id"]}-checkpoints')
     plan['generation_output'] = str(recipe.get('generation_output') or f'/data/evolve/{plan["id"]}-generation.json')
     plan['generation_dir'] = str(recipe.get('generation_dir') or f'/data/evolve/{plan["id"]}-generation')
-    plan['note'] = '322M from-scratch production recipe: native counterfactual exposure, own-target conditions, EMA, teacher validation, production runner.'
+    if stage_parent is not None:
+        if (plan['id'] == stage_parent.get('id')
+                or plan['output'] == stage_parent.get('output')
+                or plan['checkpoint_dir'] == stage_parent.get('checkpoint_dir')):
+            raise SystemExit('第二阶段必须用新的 name / output / checkpoint_dir，不能覆盖第一阶段产物')
+    plan['note'] = ('322M staged production recipe: switch dataset while carrying model/optimizer/EMA state.'
+                    if stage_parent is not None else
+                    '322M from-scratch production recipe: native counterfactual exposure, own-target conditions, EMA, teacher validation, production runner.')
     plan['production_recipe'] = str(recipe_path)
     plan['recipe_sha256'] = digest(recipe_path)
     plan.setdefault('code_sha256', {})[str(Path(__file__).relative_to(ROOT))] = digest(__file__)
