@@ -22,6 +22,20 @@ SCIENTIFIC_FIELDS = (
 # Absent and the default value mean the same recipe for these fields.
 _DEFAULT_EQUIVALENT = dict(vocabulary={}, onset_supervision=None, ema=None)
 
+# A stage transition may change data, exposure order, validation panel, budget
+# and LR schedule, but it carries model + optimizer + EMA state forward. These
+# model/objective/input-representation contracts must therefore stay identical.
+STAGE_LOCKED_FIELDS = (
+    'data_contract_version', 'config', 'autocast', 'optimizer', 'loss',
+    'mel_normalization', 'counterfactual_rates', 'counterfactual_cell_us',
+    'counterfactual_relative', 'counterfactual', 'counterfactual_curve_cell_us',
+    'vocabulary', 'ema', 'onset_supervision',
+)
+_STAGE_COUNTERFACTUAL_FIELDS = (
+    'format', 'treatment_mix', 'condition_dropout', 'condition_source',
+    'curve_cell_us', 'render_cell_us',
+)
+
 
 def _scientific(plan, field):
     value = plan.get(field)
@@ -31,6 +45,32 @@ def _scientific(plan, field):
     if field in _DEFAULT_EQUIVALENT and not value:
         return _DEFAULT_EQUIVALENT[field]
     return value
+
+
+def _stage_value(plan, field):
+    if field == 'config':
+        return asdict(FullEventConfig(**(plan.get('config') or {})))
+    if field == 'ema':
+        ema = plan.get('ema')
+        return None if not ema else float(ema.get('decay', .999))
+    if field == 'optimizer':
+        options = plan.get('optimizer') or {}
+        return dict(
+            weight_decay=float(options.get('weight_decay', 0.)),
+            betas=[float(value) for value in options.get('betas', (.9, .999))])
+    if field == 'loss':
+        return plan.get('loss') or {}
+    if field == 'counterfactual':
+        contract = plan.get('counterfactual') or {}
+        return {key: contract.get(key) for key in _STAGE_COUNTERFACTUAL_FIELDS}
+    return _scientific(plan, field)
+
+
+def validate_stage_parent(plan, parent):
+    """Check the contracts a dataset-switching continuation cannot change."""
+    for field in STAGE_LOCKED_FIELDS:
+        if _stage_value(plan, field) != _stage_value(parent, field):
+            raise ValueError('Stage changes locked field: '+field)
 
 
 def file_sha(path):
@@ -86,4 +126,70 @@ def load_resume(root, plan):
     parent = json.loads(parent_path.read_text())
     saved = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
     validate_resume(plan, parent, saved, parent_sha=parent_sha, checkpoint_sha=checkpoint_sha)
+    return saved
+
+
+def validate_stage(plan, parent, saved, *, parent_sha, checkpoint_sha):
+    """Validate a full checkpoint carried into a new-data stage.
+
+    Returns the parent's final exposure step. Step counters, LR schedule and
+    validation/exposure panel belong to the new stage; model, optimizer, EMA,
+    GradScaler and RNG states are carried forward.
+    """
+    source = plan.get('stage_from')
+    if not isinstance(source, dict):
+        raise ValueError('Plan lacks a stage_from source')
+    for key in ('checkpoint', 'parent_plan', 'sha256', 'parent_plan_sha256'):
+        if not source.get(key):
+            raise ValueError('stage_from lacks '+key)
+    if source['sha256'] != checkpoint_sha or source['parent_plan_sha256'] != parent_sha:
+        raise ValueError('Stage checkpoint or parent plan identity mismatch')
+    validate_stage_parent(plan, parent)
+    if not isinstance(saved, dict) or not saved.get('model'):
+        raise ValueError('Stage source must be a full checkpoint with model weights')
+    if saved.get('plan_sha256') != parent_sha:
+        raise ValueError('Stage checkpoint does not belong to the parent plan')
+    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        raise ValueError('Stage checkpoint model configuration mismatch')
+    if 'vocabulary' in saved and saved['vocabulary'] != _scientific(plan, 'vocabulary'):
+        raise ValueError('Stage checkpoint vocabulary mismatch')
+    if plan.get('ema') and not saved.get('ema'):
+        raise ValueError('Stage plan enables EMA but checkpoint has no EMA state')
+    step = saved.get('updates')
+    accum = int(parent.get('accum_steps', 1))
+    progress = saved.get('progress')
+    if (not isinstance(step, int) or step <= 0 or step % accum
+            or not isinstance(progress, dict)
+            or progress.get('updates') != step
+            or progress.get('optimizer_updates') != step//accum
+            or (source.get('updates') is not None and source.get('updates') != step)):
+        raise ValueError('Stage source requires a positive complete optimizer boundary')
+    if not saved.get('optimizer') or 'cpu_rng' not in saved:
+        raise ValueError('Stage source requires optimizer and RNG state, not weights only')
+    device = plan.get('device')
+    is_cuda = isinstance(device, str) and device.split(':')[0] == 'cuda'
+    if is_cuda and saved.get('cuda_rng') is None:
+        raise ValueError('Stage checkpoint lacks CUDA RNG state')
+    if is_cuda and plan.get('autocast') == 'fp16' and saved.get('scaler') is None:
+        raise ValueError('Stage checkpoint lacks GradScaler state')
+    return step
+
+
+def load_stage(root, plan):
+    """Load and validate the full checkpoint named by ``plan['stage_from']``."""
+    source = plan['stage_from']
+    parent_path = root/source['parent_plan']
+    checkpoint_path = root/source['checkpoint']
+    parent_sha = file_sha(parent_path)
+    checkpoint_sha = file_sha(checkpoint_path)
+    # Verify identity before unpickling, same rule as load_resume.
+    if source['sha256'] != checkpoint_sha:
+        raise ValueError('Stage checkpoint identity mismatch')
+    if source['parent_plan_sha256'] != parent_sha:
+        raise ValueError('Stage parent plan identity mismatch; pass the exact plan file '
+                         'that produced the checkpoint (with --data-root, the executed '
+                         '.data-root.json)')
+    parent = json.loads(parent_path.read_text())
+    saved = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
+    validate_stage(plan, parent, saved, parent_sha=parent_sha, checkpoint_sha=checkpoint_sha)
     return saved
