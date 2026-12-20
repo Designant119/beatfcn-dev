@@ -72,8 +72,11 @@ def valid_complete_receipt(features_dir, sha, expected_sample_count=None):
     return True
 
 
+CLOCK_PAD_SAMPLES = 2
+
+
 def expected_samples(duration_us):
-    """The sample count n with n * 1e6 // SR == duration_us (receipt convention)."""
+    """Smallest sample count n with n * 1e6 // SR >= duration_us (receipt clock)."""
     n = math.ceil(int(duration_us) * SR / 1e6)
     while n * 1_000_000 // SR < int(duration_us):
         n += 1
@@ -82,8 +85,33 @@ def expected_samples(duration_us):
     return n
 
 
+def align_decoded_wave(wave, expected):
+    """Align a decoded 24 kHz mono wave to the tape_min receipt sample clock.
+
+    ``tape_min/*-chart.json`` durations came from 4-decimal rounded seconds
+    (``round(samples / 24000, 4)``); ``expected_samples`` rounds that duration
+    back up, so the real ffmpeg decode can legitimately be up to 2 samples
+    shorter (50 us rounding = 1.2 samples, ceiling + integer rounding).
+    Padding at most ``CLOCK_PAD_SAMPLES`` trailing zeros keeps the feature
+    receipt clock >= the old tape duration and all chart targets inside it.
+    A larger shortfall is still a real truncated/bad decode and is rejected.
+    """
+    expected = int(expected)
+    info = dict(decoded=len(wave), expected=expected)
+    if len(wave) < expected:
+        missing = expected - len(wave)
+        if missing > CLOCK_PAD_SAMPLES:
+            return None, dict(info, res='short_decode')
+        import numpy as np
+        info['padded'] = missing
+        wave = np.pad(wave, (0, missing))
+    elif len(wave) > expected:
+        info['truncated'] = len(wave) - expected
+        wave = wave[:expected]
+    return wave, info
+
+
 def main():
-    import numpy as np
     from scripts.draft_song import make_extractor, prepare_features
     from beatfcn.ingest.pipeline import decode
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -171,18 +199,9 @@ def main():
         except Exception as e:  # noqa: BLE001
             return sha, path, None, dict(res='decode_error', err=type(e).__name__)
         n = expected_samples(durations[sha])
-        info = dict(decoded=len(wave), expected=n)
-        if len(wave) < n:
-            # 容器时长换算出的样本数与解码器实际输出常差 1 个样本（1/24000 秒），
-            # 这是取整差而不是音频缺内容，补一个零样本即可，不该整包作废。
-            if n - len(wave) <= 1:
-                info['padded'] = n - len(wave)
-                wave = np.pad(wave, (0, n - len(wave)))
-            else:
-                return sha, path, None, dict(info, res='short_decode')
-        if len(wave) > n:
-            info['truncated'] = len(wave) - n
-            wave = wave[:n]
+        wave, info = align_decoded_wave(wave, n)
+        if wave is None:
+            return sha, path, None, info
         return sha, path, wave, info
 
     idle_since = time.monotonic()
