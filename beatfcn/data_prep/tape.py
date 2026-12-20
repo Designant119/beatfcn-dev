@@ -29,6 +29,12 @@ def manifest_row_admitted(row):
     """
     if row.get('status') != 'parsed':
         return False
+    audio_sec = row.get('audio_sec')
+    if isinstance(audio_sec, (int, float)) and audio_sec > 0:
+        from beatfcn.model.full_event_codec import EventVocabulary
+        max_sec = int(EventVocabulary().max_duration_ms) * 1000 / 1_000_000
+        if float(audio_sec) > max_sec:
+            return False
     reasons = set(row.get('quarantine_reasons') or [])
     if not row.get('kept') and not (reasons and reasons <= DUP_REASONS):
         return False

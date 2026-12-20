@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from scripts.batch_extract_features import FEATURE_FILES, expected_samples, valid_complete_receipt
+from beatfcn.audio.mert2 import REVISION
 
 
 def make_receipt(root, sha, decoded=24000):
@@ -19,7 +20,7 @@ def make_receipt(root, sha, decoded=24000):
         'audio_sha256': sha,
         'decoded_samples': decoded,
         'frames': (decoded + 959) // 960,
-        'metadata': {'real_samples': decoded},
+        'metadata': {'real_samples': decoded, 'revision': REVISION},
         'files': files,
     }
     (folder / 'receipt.json').write_text(json.dumps(receipt))
@@ -52,6 +53,16 @@ class BatchExtractReceiptTests(unittest.TestCase):
             receipt_path.write_text(json.dumps(receipt))
             self.assertFalse(valid_complete_receipt(tmp, sha))
             receipt_path.write_text('{not json')
+            self.assertFalse(valid_complete_receipt(tmp, sha))
+
+    def test_rejects_receipt_from_stale_mert_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sha = 'e' * 64
+            folder = make_receipt(tmp, sha)
+            receipt_path = folder / 'receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            receipt['metadata']['revision'] = '0' * 40
+            receipt_path.write_text(json.dumps(receipt))
             self.assertFalse(valid_complete_receipt(tmp, sha))
 
 

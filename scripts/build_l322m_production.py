@@ -159,7 +159,11 @@ def main():
     ap.add_argument('--mode-ratio', default=None,
                     help='phira:mania_4k slot ratio (overrides recipe mode_ratio; pure Phira use 1:0)')
     args = ap.parse_args()
-    recipe_path = Path(args.recipe)
+    recipe_path = Path(args.recipe).expanduser()
+    if not recipe_path.is_absolute():
+        recipe_path = ROOT / recipe_path
+    if not recipe_path.is_file():
+        raise SystemExit('生产配方不存在：%s' % recipe_path)
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
     stage_plan_value = args.stage_from_plan if args.stage_from_plan is not None else recipe.get('stage_from_plan')
     stage_ckpt_value = args.stage_from_checkpoint if args.stage_from_checkpoint is not None else recipe.get('stage_from_checkpoint')
@@ -318,11 +322,16 @@ def main():
     plan['note'] = ('322M staged production recipe: switch dataset while carrying model/optimizer/EMA state.'
                     if stage_parent is not None else
                     '322M from-scratch production recipe: native counterfactual exposure, own-target conditions, EMA, teacher validation, production runner.')
-    plan['production_recipe'] = str(recipe_path)
+    try:
+        plan['production_recipe'] = str(recipe_path.resolve().relative_to(ROOT))
+    except ValueError:
+        plan['production_recipe'] = str(recipe_path.resolve())
     plan['recipe_sha256'] = digest(recipe_path)
     plan.setdefault('code_sha256', {})[str(Path(__file__).relative_to(ROOT))] = digest(__file__)
     validate_production_invariants(plan, autocast=autocast, uses_mel=bool(mel))
-    plan_output.write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    temporary_plan = plan_output.with_name(plan_output.name + '.tmp')
+    temporary_plan.write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    temporary_plan.replace(plan_output)
     print(json.dumps(dict(plan=str(plan_output), exposure=str(exposure),
                           optimizer_updates=plan['optimizer_updates'], steps=plan['steps'],
                           records=plan.get('validation_selection'),

@@ -192,12 +192,18 @@ def run(plan_path, resume=False, yield_after=None):
     # Startup identity verification is once per file, not inside the optimizer loop.
     identities = {}
     if not plan.get('mert_features'):
-        identities = {p: h for r in panel.features.records.values() for p, h in r['sha256'].items()}
+        identities = {ROOT/p: h for p, h in
+                      ((p, h) for r in panel.features.records.values() for p, h in r['sha256'].items())}
     for chart in panel.charts:
-        identities.update({chart['target_path']: chart['target_sha256'], chart['token_path']: chart['token_sha256']})
+        for value_key, sha_key in (('target_path', 'target_sha256'),
+                                   ('token_path', 'token_sha256')):
+            value = chart.get(value_key)
+            if value is None:
+                continue
+            identities[panel.asset_path(value)] = chart[sha_key]
     for path, expected in identities.items():
-        if sha(ROOT/path) != expected:
-            raise ValueError('Prepared cache changed: '+path)
+        if sha(path) != expected:
+            raise ValueError('Prepared cache changed: '+str(path))
     continuation = None
     if resume and plan.get('resume_checkpoint'):
         raise ValueError('Choose same-plan resume or execution-repair continuation')
@@ -421,8 +427,17 @@ def run(plan_path, resume=False, yield_after=None):
                     report[field][key] = report[field].get(key, 0)+1
     if resume and not fresh_stage_start:
         report = json.loads(output.read_text())
-        if report['plan_sha256'] != sha(plan_path) or report.get('complete') or report.get('error'):
-            raise ValueError('Run is complete, failed, or has another identity')
+        if report['plan_sha256'] != sha(plan_path) or report.get('complete'):
+            raise ValueError('Run is complete or has another identity')
+        if report.get('error'):
+            # A transient crash/OOM after a completed optimizer checkpoint must
+            # not force editing the report JSON by hand. Only resume when there
+            # is an actual full checkpoint to roll back to; the pointer hash and
+            # update-boundary checks below still run before any state is loaded.
+            if not report.get('checkpoint') or int(report.get('updates', 0)) <= 0:
+                raise ValueError('Failed run has no complete checkpoint to resume from')
+            report['previous_error'] = report.pop('error')
+            report['resumed_after_error_at_unix'] = time.time()
         checkpoint = ROOT/report['checkpoint']
         if sha(checkpoint) != report['checkpoint_sha256']:
             raise ValueError('Resume checkpoint changed')
@@ -478,7 +493,9 @@ def run(plan_path, resume=False, yield_after=None):
                 if audio in seen:
                     continue
                 seen.add(audio)
-                folder = Path(plan['mert_features']) / audio
+                features_value = Path(plan['mert_features'])
+                features_root = features_value if features_value.is_absolute() else ROOT / features_value
+                folder = features_root / audio
                 for name in ('L12.npy', 'L23.npy', 'mel10_complete.npy', 'times_s.npy'):
                     path = folder / name
                     if path.is_file():

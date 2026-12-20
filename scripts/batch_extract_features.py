@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 import time
 from types import SimpleNamespace
@@ -52,6 +53,13 @@ def valid_complete_receipt(features_dir, sha, expected_sample_count=None):
         return False
     if not isinstance(receipt.get('metadata'), dict) or receipt['metadata'].get('real_samples') != decoded:
         return False
+    from beatfcn.audio.mert2 import REVISION
+    if receipt['metadata'].get('revision') != REVISION:
+        return False
+    backend = str((receipt.get('draft_song') or {}).get('extractor', {}).get('backend')
+                  or receipt.get('backend') or '')
+    if backend.startswith('injected'):
+        return False
     files = receipt.get('files')
     if not isinstance(files, dict) or set(files) != FEATURE_FILES:
         return False
@@ -82,7 +90,7 @@ def main():
     a.add_argument('--tape-dir', type=Path, required=True)
     a.add_argument('--audio-dir', type=Path, required=True)
     a.add_argument('--features-dir', type=Path, required=True)
-    a.add_argument('--mert-source', type=Path, required=True)
+    a.add_argument('--mert-source', required=True, help='pinned MERT source directory (flat or split layout), or hf')
     a.add_argument('--device', default='cuda')
     a.add_argument('--decode-workers', type=int, default=6)
     a.add_argument('--log', type=Path, required=True)
@@ -111,9 +119,35 @@ def main():
     if not args.audio_dir.is_dir():
         print(f'audio-dir 不存在：{args.audio_dir}', file=sys.stderr)
         return 1
+    if args.decode_workers < 1:
+        print(f'--decode-workers 必须 >= 1，当前是 {args.decode_workers}', file=sys.stderr)
+        return 1
+    if args.prefetch < 1:
+        print(f'--prefetch 必须 >= 1，当前是 {args.prefetch}', file=sys.stderr)
+        return 1
+    if args.until_idle_s < 0:
+        print(f'--until-idle-s 不能为负数，当前是 {args.until_idle_s}', file=sys.stderr)
+        return 1
+    # A chart longer than the codec vocabulary ceiling (20 min) cannot be encoded
+    # into a training tape at all; do not burn GPU time or ~hundreds of MB of disk
+    # extracting features that admission will always reject. Log and exclude it.
+    from beatfcn.model.full_event_codec import EventVocabulary
+    max_vocab_us = int(EventVocabulary().max_duration_ms) * 1000
+    over_vocab = {sha: dur for sha, dur in durations.items() if dur > max_vocab_us}
+    if over_vocab:
+        durations = {sha: dur for sha, dur in durations.items() if sha not in over_vocab}
+        print(f'跳过 {len(over_vocab)} 首超过词表时长上限 {max_vocab_us / 1e6:.0f}s 的音频：{sorted(over_vocab)}',
+              file=sys.stderr)
+    if not durations:
+        print('所有 tape_min 音频都超过事件词表时长上限，没有可提取的歌', file=sys.stderr)
+        return 1
     mine = {sha for k, sha in enumerate(sorted(durations)) if k % sn == si}
     args.log.parent.mkdir(parents=True, exist_ok=True)
     log = open(args.log, 'a')
+    if over_vocab:
+        log.write(json.dumps(dict(event='SKIPPED_VOCAB_LIMIT', max_duration_us=max_vocab_us,
+                                  durations=over_vocab)) + '\n')
+        log.flush()
     state = dict(done=set(), skipped=set())
     # Filesystem receipts are the source of truth; old log error lines are not
     # permanent bans because the operator may have fixed the audio and rerun.
@@ -128,7 +162,7 @@ def main():
                 # move the invalid receipt aside so a clean retry can write new features.
                 receipt_path.replace(receipt_path.with_name('receipt.invalid.json'))
 
-    extractor = backend = None
+    extractor = backend = extractor_info = None
 
     def decoded(item):
         sha, path = item
@@ -153,10 +187,15 @@ def main():
 
     idle_since = time.monotonic()
     while True:
-        todo = []
+        todo, seen_todo = [], set()
         for p in sorted(args.audio_dir.iterdir()):
+            # Ignore subdirectories and in-progress uploads (*.part, *.tmp, ...);
+            # otherwise a partial upload could be decoded as a permanent short_decode.
+            if not p.is_file() or p.name.endswith(('.part', '.tmp', '.download', '.crdownload')):
+                continue
             sha = p.name.split('.')[0]
-            if sha in mine and sha not in state['done'] and sha not in state['skipped']:
+            if sha in mine and sha not in state['done'] and sha not in state['skipped'] and sha not in seen_todo:
+                seen_todo.add(sha)
                 todo.append((sha, p))
         if not todo:
             unfinished = mine - state['done']
@@ -178,7 +217,22 @@ def main():
             continue
         idle_since = time.monotonic()
         if extractor is None:
-            extractor, backend = make_extractor(args.device, str(args.mert_source))
+            from scripts.draft_song import resolve_mert_source, extractor_identity
+            assembled = None
+            try:
+                source, source_identity, assembled = resolve_mert_source(args.mert_source)
+                try:
+                    extractor, backend = make_extractor(args.device, source)
+                finally:
+                    if assembled is not None:
+                        shutil.rmtree(assembled, ignore_errors=True)
+                extractor_info = extractor_identity(extractor, backend, args.device, source_identity)
+            except (Exception, SystemExit) as exc:  # noqa: BLE001
+                message = f'{type(exc).__name__}: {str(exc)[:500]}'
+                log.write(json.dumps(dict(event='EXTRACT_FAILED', stage='mert_load', error=message)) + '\n')
+                log.flush()
+                print('MERT 源加载失败：' + message, file=sys.stderr)
+                return 2
         def bounded(pool, items):
             # never more than --prefetch decoded songs in memory (Executor.map submits everything at once)
             from collections import deque
@@ -208,13 +262,17 @@ def main():
                     # prepare_features labels a passed-in extractor 'injected' (test path); this one is the real pinned
                     # MERT loaded once, and the decoder is ffmpeg (+ tail truncation recorded below)
                     receipt['backend'] = backend
-                    receipt['draft_song']['extractor']['backend'] = backend
+                    if extractor_info is not None:
+                        receipt['draft_song']['extractor'] = extractor_info
                     receipt['draft_song']['decoder']['injected'] = False
                     receipt['batch_extract'] = dict(backend=backend, **info)
-                    (args.features_dir / 'features' / sha / 'receipt.json').write_text(json.dumps(receipt, indent=1) + '\n')
+                    receipt_path = args.features_dir / 'features' / sha / 'receipt.json'
+                    temporary_receipt = receipt_path.with_name('receipt.json.tmp')
+                    temporary_receipt.write_text(json.dumps(receipt, indent=1) + '\n')
+                    temporary_receipt.replace(receipt_path)
                     state['done'].add(sha)
                     log.write(json.dumps(dict(sha=sha, res='ok', s=round(time.monotonic() - t0, 2), **info)) + '\n')
-                except Exception as e:  # noqa: BLE001 - one bad song never stops the batch
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - one bad song never stops the batch
                     state['skipped'].add(sha)
                     log.write(json.dumps(dict(sha=sha, res='error', err=f'{type(e).__name__}: {str(e)[:200]}', **info)) + '\n')
                 log.flush()

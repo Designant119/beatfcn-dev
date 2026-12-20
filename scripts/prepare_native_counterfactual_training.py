@@ -209,6 +209,10 @@ def verify_feature_admission(features_root, audios):
             decoded = receipt.get('decoded_samples')
             if type(decoded) is not int or decoded <= 0:
                 raise ValueError('receipt lacks positive decoded_samples')
+            backend = str((receipt.get('draft_song') or {}).get('extractor', {}).get('backend')
+                          or receipt.get('backend') or '')
+            if backend.startswith('injected'):
+                raise ValueError('receipt was written by an injected test extractor: ' + backend)
             verify_feature_folder(folder,
                 dict(audio_sha256=audio, expected_mel_frames=4 * (decoded // 960)), REVISION)
             return audio, None
@@ -291,6 +295,12 @@ def main(argv=None):
     parser.add_argument('--health', default=None, help='health admission JSON with passed=true (default: base plan)')
     parser.add_argument('--features', default=None, help='feature admission JSON (default: base plan)')
     args = parser.parse_args(argv)
+    def resolve_repo_path(value):
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else (ROOT / path)
+
+    plan_output_path = resolve_repo_path(args.plan_output)
+    exposure_output_path = resolve_repo_path(args.exposure)
     stage_args = (args.stage_from_plan is not None, args.stage_from_checkpoint is not None)
     if any(stage_args) and not all(stage_args):
         parser.error('--stage-from-plan and --stage-from-checkpoint must be given together')
@@ -343,13 +353,21 @@ def main(argv=None):
     mix = normalize_mix(parse_json(args.treatment_mix, DEFAULT_TREATMENT_MIX))
     dropout = normalize_dropout(parse_json(args.condition_dropout, DEFAULT_CONDITION_DROPOUT))
     vocabulary = parse_json(args.vocabulary, {})
-    base_path = Path(args.base_plan) if args.base_plan else REPORT/'probe-plan.json'
+    if args.base_plan:
+        base_path = resolve_repo_path(args.base_plan)
+    elif (REPORT/'probe-plan.json').is_file():
+        base_path = REPORT/'probe-plan.json'
+    elif (ROOT/'plans/base-plan-round5.json').is_file():
+        base_path = ROOT/'plans/base-plan-round5.json'
+    else:
+        raise FileNotFoundError('no --base-plan given and neither reports/data-contract-v2-final/probe-plan.json '
+                                'nor plans/base-plan-round5.json exists')
     base = copy.deepcopy(json.loads(base_path.read_text()))
     if args.vocabulary is None:
         # Honor the base plan's vocabulary layout when no explicit override was
         # passed; coercing to {} silently disables relative_blocks/tail_query.
         vocabulary = copy.deepcopy(base.get('vocabulary') or {})
-    scale = json.loads((ROOT/args.scale_config).read_text())
+    scale = json.loads(resolve_repo_path(args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))
     loss = dict(type_weight=.1, z_weight=1e-4,
                 # 5.0 made the first token dominate: 84% of updates were clipped.
@@ -361,7 +379,7 @@ def main(argv=None):
     for stale_key in ('initialize_from', 'resume_checkpoint', 'init_weights', 'stage_from'):
         plan.pop(stale_key, None)
     seed = int(plan.get('seed', 0) if args.seed is None else args.seed)
-    plan.update(id=args.name, tape=str(tape_path), mert_features=args.mert_features,
+    plan.update(id=args.name, tape=str(tape_path), mert_features=key(resolved_mert),
         steps=steps, optimizer_updates=updates, seed=seed, device='cuda', autocast=args.autocast,
         config=config, vocabulary=vocabulary,
         physical_microbatch_requests=int(args.physical_microbatch if args.physical_microbatch is not None
@@ -375,7 +393,8 @@ def main(argv=None):
         counterfactual_cell_us=100_000, counterfactual_curve_cell_us=int(args.curve_cell_us),
         counterfactual_relative=True,
         multiprocess_loader=True, loader_workers=12, loader_prefetch=4,
-        mel_normalization=(dict(path=args.mel_stats, sha256=digest(ROOT/args.mel_stats))
+        mel_normalization=(dict(path=key(resolve_repo_path(args.mel_stats)),
+                                 sha256=digest(resolve_repo_path(args.mel_stats)))
                            if args.mel_stats else 'none'),
         skip_initial_eval=True, skip_generation=True,
         checkpoint_every=every(checkpoint_every_updates, accum), checkpoint_keep=1,
@@ -412,9 +431,7 @@ def main(argv=None):
     if stage_from is not None:
         plan['stage_from'] = stage_from
     if args.health:
-        plan['health'] = args.health
-    if args.features:
-        plan['features'] = args.features
+        plan['health'] = key(resolve_repo_path(args.health))
     if args.efficiency_profile == 'h100-v1':
         # Measured on the 600M run (reports/600m-util-resume-20261101/plan-util70.json,
         # EXPERIMENT_LOG 2026-11-01): grouped microbatch 8 at effective 64, regional
@@ -467,7 +484,7 @@ def main(argv=None):
     # The old cloud-era health/feature admission JSONs have no producer in the
     # local pipeline; check the current tape here and write the results next to
     # the plan so the training entry point has real, fresh admissions to read.
-    plan_dir = Path(args.plan_output).parent
+    plan_dir = plan_output_path.parent
     plan_dir.mkdir(parents=True, exist_ok=True)
     if not args.health:
         import torch
@@ -531,9 +548,9 @@ def main(argv=None):
                 and supplied.get('verified_songs') == len(songs)):
             raise ValueError('--features admission is legacy or incomplete; drop --features '
                              'and let prepare regenerate the verified admission file')
-        plan['features'] = args.features
-    else:
-        plan['features'] = key(feature_path)
+    # Always point at the fresh, fully hash-verified admission next to this plan;
+    # a supplied legacy path may live outside the repo / not exist on PAI.
+    plan['features'] = key(feature_path)
     pool = hashlib.sha256(json.dumps(panel.records, sort_keys=True,
         separators=(',', ':')).encode()).hexdigest()
     song_chunk = int(args.song_chunk if args.song_chunk is not None
@@ -545,7 +562,7 @@ def main(argv=None):
     plan['mode_weights'] = exposure['mode_weights']
     plan['exposure_song_chunk'] = song_chunk
     summary = exposure_summary(exposure)
-    exposure_path = Path(args.exposure)
+    exposure_path = exposure_output_path
     exposure_path.parent.mkdir(parents=True, exist_ok=True)
     exposure_path.write_text(json.dumps(exposure, ensure_ascii=False, separators=(',', ':'))+'\n')
     plan['exposure'] = key(exposure_path)
@@ -557,19 +574,29 @@ def main(argv=None):
         realized=summary)
     plan['budget_note'] = (f'{updates} optimizer updates x accum {accum} = {steps} exposure steps; '
                            'cosine LR over optimizer updates; first_token_weight=1 (5 clipped 84% of updates)')
-    inputs = [Path(tape_path), exposure_path]
+    inputs = [Path(tape_path), exposure_path,
+              resolve_repo_path(plan['health']), feature_path]
     if args.mel_stats:
-        inputs.append(Path(args.mel_stats))
+        inputs.append(resolve_repo_path(args.mel_stats))
     inputs = [path if path.is_absolute() else ROOT/path for path in inputs]
     preflight = REPORT/'preflight.json'
     if preflight.is_file():
         inputs.append(preflight)
-    plan['inputs_sha256'] = {key(path): digest(path) for path in inputs}
+    deduplicated = []
+    seen_inputs = set()
+    for path in inputs:
+        resolved_input = path.resolve()
+        if resolved_input not in seen_inputs:
+            seen_inputs.add(resolved_input)
+            deduplicated.append(resolved_input)
+    plan['inputs_sha256'] = {key(path): digest(path) for path in deduplicated}
     code = set(plan.get('code_sha256', {})) | set(CODE) | (set(BENCHMARK_CODE) if bench else set())
     plan['code_sha256'] = {path: digest(ROOT/path) for path in sorted(code) if (ROOT/path).is_file()}
-    target = Path(args.plan_output)
+    target = plan_output_path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(plan, ensure_ascii=False, indent=1)+'\n')
+    temporary_target = target.with_name(target.name + '.tmp')
+    temporary_target.write_text(json.dumps(plan, ensure_ascii=False, indent=1)+'\n')
+    temporary_target.replace(target)
     print(json.dumps(dict(plan=str(target), optimizer_updates=updates, steps=steps,
         records=len(panel.records), train=len(train), validation=len(validation),
         epochs=exposure['epochs'], pool=pool[:12], realized=summary,

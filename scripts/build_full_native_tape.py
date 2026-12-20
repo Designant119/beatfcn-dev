@@ -2,9 +2,10 @@
 
 The full database already stores filtered.npy and receipts per chart; this avoids
 re-reading canonical archives.  Output target/token files are written beside the
-tape and referenced by absolute paths on the Modal volume. Charts are built in
-parallel and resume from verified per-chart sidecars; a --limit smoke writes
-tape-limitN.json and never overwrites the full tape.json.
+tape and referenced by portable paths relative to the tape directory (legacy
+absolute paths remain readable by the panels). Charts are built in parallel and
+resume from verified per-chart sidecars; a --limit smoke writes tape-limitN.json
+and never overwrites the full tape.json.
 """
 import argparse
 from collections import Counter
@@ -21,7 +22,7 @@ from beatfcn.train.event_density_drag_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {index: name for index, name in enumerate(TYPES)}
-BUILD_CONTRACT_VERSION = 2
+BUILD_CONTRACT_VERSION = 3
 
 
 def sha(path):
@@ -31,13 +32,15 @@ def sha(path):
 REQUEST_CODE_SHA = sha(Path(__file__).with_name('prepare_local_request_tape.py'))
 
 
-def source_signature(folder, receipt, *, features_receipt_sha256):
+def source_signature(folder, receipt, *, features_receipt_sha256, request_core_us):
     """Identity of everything a chart's requests were derived from.
 
     Sidecars only validated the output files they wrote themselves; after a
     smoke->full rerun the target receipt can change split/shift (or point to a
     different canonical) while old outputs still hash fine. Also bind to the
-    features receipt (duration source), current rule id and request builder.
+    features receipt (duration source), current rule id, request builder and
+    the effective core cap: the same output directory reused with --core-us
+    8000000 vs 96000000 must never silently serve old 8 s request chunks.
     """
     filtered = Path(folder) / 'filtered.npy'
     actual = sha(filtered)
@@ -48,6 +51,7 @@ def source_signature(folder, receipt, *, features_receipt_sha256):
         canonical_sha256=receipt.get('canonical_sha256'),
         split=receipt.get('split'), rule=receipt.get('rule'),
         rule_id=RULE['id'], request_code_sha256=REQUEST_CODE_SHA,
+        request_core_us=int(request_core_us),
         features_receipt_sha256=features_receipt_sha256,
         model_shift_us=receipt.get('statistics', {}).get('model_shift_us'),
         filtered_sha256=actual)
@@ -75,14 +79,20 @@ def build_chart(job):
     tp, kp = Path(output)/f'{stem}-targets.npz', Path(output)/f'{stem}-tokens.npy'
     sidecar = Path(output)/f'{stem}-chart.json'
     try:
+        import os
+        from beatfcn.model import features as FE
+        request_core_us = int(os.environ.get('BEATFCN_CORE_US') or 0) or FE.MAX_CORE_US
         features_receipt = Path(features_root)/audio/'receipt.json'
         signature = source_signature(folder, receipt,
-            features_receipt_sha256=sha(features_receipt))
+            features_receipt_sha256=sha(features_receipt), request_core_us=request_core_us)
         if sidecar.is_file() and tp.is_file() and kp.is_file():
             chart = json.loads(sidecar.read_text())
             chart['component'] = chart.get('component') or f'a:{audio}'
             if (chart.get('source_signature') == signature
                     and chart.get('target_sha256') == sha(tp) and chart.get('token_sha256') == sha(kp)):
+                # Sidecars written before contract v3 stored host-absolute paths;
+                # return portable relative names even without rewriting the sidecar.
+                chart['target_path'], chart['token_path'] = tp.name, kp.name
                 return chart
         raw = chart_events(Path(folder)/'filtered.npy', mode)
         # Same millisecond model view and lossless rule as the 580-chart tape
@@ -93,14 +103,15 @@ def build_chart(job):
             raise ValueError('Native model view is not lossless under the event codec: '
                              + ','.join(sorted({i.code for i in view.quarantine})))
         duration = duration_us(features_root, audio)
-        rows, tokens, targets = requests_for_chart(events, mode, duration, receipt['split'])
+        rows, tokens, targets = requests_for_chart(events, mode, duration, receipt['split'],
+                                                   core_us=request_core_us)
         np.savez(tp, **targets)
         np.save(kp, tokens, allow_pickle=False)
         chart = dict(chart_id=chart_id, component=receipt.get('component') or f'a:{audio}',
             split=receipt['split'], mode=mode, stratum=receipt.get('stratum'),
             audio_sha256=audio, canonical_sha256=receipt['canonical_sha256'],
             model_rhythm_sha256=receipt.get('model_rhythm_sha256'),
-            duration_us=duration, target_path=str(tp), token_path=str(kp),
+            duration_us=duration, target_path=tp.name, token_path=kp.name,
             target_sha256=sha(tp), token_sha256=sha(kp),
             source_signature=signature, requests=rows)
         temporary = sidecar.with_suffix('.tmp')

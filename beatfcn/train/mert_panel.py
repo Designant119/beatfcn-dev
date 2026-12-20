@@ -16,7 +16,9 @@ class MertRequestPanel(LocalRequestPanel):
 
     def __init__(self, root, tape, features_root):
         self.root = Path(root)
-        self.manifest = json.loads((self.root / tape).read_text())
+        self.manifest_path = self.root / tape
+        self.tape_dir = self.manifest_path.parent
+        self.manifest = json.loads(self.manifest_path.read_text())
         if not self.manifest['complete'] or self.manifest['failures']:
             raise ValueError('Request tape is incomplete or failed')
         self.features = MertFeatureStore(self.root, features_root)

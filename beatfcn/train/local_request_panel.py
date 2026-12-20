@@ -60,7 +60,9 @@ class LocalRequestPanel(WorkerCacheMixin):
     worker_cache_specs = (('_arrays', '_read_arrays', 4), ('sequence', '_sequence', 4096))
     def __init__(self, root, tape, features, *, allow_partial_features=False):
         self.root = Path(root)
-        self.manifest = json.loads((self.root/tape).read_text())
+        self.manifest_path = self.root/tape
+        self.tape_dir = self.manifest_path.parent
+        self.manifest = json.loads(self.manifest_path.read_text())
         if not self.manifest['complete'] or self.manifest['failures']:
             raise ValueError('Request tape is incomplete or failed')
         recorded = self.manifest.get('vocabulary')
@@ -83,10 +85,26 @@ class LocalRequestPanel(WorkerCacheMixin):
         self._arrays = lru_cache(maxsize=4)(self._read_arrays)
         self.sequence = lru_cache(maxsize=4096)(self._sequence)
 
+    def asset_path(self, value):
+        """Resolve a tape asset path portably across machines.
+
+        New tapes store target/token paths relative to the tape manifest's own
+        directory, so the same tape works under /mnt/workspace/data/... on PAI
+        and under the cloud-host stage directory. Legacy tapes stored absolute
+        paths or paths relative to the repo root; both remain readable.
+        """
+        path = Path(value)
+        if path.is_absolute():
+            return path
+        beside_tape = self.tape_dir / path
+        if beside_tape.exists() or not (self.root / path).exists():
+            return beside_tape
+        return self.root / path
+
     def _read_arrays(self, index):
         chart = self.charts[index]
-        tokens = np.load(self.root/chart['token_path'], mmap_mode='r', allow_pickle=False)
-        with np.load(self.root/chart['target_path'], allow_pickle=False) as archive:
+        tokens = np.load(self.asset_path(chart['token_path']), mmap_mode='r', allow_pickle=False)
+        with np.load(self.asset_path(chart['target_path']), allow_pickle=False) as archive:
             targets = {k: archive[k].copy() for k in archive.files}
         return tokens, targets
 

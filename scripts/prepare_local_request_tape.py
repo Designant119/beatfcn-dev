@@ -85,7 +85,7 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
     if not core_us:
         from beatfcn.model import features as FE
         core_us = FE.MAX_CORE_US
-    edges = [0, *[int(b) for b in (bounds or ()) if 0 < int(b) < duration_us], duration_us]
+    edges = [0, *sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us}), duration_us]
     for start, end in zip(edges, edges[1:]):
         if core_us and end - start > core_us:
             # Never emit a request longer than the model's core.
