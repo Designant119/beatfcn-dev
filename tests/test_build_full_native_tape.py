@@ -172,7 +172,7 @@ class FullNativeTapeTests(unittest.TestCase):
             self.assertTrue(any(row.get('reason') == 'limit_not_met' for row in tape['failures']))
 
 
-def test_manifest_admission_filters_quarantined_and_unapproved(self):
+    def test_manifest_admission_filters_quarantined_and_unapproved(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
@@ -218,7 +218,6 @@ def test_manifest_admission_filters_quarantined_and_unapproved(self):
                         if row.get('reason') == 'not_admitted'}
             self.assertEqual(excluded, {'phira:2', 'osu:3'})
             self.assertEqual(tape['missing_charts'], [])
-
 
 if __name__ == '__main__':
     unittest.main()
