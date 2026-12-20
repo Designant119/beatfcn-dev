@@ -58,10 +58,11 @@ def main():
             or source.get('missing_charts') or source.get('skipped')):
         raise SystemExit('源 tape 不完整或有 failures/missing_charts/skipped，先修数据集再重建乐段版：'
                          + str(source_path))
+    from beatfcn.data_prep.tape import resolve_features_dir
     if args.features_dir:
-        features_dir = Path(args.features_dir).expanduser().resolve()
+        features_dir = resolve_features_dir(Path(args.features_dir).expanduser()).resolve()
     else:
-        features_dir = (Path(args.features_root).expanduser() / 'features').resolve()
+        features_dir = resolve_features_dir(Path(args.features_root).expanduser() / 'features').resolve()
     output = Path(args.output).expanduser().resolve()
     existing_tape = output / 'tape.json'
     if source.get('limit') and existing_tape.is_file():

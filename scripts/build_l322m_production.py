@@ -22,7 +22,7 @@ import sys
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from beatfcn.data_prep.tape import resolve_tape, validate_tape_manifest
+from beatfcn.data_prep.tape import resolve_features_dir, resolve_tape, validate_tape_manifest
 from scripts import prepare_native_counterfactual_training as prep
 
 
@@ -78,6 +78,74 @@ def select_mel_stats(recipe, base):
 
 
 
+def _abs_path(value):
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = ROOT / path
+    return path.resolve()
+
+
+def validate_checkpoint_cadence(optimizer_updates, checkpoint_every_updates):
+    """阶段内必须能落至少一份中途完整 checkpoint，否则抢占/崩溃只能整段重来。"""
+    updates = int(optimizer_updates)
+    cadence = int(checkpoint_every_updates)
+    if updates < 2:
+        raise SystemExit('optimizer_updates 至少为 2')
+    if cadence <= 0:
+        raise SystemExit('checkpoint_every_updates 必须为正数，否则没有中途完整 checkpoint')
+    if cadence >= updates:
+        raise SystemExit('checkpoint_every_updates=%s 不小于本阶段 optimizer_updates=%s，'
+                         '阶段内不会写出中途完整 checkpoint；请把它调到小于 %s（建议约 %s）'
+                         % (cadence, updates, updates, max(1, updates // 2)))
+
+
+def validate_mode_ratio(value):
+    parts = str(value).replace(' ', '').split(':')
+    if len(parts) != 2:
+        raise SystemExit('mode_ratio 必须写成 "3:1" 或 "1:0"（phira:mania_4k），当前是 %r' % (value,))
+    try:
+        left, right = (int(part) for part in parts)
+    except ValueError:
+        raise SystemExit('mode_ratio 两边必须是非负整数，当前是 %r' % (value,))
+    if left < 0 or right < 0 or left + right <= 0:
+        raise SystemExit('mode_ratio 不能为负且不能两边都是 0，当前是 %r' % (value,))
+
+
+def production_scale_config(recipe):
+    """模型配置：生产固定开 grad_checkpointing，而且必须在 prep 的阶段校验之前就写好。"""
+    config = dict(recipe['config'])
+    config['grad_checkpointing'] = True
+    return config
+
+
+def preflight_stage_paths(recipe, stage_parent, stage_plan_path, plan_output, exposure):
+    """在写任何 plan/exposure 前先查路径冲突，避免把上一阶段的 plan 或训练产物覆盖掉。"""
+    name = str(recipe.get('name') or 'l322m-production')
+    paths = dict(
+        plan_output=_abs_path(plan_output),
+        exposure=_abs_path(exposure),
+        output=_abs_path(recipe.get('output') or f'/data/evolve/{name}-training.json'),
+        checkpoint_dir=_abs_path(recipe.get('checkpoint_dir') or f'/data/evolve/{name}-checkpoints'),
+        generation_output=_abs_path(recipe.get('generation_output') or f'/data/evolve/{name}-generation.json'),
+        generation_dir=_abs_path(recipe.get('generation_dir') or f'/data/evolve/{name}-generation'))
+    if paths['plan_output'] == paths['exposure']:
+        raise SystemExit('plan_output 和 exposure 不能是同一个文件：%s' % paths['plan_output'])
+    if stage_parent is not None:
+        if name == stage_parent.get('id'):
+            raise SystemExit('第二阶段必须换新的 name，不能用上一阶段的 %r' % (name,))
+        parent_paths = dict(stage_plan=_abs_path(stage_plan_path))
+        for field in ('output', 'checkpoint_dir', 'generation_output', 'generation_dir'):
+            if stage_parent.get(field):
+                parent_paths[field] = _abs_path(stage_parent[field])
+        for label, path in paths.items():
+            for parent_label, parent_path in parent_paths.items():
+                if path == parent_path:
+                    raise SystemExit('第二阶段路径与第一阶段冲突：%s=%s 撞上第一阶段 %s=%s；'
+                                     '换新的 plan_output/exposure/output/checkpoint_dir 后再生成'
+                                     % (label, path, parent_label, parent_path))
+    return name, paths
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -88,6 +156,8 @@ def main():
                     help='parent stage plan JSON (overrides recipe stage_from_plan)')
     ap.add_argument('--stage-from-checkpoint', default=None,
                     help='full checkpoint from the parent stage (overrides recipe stage_from_checkpoint)')
+    ap.add_argument('--mode-ratio', default=None,
+                    help='phira:mania_4k slot ratio (overrides recipe mode_ratio; pure Phira use 1:0)')
     args = ap.parse_args()
     recipe_path = Path(args.recipe)
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
@@ -112,6 +182,18 @@ def main():
         if stage_checkpoint_path.name.startswith('light-'):
             raise SystemExit('第二阶段必须用完整 checkpoint（step-XXXX.pt），不能用 light checkpoint')
         stage_parent = json.loads(stage_plan_path.read_text(encoding='utf-8'))
+    plan_output = Path(args.plan_output or recipe['plan_output']).expanduser()
+    if not plan_output.is_absolute():
+        plan_output = ROOT / plan_output
+    exposure = Path(args.exposure or recipe['exposure']).expanduser()
+    if not exposure.is_absolute():
+        exposure = ROOT / exposure
+    name, generated_paths = preflight_stage_paths(
+        recipe, stage_parent, stage_plan_path if stage_parent is not None else None,
+        plan_output, exposure)
+    optimizer_updates = int(recipe.get('optimizer_updates', 2400))
+    checkpoint_every_updates = int(recipe.get('checkpoint_every_updates', 500))
+    validate_checkpoint_cadence(optimizer_updates, checkpoint_every_updates)
     base_path = Path(recipe['base_plan'])
     if not base_path.is_absolute():
         base_path = ROOT / base_path
@@ -132,7 +214,9 @@ def main():
     if not is_notalix_vocabulary(vocab):
         raise SystemExit('生产配方要求 notalix 词表 '
                          '{"relative_blocks": true, "tail_query": true}，当前是 %r' % (vocab,))
-    mode_ratio = str(recipe.get('mode_ratio') or '3:1')
+    mode_ratio_value = args.mode_ratio if args.mode_ratio is not None else recipe.get('mode_ratio')
+    mode_ratio = str(mode_ratio_value) if mode_ratio_value is not None else '3:1'
+    validate_mode_ratio(mode_ratio)
     autocast = str(recipe.get('autocast') or 'fp16')
     if autocast not in ('fp16', 'bf16'):
         raise SystemExit('不支持的 autocast：%r' % (autocast,))
@@ -142,6 +226,7 @@ def main():
     print('使用 tape：%s' % tape, flush=True)
     if not Path(mert).is_absolute():
         mert = str(ROOT / mert)
+    mert = str(resolve_features_dir(mert))
     if not Path(mert).is_dir():
         raise SystemExit('MERT 特征目录不存在：%s' % mert)
     if mel and not Path(mel).is_absolute():
@@ -149,19 +234,21 @@ def main():
     if mel and not Path(mel).is_file():
         raise SystemExit('mel statistics 不存在：%s（想不做 mel 归一化就把 recipe/base_plan 里的 mel 统计留空）' % mel)
 
-    plan_output = Path(args.plan_output or recipe['plan_output'])
-    exposure = Path(args.exposure or recipe['exposure'])
     plan_output.parent.mkdir(parents=True, exist_ok=True)
     exposure.parent.mkdir(parents=True, exist_ok=True)
+    # Must be in the config BEFORE prep.validate_stage_parent compares locked
+    # configs; forcing it only after prep made stage 2 fail when the recipe's
+    # config omitted the flag even though the final plan always enables it.
+    scale_config = production_scale_config(recipe)
     scale = Path(tempfile.mkdtemp(prefix='l322m-scale-')) / 'scale.json'
-    scale.write_text(json.dumps({'config': recipe['config']}, ensure_ascii=False), encoding='utf-8')
+    scale.write_text(json.dumps({'config': scale_config}, ensure_ascii=False), encoding='utf-8')
 
     argv = [
         '--tape', str(tape),
         '--mert-features', str(mert),
         '--scale-config', str(scale),
-        '--name', str(recipe.get('name') or 'l322m-production'),
-        '--optimizer-updates', str(int(recipe.get('optimizer_updates', 2400))),
+        '--name', name,
+        '--optimizer-updates', str(optimizer_updates),
         '--accum-steps', str(int(recipe.get('accum_steps', 4))),
         '--physical-microbatch', str(int(recipe.get('physical_microbatch', 1))),
         '--learning-rate', str(float(recipe.get('learning_rate', 1e-4))),
@@ -169,7 +256,7 @@ def main():
         '--minimum-lr', str(float(recipe.get('minimum_lr', 1e-5))),
         '--ema-decay', str(float(recipe.get('ema_decay', .999))),
         '--validation-count', str(int(recipe.get('validation_count', 200))),
-        '--checkpoint-every-updates', str(int(recipe.get('checkpoint_every_updates', 500))),
+        '--checkpoint-every-updates', str(checkpoint_every_updates),
         '--light-checkpoint-every-updates', str(int(recipe.get('light_checkpoint_every_updates', 250))),
         '--max-train-wall-s', str(int(recipe.get('max_train_wall_s', 43200))),
         '--seed', str(int(recipe.get('seed', 20261115))),

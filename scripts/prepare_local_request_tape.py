@@ -1,7 +1,7 @@
 """Prepare complete-song event requests, without changing model or loss."""
 import argparse
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import hashlib
 import os
 import json
@@ -22,6 +22,52 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+_REQUEST_LIMITS = {f.name: f.default for f in fields(EventRequest)}
+
+
+def _fit_dense_span(events, heads, start, end):
+    """Keep a dense phrase within EventRequest's event/token guard without dropping events.
+
+    Ordinary phrases return exactly one span. A very dense phrase (e.g. >4096 notes
+    inside 96 s on real Phira charts) is cut on onset-group boundaries into as few
+    sub-spans as fit; the next span still receives any crossing hold via known_carry.
+    """
+    max_events = int(_REQUEST_LIMITS['max_events'])
+    max_tokens = int(_REQUEST_LIMITS['max_tokens'])
+    lo = int(np.searchsorted(heads, start, side='left'))
+    hi = int(np.searchsorted(heads, end, side='left'))
+    if lo == hi:
+        return [(start, end)]
+    spans, cursor, index = [], start, lo
+    while index < hi:
+        cursor_index, groups, holds = index, 0, 0
+        while cursor_index < hi:
+            onset = events[cursor_index].onset_us
+            group_end = cursor_index + 1
+            while group_end < hi and events[group_end].onset_us == onset:
+                group_end += 1
+            group_holds = sum(1 for e in events[cursor_index:group_end] if e.is_hold)
+            candidate_n = group_end - index
+            candidate_g = groups + 1
+            candidate_h = holds + group_holds
+            # Exact token count for one nonempty request (verified against encode_events).
+            tokens = 5 * candidate_g + 1 + 2 * candidate_n + 3 * candidate_h
+            if candidate_n > max_events or tokens > max_tokens:
+                break
+            cursor_index, groups, holds = group_end, candidate_g, candidate_h
+        if cursor_index == index:
+            raise ValueError('a single onset group exceeds EventRequest capacity; cannot split')
+        if cursor_index >= hi:
+            spans.append((cursor, end))
+            break
+        cut = int(events[cursor_index].onset_us)
+        if cut <= cursor:
+            raise ValueError('dense-span split did not advance')
+        spans.append((cursor, cut))
+        cursor, index = cut, cursor_index
+    return spans
 
 
 def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None):
@@ -47,7 +93,10 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             spans = list(zip(cuts, cuts[1:]))
         else:
             spans = [(start, end)]
-        for start, end in spans:
+        dense_fitted = []
+        for span_start, span_end in spans:
+            dense_fitted.extend(_fit_dense_span(events, heads, span_start, span_end))
+        for start, end in dense_fitted:
             lo, hi = map(int, np.searchsorted(heads, [start, end]))
             carry = tuple(RhythmEvent.from_event(e, mode) for e in events
                           if e.is_hold and e.onset_us < start < e.end_us)
@@ -190,4 +239,11 @@ def run(plan_path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--plan', type=Path, required=True)
-    run(parser.parse_args().plan)
+    parser.add_argument('--core-us', type=int, default=0,
+                        help='单个请求的硬上限（微秒）；0=读环境变量或默认 MAX_CORE_US')
+    args = parser.parse_args()
+    if args.core_us:
+        if args.core_us < 0:
+            raise SystemExit('--core-us must be nonnegative')
+        os.environ['BEATFCN_CORE_US'] = str(args.core_us)
+    run(args.plan)

@@ -49,6 +49,21 @@ class LocalRequestTapeTests(unittest.TestCase):
                          [(0, 11_500_000), (11_500_000, 30_000_000), (30_000_000, 60_000_000)])
         self.assertEqual([r['event_count'] for r in rows], [1, 1, 1])
 
+    def test_dense_phrase_is_split_within_event_and_token_limits_without_losing_notes(self):
+        os.environ.pop('BEATFCN_CORE_US', None)
+        # 5000 taps at 1 ms spacing fit one <96 s span but exceed EventRequest's
+        # 4096-event / 32768-token guard. The request builder must split them,
+        # not raise and abort the whole tape build.
+        events = [Event(f't{i}', i * 1_000, i * 1_000, 'tap', LaneLoc(0))
+                  for i in range(5_000)]
+        rows, tokens, targets = requests_for_chart(events, 'mania_4k', 5_100_000, 'train')
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(sum(r['event_count'] for r in rows), len(events))
+        self.assertTrue(all(r['event_count'] <= 4096 for r in rows))
+        self.assertTrue(all(r['tokens'] <= 32768 for r in rows))
+        self.assertEqual(len(targets['onset_us']), len(events))
+        self.assertEqual(sum(r['tokens'] for r in rows), len(tokens))
+
     def test_core_cap_splits_a_long_phrase_without_crossing_the_boundary(self):
         os.environ['BEATFCN_CORE_US'] = '8000000'
         events = [Event('a', 2_000_000, 2_000_000, 'tap', LaneLoc(0))]

@@ -23,6 +23,45 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SR = 24000
+FEATURE_FILES = frozenset({'L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy'})
+
+
+def valid_complete_receipt(features_dir, sha, expected_sample_count=None):
+    """Cheaply verify that a receipt and every referenced feature file are present and coherent.
+
+    Avoids hashing hundreds of GB on every restart; the tape admission step still verifies
+    full sha256 digests before training. A malformed, incomplete, stale-audio or truncated
+    receipt returns False so the song is extracted again instead of being trusted forever.
+    """
+    folder = Path(features_dir) / 'features' / sha
+    path = folder / 'receipt.json'
+    if not path.is_file():
+        return False
+    try:
+        receipt = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(receipt, dict) or receipt.get('complete') is not True or receipt.get('audio_sha256') != sha:
+        return False
+    decoded = receipt.get('decoded_samples')
+    if type(decoded) is not int or decoded <= 0:
+        return False
+    if expected_sample_count is not None and decoded != int(expected_sample_count):
+        return False
+    if receipt.get('frames') != (decoded + 959) // 960:
+        return False
+    if not isinstance(receipt.get('metadata'), dict) or receipt['metadata'].get('real_samples') != decoded:
+        return False
+    files = receipt.get('files')
+    if not isinstance(files, dict) or set(files) != FEATURE_FILES:
+        return False
+    for name, info in files.items():
+        if not isinstance(info, dict) or type(info.get('bytes')) is not int:
+            return False
+        file_path = folder / name
+        if not file_path.is_file() or file_path.stat().st_size != info['bytes']:
+            return False
+    return True
 
 
 def expected_samples(duration_us):
@@ -51,21 +90,45 @@ def main():
     a.add_argument('--shard', default='0/1', help='i/n: this process handles songs whose index mod n == i')
     a.add_argument('--prefetch', type=int, default=32, help='decoded songs held ahead of the GPU (memory bound)')
     args = a.parse_args()
+    if not args.tape_dir.is_dir():
+        print(f'tape-dir 不存在：{args.tape_dir}', file=sys.stderr)
+        return 1
     durations = {}
     for f in sorted(args.tape_dir.glob('*-chart.json')):
         c = json.loads(f.read_text())
         durations.setdefault(c['audio_sha256'], int(c['duration_us']))
-    si, sn = (int(x) for x in args.shard.split('/'))
+    if not durations:
+        print(f'tape-dir 中没有 *-chart.json：{args.tape_dir}', file=sys.stderr)
+        return 1
+    try:
+        si, sn = (int(x) for x in args.shard.split('/'))
+    except ValueError:
+        print(f'--shard 应写成 i/n，当前是 {args.shard!r}', file=sys.stderr)
+        return 1
+    if sn <= 0 or not 0 <= si < sn:
+        print(f'--shard 要求 0 <= i < n 且 n > 0，当前是 {args.shard!r}', file=sys.stderr)
+        return 1
+    if not args.audio_dir.is_dir():
+        print(f'audio-dir 不存在：{args.audio_dir}', file=sys.stderr)
+        return 1
     mine = {sha for k, sha in enumerate(sorted(durations)) if k % sn == si}
-    extractor, backend = make_extractor(args.device, str(args.mert_source))
+    args.log.parent.mkdir(parents=True, exist_ok=True)
     log = open(args.log, 'a')
     state = dict(done=set(), skipped=set())
-    for line in args.log.read_text().splitlines() if args.log.exists() else []:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        (state['done'] if r.get('res') in ('ok', 'have') else state['skipped']).add(r.get('sha'))
+    # Filesystem receipts are the source of truth; old log error lines are not
+    # permanent bans because the operator may have fixed the audio and rerun.
+    # A malformed/partial/stale receipt is retried instead of being trusted.
+    for sha in mine:
+        if valid_complete_receipt(args.features_dir, sha, expected_samples(durations[sha])):
+            state['done'].add(sha)
+        else:
+            receipt_path = args.features_dir / 'features' / sha / 'receipt.json'
+            if receipt_path.is_file():
+                # prepare_features refuses to overwrite any existing receipt folder;
+                # move the invalid receipt aside so a clean retry can write new features.
+                receipt_path.replace(receipt_path.with_name('receipt.invalid.json'))
+
+    extractor = backend = None
 
     def decoded(item):
         sha, path = item
@@ -93,17 +156,29 @@ def main():
         todo = []
         for p in sorted(args.audio_dir.iterdir()):
             sha = p.name.split('.')[0]
-            if sha in mine and sha not in state['done'] and sha not in state['skipped'] \
-                    and not (args.features_dir / 'features' / sha / 'receipt.json').is_file():
+            if sha in mine and sha not in state['done'] and sha not in state['skipped']:
                 todo.append((sha, p))
         if not todo:
-            left = len(mine - state['done'])
-            if time.monotonic() - idle_since > args.until_idle_s:
-                log.write(json.dumps(dict(event='EXTRACT_IDLE_EXIT', remaining=left)) + '\n'); log.flush()
-                return
-            time.sleep(60)
+            unfinished = mine - state['done']
+            if not unfinished:
+                log.write(json.dumps(dict(event='EXTRACT_COMPLETE', songs=len(mine))) + '\n'); log.flush()
+                return 0
+            failed = unfinished & state['skipped']
+            if unfinished <= failed:
+                log.write(json.dumps(dict(event='EXTRACT_FAILED', remaining=sorted(unfinished))) + '\n')
+                log.flush()
+                return 1
+            waited = time.monotonic() - idle_since
+            if waited > args.until_idle_s:
+                log.write(json.dumps(dict(event='EXTRACT_IDLE_EXIT', remaining=len(unfinished),
+                                          missing=sorted(unfinished - failed))) + '\n')
+                log.flush()
+                return 1
+            time.sleep(min(60.0, max(1.0, args.until_idle_s - waited)))
             continue
         idle_since = time.monotonic()
+        if extractor is None:
+            extractor, backend = make_extractor(args.device, str(args.mert_source))
         def bounded(pool, items):
             # never more than --prefetch decoded songs in memory (Executor.map submits everything at once)
             from collections import deque
@@ -146,4 +221,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
