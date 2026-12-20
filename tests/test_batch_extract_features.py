@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.batch_extract_features import FEATURE_FILES, expected_samples, valid_complete_receipt
+from scripts.batch_extract_features import (CLOCK_PAD_SAMPLES, FEATURE_FILES, align_decoded_wave,
+                                            expected_samples, valid_complete_receipt)
 from beatfcn.audio.mert2 import REVISION
 
 
@@ -64,6 +65,27 @@ class BatchExtractReceiptTests(unittest.TestCase):
             receipt['metadata']['revision'] = '0' * 40
             receipt_path.write_text(json.dumps(receipt))
             self.assertFalse(valid_complete_receipt(tmp, sha))
+
+    def test_aligns_real_rounded_tape_duration_and_rejects_bad_short_decode(self):
+        import numpy as np
+        # Real stage01 song phira:61772: audio_sec=190.2248 -> duration_us=190224800;
+        # expected_samples gives 4565396 while ffmpeg decodes 4565394 samples.
+        duration_us = 190_224_800
+        expected = expected_samples(duration_us)
+        self.assertEqual(expected, 4_565_396)
+        wave = np.zeros(4_565_394, dtype=np.float32)
+        aligned, info = align_decoded_wave(wave, expected)
+        self.assertIsNotNone(aligned)
+        self.assertEqual(len(aligned), expected)
+        self.assertEqual(info, {'decoded': 4_565_394, 'expected': 4_565_396, 'padded': 2})
+        # Two samples is the 4-decimal rounding bound; anything larger is a bad decode.
+        short, short_info = align_decoded_wave(np.zeros(expected - CLOCK_PAD_SAMPLES - 1, np.float32), expected)
+        self.assertIsNone(short)
+        self.assertEqual(short_info['res'], 'short_decode')
+        long = np.ones(expected + 1, np.float32)
+        trimmed, trim_info = align_decoded_wave(long, expected)
+        self.assertEqual(len(trimmed), expected)
+        self.assertEqual(trim_info['truncated'], 1)
 
 
 if __name__ == '__main__':
