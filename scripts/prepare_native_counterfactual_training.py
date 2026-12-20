@@ -20,7 +20,7 @@ import json
 import re
 from pathlib import Path
 
-from beatfcn.data_prep.tape import resolve_tape
+from beatfcn.data_prep.tape import resolve_features_dir, resolve_tape
 from beatfcn.train.checkpoint_resume import validate_stage_parent
 from beatfcn.train.counterfactual_exposure import (DEFAULT_CONDITION_DROPOUT,
     DEFAULT_CURVE_CELL_US, DEFAULT_TREATMENT_MIX, FORMAT as EXPOSURE_FORMAT,
@@ -61,6 +61,27 @@ def key(path):
 
 def parse_json(value, default):
     return copy.deepcopy(default) if value is None else json.loads(value)
+
+
+def resolve_checkpoint_cadence(updates, requested=None):
+    """Full-checkpoint cadence in optimizer updates for this stage.
+
+    Default is 500 updates, capped at half the stage so a stage always gets an
+    intermediate full checkpoint (e.g. 480 updates -> every 240). An explicit
+    cadence larger than or equal to the stage would only ever fire on the final
+    update, which the runner already saves separately, so reject it instead of
+    pretending mid-stage recovery exists.
+    """
+    updates = int(updates)
+    if requested is None:
+        return min(500, max(1, updates // 2))
+    cadence = int(requested)
+    if cadence < 0:
+        raise ValueError('checkpoint_every_updates must be nonnegative')
+    if cadence > 0 and cadence >= updates:
+        raise ValueError(f'checkpoint_every_updates={cadence} must be smaller than optimizer updates={updates} '
+                         'so the stage writes an intermediate full checkpoint')
+    return cadence
 
 
 def budget(args):
@@ -158,7 +179,8 @@ def mode_ratio_weights(records, train, ratio='3:1'):
     missing = [mode for mode in MODE_SLOTS if wanted[mode] > 0 and mode not in counts]
     if missing:
         raise ValueError(f'train pool lacks {missing}, required by explicit mode ratio {ratio!r}; '
-                         'refusing to silently degenerate the production mix')
+                         'refusing to silently degenerate the production mix. '
+                         'For a Phira-only corpus pass --mode-ratio 1:0 (or recipe mode_ratio "1:0").')
     total = sum(wanted[mode] for mode in counts)
     if total <= 0:
         raise ValueError('mode ratio gives no slots to the modes present in the train pool')
@@ -253,7 +275,8 @@ def main(argv=None):
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
     parser.add_argument('--onset-scope', default='window', choices=('window', 'core'))
     parser.add_argument('--eval-every-updates', type=int, default=250)
-    parser.add_argument('--checkpoint-every-updates', type=int, default=500)
+    parser.add_argument('--checkpoint-every-updates', type=int, default=None,
+                        help='full checkpoint cadence in optimizer updates; default min(500, updates//2), must be < updates')
     parser.add_argument('--light-checkpoint-every-updates', type=int, default=250)
     parser.add_argument('--max-train-wall-s', type=int, default=12000)
     parser.add_argument('--benchmark-every-updates', type=int, default=250,
@@ -297,11 +320,21 @@ def main(argv=None):
         match = re.search(r'(?:^|/)step-(\d+)\.pt$', stage_checkpoint_path.name)
         if match:
             stage_from['updates'] = int(match.group(1))
+    mert_arg = Path(args.mert_features).expanduser()
+    if not mert_arg.is_absolute():
+        mert_arg = ROOT / mert_arg
+    resolved_mert = resolve_features_dir(mert_arg)
+    given = mert_arg.resolve() if mert_arg.exists() else mert_arg
+    if str(resolved_mert) != str(given):
+        print(json.dumps(dict(phase='mert_features_resolved', given=str(mert_arg),
+                              using=str(resolved_mert))), flush=True)
+    args.mert_features = str(resolved_mert)
     tape_arg = Path(args.tape)
     if not tape_arg.is_absolute():
         tape_arg = ROOT / tape_arg
     tape_path = resolve_tape(tape_arg)
     updates, steps = budget(args)
+    checkpoint_every_updates = resolve_checkpoint_cadence(updates, args.checkpoint_every_updates)
     accum = int(args.accum_steps)
     warmup = (min(500, max(1, round(.05 * updates))) if args.warmup_updates is None
               else int(args.warmup_updates))
@@ -345,14 +378,14 @@ def main(argv=None):
         mel_normalization=(dict(path=args.mel_stats, sha256=digest(ROOT/args.mel_stats))
                            if args.mel_stats else 'none'),
         skip_initial_eval=True, skip_generation=True,
-        checkpoint_every=every(args.checkpoint_every_updates, accum), checkpoint_keep=1,
+        checkpoint_every=every(checkpoint_every_updates, accum), checkpoint_keep=1,
         light_checkpoint_every=every(args.light_checkpoint_every_updates, accum),
         light_checkpoint_keep=2,
         # Legacy ``checkpoints`` also triggered full checkpoint saves; new plans
         # separate heavy checkpoint cadence from evaluation cadence.
-        checkpoints=(list(range(every(args.checkpoint_every_updates, accum), steps+1,
-                                every(args.checkpoint_every_updates, accum)))
-                     if args.checkpoint_every_updates else []),
+        checkpoints=(list(range(every(checkpoint_every_updates, accum), steps+1,
+                                every(checkpoint_every_updates, accum)))
+                     if checkpoint_every_updates else []),
         eval_checkpoints=(list(range(every(args.eval_every_updates, accum), steps+1,
                                      every(args.eval_every_updates, accum)))
                           if args.eval_every_updates else []),

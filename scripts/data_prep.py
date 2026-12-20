@@ -102,7 +102,8 @@ def _run_tape(args):
     result = tape.build(data_root=args.data_root, targets_root=args.targets_root,
                         features_root=args.features_root, output=args.output,
                         workers=args.workers, limit=args.limit,
-                        phrase_bounds=args.phrase_bounds, keep_base=args.keep_base)
+                        phrase_bounds=args.phrase_bounds, keep_base=args.keep_base,
+                        core_us=args.core_us)
     if result.get('returncode'):
         raise SystemExit(result['returncode'])
     return result
@@ -167,6 +168,8 @@ def main(argv=None):
     p.add_argument('--phrase-bounds', choices=('mert', 'none'), default='mert',
                    help='按 MERT 乐段切（默认），或 none 只留固定网格')
     p.add_argument('--keep-base', action='store_true', help='乐段版建成后保留固定网格那份')
+    p.add_argument('--core-us', type=int, default=0,
+                   help='单个请求的硬上限（微秒）；0=不额外压，固定 8 秒窗口传 8000000')
     p.add_argument('--out', default=None)
     p.set_defaults(func=_run_tape)
 

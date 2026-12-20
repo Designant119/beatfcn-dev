@@ -107,8 +107,31 @@ def _validate_phrase_tape(phrase, base):
     return phrase
 
 
+def resolve_features_dir(value, *, repo=None):
+    """Accept either the direct feature store (<dir>/<sha>/receipt.json) or its parent.
+
+    ``batch_extract_features --features-dir DIR`` writes ``DIR/features/<sha>/`` while
+    tape/plan readers need the directory directly containing ``<sha>/receipt.json``.
+    Only auto-descend when the direct level has no receipts and ``features/`` does,
+    so explicit direct paths and empty smoke paths keep their old meaning.
+    """
+    path = Path(value).expanduser()
+    if repo is not None and not path.is_absolute():
+        path = Path(repo) / path
+    if path.is_dir():
+        def has_receipts(folder):
+            return any((child / 'receipt.json').is_file()
+                       for child in folder.iterdir() if child.is_dir())
+        if has_receipts(path):
+            return path.resolve()
+        nested = path / 'features'
+        if nested.is_dir() and has_receipts(nested):
+            return nested.resolve()
+    return path
+
+
 def build(data_root='/data', targets_root=None, features_root=None, output=None,
-          workers=16, limit=0, repo=None, phrase_bounds='mert', keep_base=False):
+          workers=16, limit=0, repo=None, phrase_bounds='mert', keep_base=False, core_us=0):
     """Run the tape builder, then re-cut at MERT phrase boundaries.
 
     ``build_full_native_tape`` cuts at a fixed ``MAX_CORE_US`` grid; the phrase
@@ -117,12 +140,23 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
     builds get their own ``-limit{N}`` phrase sibling and never delete/overwrite
     the full training artifacts.
     """
+    core_us = int(core_us or 0)
+    if core_us < 0:
+        raise ValueError('core_us must be nonnegative')
     repo_path = Path(repo or Path(__file__).resolve().parents[2]).expanduser().resolve()
     data_root = _resolve_path(data_root, repo_path)
-    targets_root = (_resolve_path(targets_root, repo_path) if targets_root
-                    else data_root / 'full-database-v1' / 'targets' / 'targets')
+    if targets_root:
+        targets_root = _resolve_path(targets_root, repo_path)
+    else:
+        default_targets = data_root / 'full-database-v1' / 'targets' / 'targets'
+        flat_targets = data_root / 'targets'
+        # The standalone ingest_phira_dataset.py writes canonical/ and targets/
+        # directly under --out; accept that flat database layout as well as the
+        # unified data_prep full-database-v1 tree.
+        targets_root = default_targets if default_targets.is_dir() or not flat_targets.is_dir() else flat_targets
     features_root = (_resolve_path(features_root, repo_path) if features_root
                      else data_root / 'full-database-v1' / 'mert-graph-diagnostic-v2' / 'features')
+    features_root = resolve_features_dir(features_root)
     output = (_resolve_path(output, repo_path) if output
               else data_root / 'full-database-v1' / 'native-v2-tape')
     repo = str(repo_path)
@@ -145,6 +179,8 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
     env = dict(os.environ, PYTHONPATH=repo)
     if os.environ.get('PYTHONPATH'):
         env['PYTHONPATH'] += os.pathsep + os.environ['PYTHONPATH']
+    if core_us:
+        env['BEATFCN_CORE_US'] = str(core_us)
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
     result = dict(returncode=proc.returncode, output=str(output), phrase_output=None)
@@ -164,6 +200,8 @@ def build(data_root='/data', targets_root=None, features_root=None, output=None,
     cmd = [sys.executable, '-u', '-m', 'scripts.rebuild_native_tape_mert',
            '--tape', str(tape_json), '--features-dir', str(features_root),
            '--output', str(phrase_output), '--phrase-bounds', phrase_bounds]
+    if core_us:
+        cmd += ['--core-us', str(core_us)]
     print(' '.join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=repo, env=env, text=True)
     result.update(returncode=proc.returncode, phrase_output=str(phrase_output),

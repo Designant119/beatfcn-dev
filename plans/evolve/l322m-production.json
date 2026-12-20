@@ -16,6 +16,7 @@
  "generation_output": "/data/evolve/l322m-production-generation.json",
  "generation_dir": "/data/evolve/l322m-production-generation",
  "optimizer_updates": 2400,
+ "mode_ratio": "1:0",
  "steps": 9600,
  "horizon_updates": 2400,
  "accum_steps": 4,
@@ -27,7 +28,7 @@
  "minimum_lr": 0.00001,
  "ema_decay": 0.999,
  "validation_count": 200,
- "checkpoint_every_updates": 500,
+ "checkpoint_every_updates": 240,
  "light_checkpoint_every_updates": 250,
  "checkpoint_keep": 1,
  "light_checkpoint_keep": 2,
@@ -54,7 +55,7 @@
   "timed_intensity": true,
   "grad_checkpointing": true
  },
- "note": "这是生产配方入口：开始训练时先用 build_l322m_production 生成冻结 exposure/plan（会读 /data/round5-level/plan.json 当结构模板），再交给 run_local_song_baseline。4090 24G 用 1 条/次 + 梯度检查点；accum_steps=4 是每 4 条请求更新一次。",
+ "note": "这是生产配方入口：开始训练时先用 build_l322m_production 生成冻结 exposure/plan（会读 /data/round5-level/plan.json 当结构模板），再交给 run_local_song_baseline。4090 24G 用 1 条/次 + 梯度检查点；accum_steps=4 是每 4 条请求更新一次。当前五批全是 Phira 谱面，mode_ratio 明确写 1:0；以后补到 mania_4k 数据再改成 3:1。checkpoint_every_updates=240 保证每个约 480 更新的阶段里至少有一份中途完整 checkpoint。",
  "schedule": {
   "horizon_updates": 2400,
   "warmup_updates": 100,

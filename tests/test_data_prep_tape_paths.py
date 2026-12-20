@@ -46,6 +46,90 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(manifest_row_admitted(dict(base, status='failed')))
 
 
+class ManifestBackfillTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_fixture(self, chart_id='phira:123', canonical_sha=None):
+        canonical = self.out / 'canon' / 'phira' / '123.json'
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        doc = dict(chart_id=chart_id, source='phira', native_id='123', mode='phira',
+                   title='Song', artist='Artist', audio_sha256='a' * 64, audio_sec=123.4,
+                   codec='mp3', audio_ext='mp3')
+        canonical.write_text(json.dumps(doc), encoding='utf-8')
+        sha = canonical_sha or hashlib.sha256(canonical.read_bytes()).hexdigest()
+        folder = self.out / 'targets' / 'chart-folder'
+        folder.mkdir(parents=True, exist_ok=True)
+        import numpy as np
+        np.save(folder / 'filtered.npy', np.array([[1_000_000, 1_000_000, 0, -1]], dtype=np.int64))
+        (folder / 'receipt.json').write_text(json.dumps(dict(
+            chart_id=chart_id, audio_sha256='a' * 64, split='val',
+            canonical_sha256=sha, mode='phira', targets_prepared=True)), encoding='utf-8')
+        return canonical
+
+    def test_writes_admitted_manifest_rows_from_existing_targets(self):
+        from scripts.ingest_phira_dataset import write_manifest_from_db
+        self.write_fixture()
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 1)
+        self.assertEqual(result['skipped'], [])
+        manifest = self.out / 'manifest' / 'charts.jsonl'
+        self.assertEqual(result['path'], str(manifest))
+        rows = [json.loads(line) for line in manifest.read_text().splitlines()]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row['chart_id'], row['source'], row['native_id'], row['split']),
+                         ('phira:123', 'phira', '123', 'val'))
+        self.assertEqual(row['audio_sha256'], 'a' * 64)
+        self.assertTrue(tape.manifest_row_admitted(row))
+        self.assertEqual((row['title'], row['artist'], row['audio_sec']), ('Song', 'Artist', 123.4))
+
+    def test_rejects_target_events_beyond_audio_clock_and_quantization_collisions(self):
+        from scripts.ingest_phira_dataset import write_manifest_from_db
+        import numpy as np
+        self.write_fixture()
+        folder = self.out / 'targets' / 'chart-folder'
+        # audio_sec=123.4 -> events past 123_400_000 us must not enter manifest
+        np.save(folder / 'filtered.npy', np.array([[123_500_000, 123_500_000, 0, -1]], dtype=np.int64))
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertIn('outside audio clock', result['skipped'][0]['why'])
+        # Two identical tap onsets quantize to the same millisecond event.
+        np.save(folder / 'filtered.npy', np.array([
+            [1_000_000, 1_000_000, 0, -1], [1_000_001, 1_000_001, 0, -1]], dtype=np.int64))
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertIn('model_view_quarantine', result['skipped'][0]['why'])
+
+    def test_skips_receipt_whose_canonical_digest_no_longer_matches(self):
+        from scripts.ingest_phira_dataset import write_manifest_from_db
+        self.write_fixture(canonical_sha='0' * 64)
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertEqual(result['skipped'][0]['why'], 'canonical sha mismatch')
+        self.assertEqual((self.out / 'manifest' / 'charts.jsonl').read_text(), '')
+
+
+class FeaturesPathTests(unittest.TestCase):
+    def test_direct_feature_store_is_kept_and_parent_descends_to_features(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            sha = 'a' * 64
+            store = parent / 'features' / sha
+            store.mkdir(parents=True)
+            (store / 'receipt.json').write_text('{}')
+            self.assertEqual(tape.resolve_features_dir(parent), (parent / 'features').resolve())
+            self.assertEqual(tape.resolve_features_dir(parent / 'features'),
+                             (parent / 'features').resolve())
+            empty = parent / 'empty'
+            empty.mkdir()
+            self.assertEqual(tape.resolve_features_dir(empty), empty)
+
+
 class FindTapeTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -163,6 +247,71 @@ class ResolveTapeTests(unittest.TestCase):
 
 
 class ProductionInvariantTests(unittest.TestCase):
+    def test_scale_config_enables_grad_checkpointing_before_prep(self):
+        from scripts import build_l322m_production as prod
+        config = prod.production_scale_config({'config': {'d': 1024}})
+        self.assertTrue(config['grad_checkpointing'])
+        self.assertEqual(config['d'], 1024)
+
+    def test_mode_ratio_validation_accepts_pure_phira_and_rejects_bad_shapes(self):
+        from scripts import build_l322m_production as prod
+        prod.validate_mode_ratio('1:0')
+        prod.validate_mode_ratio('3:1')
+        for bad in ('3', '0:0', '-1:1', 'a:b'):
+            with self.assertRaises(SystemExit):
+                prod.validate_mode_ratio(bad)
+
+    def test_checkpoint_cadence_must_leave_room_for_an_intermediate_checkpoint(self):
+        from scripts import build_l322m_production as prod
+        prod.validate_checkpoint_cadence(480, 240)
+        prod.validate_checkpoint_cadence(2400, 500)
+        with self.assertRaises(SystemExit):
+            prod.validate_checkpoint_cadence(480, 500)
+        with self.assertRaises(SystemExit):
+            prod.validate_checkpoint_cadence(480, 480)
+        with self.assertRaises(SystemExit):
+            prod.validate_checkpoint_cadence(480, 0)
+
+    def test_prepare_checkpoint_cadence_defaults_inside_the_stage_and_rejects_explicit_noop(self):
+        from scripts.prepare_native_counterfactual_training import resolve_checkpoint_cadence
+        self.assertEqual(resolve_checkpoint_cadence(2400), 500)
+        self.assertEqual(resolve_checkpoint_cadence(480), 240)
+        self.assertEqual(resolve_checkpoint_cadence(2), 1)
+        self.assertEqual(resolve_checkpoint_cadence(480, 120), 120)
+        self.assertEqual(resolve_checkpoint_cadence(480, 0), 0)
+        for bad in (480, 500):
+            with self.assertRaises(ValueError):
+                resolve_checkpoint_cadence(480, bad)
+        with self.assertRaises(ValueError):
+            resolve_checkpoint_cadence(480, -1)
+
+    def test_stage_preflight_rejects_overwriting_parent_plan_or_products(self):
+        from scripts import build_l322m_production as prod
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent_plan = root / 'stage01-plan.json'
+            parent_plan.write_text('{}')
+            parent = dict(id='stage01', output='/data/evolve/stage01-training.json',
+                          checkpoint_dir='/data/evolve/stage01-checkpoints')
+            recipe = dict(name='stage02', output='/data/evolve/stage02-training.json',
+                          checkpoint_dir='/data/evolve/stage02-checkpoints')
+            name, paths = prod.preflight_stage_paths(recipe, parent, parent_plan,
+                root / 'stage02-plan.json', root / 'stage02-exposure.json')
+            self.assertEqual(name, 'stage02')
+            self.assertTrue(paths['plan_output'].is_absolute())
+            bad = dict(recipe, plan_output=str(parent_plan),
+                       exposure=str(root / 'stage02-exposure.json'))
+            with self.assertRaises(SystemExit):
+                prod.preflight_stage_paths(bad, parent, parent_plan, parent_plan,
+                                           root / 'stage02-exposure.json')
+            same_output = dict(recipe, output=parent['output'])
+            with self.assertRaises(SystemExit):
+                prod.preflight_stage_paths(same_output, parent, parent_plan,
+                                           root / 'stage02-plan.json', root / 'stage02-exposure.json')
+            with self.assertRaises(SystemExit):
+                prod.preflight_stage_paths(dict(recipe, name='stage01'), parent, parent_plan,
+                                           root / 'stage02-plan.json', root / 'stage02-exposure.json')
+
     def test_explicit_empty_mel_stats_does_not_inherit_base_mel(self):
         from scripts import build_l322m_production as prod
         base = {'mel_normalization': {'path': '/data/mel.json'}}
@@ -205,16 +354,19 @@ class TapeBuildRemovalTests(unittest.TestCase):
         manifest.write_text(json.dumps(dict(chart_id='phira:1', status='parsed',
             kept=True, source='phira', split='train', audio_sha256='a'*64)) + '\n')
         self.commands = []
+        self.envs = []
 
     def tearDown(self):
         self._tmp.cleanup()
 
     def run_build(self, *, limit=0, phrase_complete=True, phrase_skipped=(), rebuild_code=0,
-                  keep_base=False, phrase_chart_id='phira:1', data_root=None, features_root=None):
+                  keep_base=False, phrase_chart_id='phira:1', data_root=None, features_root=None,
+                  core_us=0):
         phrase = Path(str(self.output) + ('-phrase' if not limit else f'-limit{limit}-phrase'))
 
-        def fake_run(cmd, **_kwargs):
+        def fake_run(cmd, **kwargs):
             self.commands.append(list(cmd))
+            self.envs.append(dict(kwargs.get('env') or {}))
             if 'scripts.build_full_native_tape' in cmd:
                 return SimpleNamespace(returncode=0)
             phrase.mkdir(parents=True, exist_ok=True)
@@ -229,7 +381,7 @@ class TapeBuildRemovalTests(unittest.TestCase):
                               targets_root=str(self.root / 'targets'),
                               features_root=features_root or str(self.root / 'features'),
                               output=str(self.output), workers=1, limit=limit,
-                              repo=str(self.root), keep_base=keep_base)
+                              repo=str(self.root), keep_base=keep_base, core_us=core_us)
         finally:
             tape.subprocess.run = original
 
@@ -265,6 +417,28 @@ class TapeBuildRemovalTests(unittest.TestCase):
         self.assertEqual(rebuild_cmd[rebuild_cmd.index('--features-dir') + 1],
                          str(custom.resolve()))
         self.assertNotIn('--features-root', rebuild_cmd)
+
+    def test_core_us_reaches_base_build_and_phrase_rebuild(self):
+        result = self.run_build(limit=0, core_us=8_000_000)
+        self.assertEqual(result['returncode'], 0)
+        build_cmd, rebuild_cmd = self.commands
+        self.assertEqual(self.envs[0].get('BEATFCN_CORE_US'), '8000000')
+        self.assertEqual(self.envs[1].get('BEATFCN_CORE_US'), '8000000')
+        self.assertEqual(rebuild_cmd[rebuild_cmd.index('--core-us') + 1], '8000000')
+
+    def test_core_us_cli_flag_is_forwarded_and_negative_rejected(self):
+        from scripts import data_prep
+        captured = {}
+        original_build, original_write = tape.build, data_prep._write
+        tape.build = lambda **kwargs: captured.update(kwargs) or {'returncode': 0}
+        data_prep._write = lambda *args, **kwargs: None
+        try:
+            data_prep.main(['tape', '--data-root', str(self.root), '--core-us', '8000000'])
+        finally:
+            tape.build, data_prep._write = original_build, original_write
+        self.assertEqual(captured.get('core_us'), 8_000_000)
+        with self.assertRaises(ValueError):
+            original_build(data_root=str(self.root), core_us=-1)
 
     def test_missing_manifest_fails_closed_without_spawning_builder(self):
         (self.root / 'manifest' / 'charts.jsonl').unlink()
