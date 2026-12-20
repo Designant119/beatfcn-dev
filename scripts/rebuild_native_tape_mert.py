@@ -73,6 +73,9 @@ def main():
         if existing.get('limit') is None:
             raise SystemExit('限额重建拒绝覆盖全量乐段 tape：%s' % existing_tape)
     output.mkdir(parents=True, exist_ok=True)
+    from beatfcn.model import features as FE
+    request_core_us = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
+                                       if os.environ.get('BEATFCN_CORE_US') else 0) or FE.MAX_CORE_US
     charts, skipped = [], []
     retries = int(os.environ.get('BEATFCN_REBUILD_RETRIES', '2'))
     for chart in source['charts']:
@@ -83,6 +86,11 @@ def main():
                 raw_target = Path(chart['target_path'])
                 if not raw_target.is_absolute():
                     raw_target = source_path.parent / raw_target
+                if not raw_target.is_file():
+                    raise FileNotFoundError(f'target file missing: {raw_target}')
+                expected_target_sha = chart.get('target_sha256')
+                if expected_target_sha and sha(raw_target) != expected_target_sha:
+                    raise ValueError('source target changed from its tape sha256: ' + str(raw_target))
                 events = events_from(str(raw_target), chart['mode'])
                 bounds = ()
                 phrase_mode = args.phrase_bounds
@@ -100,12 +108,12 @@ def main():
                         count=args.phrase_count, gap=args.phrase_gap,
                         max_phrase_us=caps or None, direct_dir=True)
                 rows, tokens, targets = requests_for_chart(
-                    events, chart['mode'], dur, chart['split'], bounds=bounds)
+                    events, chart['mode'], dur, chart['split'], bounds=bounds, core_us=request_core_us)
                 stem = chart['chart_id'].replace(':', '-')
                 tp, kp = output/f'{stem}-targets.npz', output/f'{stem}-tokens.npy'
                 np.savez(tp, **targets)
                 np.save(kp, tokens, allow_pickle=False)
-                charts.append(dict(chart, duration_us=dur, target_path=str(tp), token_path=str(kp),
+                charts.append(dict(chart, duration_us=dur, target_path=tp.name, token_path=kp.name,
                     target_sha256=sha(tp), token_sha256=sha(kp), phrase_mode=phrase_mode,
                     phrase_bounds=[int(b) for b in bounds], requests=rows))
                 reason = None
@@ -122,9 +130,11 @@ def main():
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
         source_tape_sha256=sha(source_path), canonical_receipt_sha256=None,
-        longest_request_us=longest_request_us, charts=charts, removals=[],
-        limit=source.get('limit'))
-    (output/'tape.json').write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
+        longest_request_us=longest_request_us, request_core_us=request_core_us,
+        charts=charts, removals=[], limit=source.get('limit'))
+    temporary = output/'tape.json.tmp'
+    temporary.write_text(json.dumps(tape, ensure_ascii=False, indent=1)+'\n')
+    temporary.replace(output/'tape.json')
     print(json.dumps(dict(charts=len(charts), requests=sum(len(c['requests']) for c in charts),
         skipped=len(skipped), output=str(output)), ensure_ascii=False))
     if skipped:

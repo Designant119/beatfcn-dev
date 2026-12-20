@@ -54,10 +54,14 @@ def _prepare_plan(plan_path, data_root, *, repo=REPO):
     data_root = str(Path(data_root).expanduser().resolve())
     plan = json.loads(plan_path.read_text())
     if data_root != '/data':
-        plan = _rewrite(plan, '/data', data_root.rstrip('/'))
-        staged = plan_path.with_name(plan_path.stem + '.data-root.json')
-        staged.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n')
-        plan_path = staged
+        rewritten = _rewrite(plan, '/data', data_root.rstrip('/'))
+        # Only stage a rebased plan when /data actually appears. Staging an
+        # identical copy changes the plan sha; a later stage_from_plan pointing
+        # at the original JSON then fails load_stage's sha identity check.
+        if rewritten != plan:
+            staged = plan_path.with_name(plan_path.stem + '.data-root.json')
+            staged.write_text(json.dumps(rewritten, ensure_ascii=False, indent=2) + '\n')
+            plan, plan_path = rewritten, staged
 
     def resolve(value):
         path = Path(value).expanduser()

@@ -38,6 +38,21 @@ class CloudTrainEntryTests(unittest.TestCase):
             # output is a file: its parent must exist. checkpoint_dir is created by the driver.
             self.assertTrue((root / 'out').is_dir())
 
+
+    def test_prepare_plan_does_not_stage_when_no_data_prefix_needs_rewrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tape.json').write_text('{}')
+            (root / 'features').mkdir()
+            plan_path = root / 'plan.json'
+            plan_path.write_text(json.dumps({
+                'tape': str(root / 'tape.json'),
+                'mert_features': str(root / 'features'),
+                'output': str(root / 'out' / 'model.pt')}))
+            plan, staged = _prepare_plan(plan_path, str(root))
+            self.assertEqual(staged, plan_path)
+            self.assertFalse((root / 'plan.data-root.json').exists())
+
     def test_prepare_plan_rebases_data_root_and_checks_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

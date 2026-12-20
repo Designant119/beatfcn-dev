@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -27,11 +28,12 @@ def chart(root, features, name, audio, split, mode='phira', chart_id=None):
 
 
 class FullNativeTapeTests(unittest.TestCase):
-    def run_builder(self, *extra, check=True):
+    def run_builder(self, *extra, check=True, env=None):
         return subprocess.run([sys.executable, '-m', 'scripts.build_full_native_tape',
             '--targets-root', str(self.targets), '--features-root', str(self.features),
             '--output', str(self.output), '--workers', '2', *extra],
-            cwd=ROOT, capture_output=True, text=True, check=check)
+            cwd=ROOT, capture_output=True, text=True, check=check,
+            env={**os.environ, **(env or {})})
 
     def test_parallel_resume_and_split_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +151,32 @@ class FullNativeTapeTests(unittest.TestCase):
             sidecar.write_text(json.dumps(payload))
             self.run_builder()
             upgraded = json.loads(sidecar.read_text())
-            self.assertEqual(upgraded['source_signature']['build_contract'], 2)
+            self.assertEqual(upgraded['source_signature']['build_contract'], 3)
+
+
+    def test_portable_relative_asset_paths_and_core_signature_invalidation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            chart(self.targets, self.features, '1', 'a'*64, 'train')
+            self.run_builder(env={'BEATFCN_CORE_US': '8000000'})
+            tape = json.loads((self.output/'tape.json').read_text())
+            built = tape['charts'][0]
+            self.assertEqual(built['target_path'], 'phira-1-targets.npz')
+            self.assertEqual(built['token_path'], 'phira-1-tokens.npy')
+            self.assertFalse(Path(built['target_path']).is_absolute())
+            self.assertEqual(len(built['requests']), 2)  # 10 s song split at 8 s
+            sidecar = self.output/'phira-1-chart.json'
+            signature = json.loads(sidecar.read_text())['source_signature']
+            self.assertEqual(signature['build_contract'], 3)
+            self.assertEqual(signature['request_core_us'], 8_000_000)
+            first_mtime = sidecar.stat().st_mtime_ns
+            self.run_builder(env={'BEATFCN_CORE_US': '16000000'})
+            rebuilt = json.loads((self.output/'tape.json').read_text())['charts'][0]
+            self.assertEqual(len(rebuilt['requests']), 1)  # core change must rebuild sidecar
+            self.assertNotEqual(sidecar.stat().st_mtime_ns, first_mtime)
+            self.assertEqual(rebuilt['target_path'], 'phira-1-targets.npz')
 
     def test_limit_with_stale_canonical_errors_out_instead_of_writing_empty_smoke(self):
         with tempfile.TemporaryDirectory() as tmp:

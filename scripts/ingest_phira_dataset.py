@@ -79,6 +79,11 @@ def validate_receipt_for_tape(folder, receipt, document):
     if not isinstance(audio_sec, (int, float)) or audio_sec <= 0:
         return 'missing positive audio_sec'
     duration_us = int(round(float(audio_sec) * 1_000_000))
+    from beatfcn.model.full_event_codec import EventVocabulary
+    max_vocab_us = int(EventVocabulary().max_duration_ms) * 1000
+    if duration_us > max_vocab_us:
+        return ('audio duration %.3fs exceeds event vocabulary %.1fs'
+                % (float(audio_sec), max_vocab_us / 1_000_000))
     target = Path(folder) / 'filtered.npy'
     if not target.is_file():
         return 'filtered target missing'

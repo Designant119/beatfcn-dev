@@ -107,6 +107,10 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             inherited = list(argv)
             index = inherited.index('--vocabulary')
             del inherited[index:index + 2]
+            # Also cover the default base-plan fallback (probe-plan.json is
+            # absent in the repo, plans/base-plan-round5.json carries notalix).
+            index = inherited.index('--base-plan')
+            del inherited[index:index + 2]
             prep.main(inherited)
             inherited_plan = json.loads(plan_path.read_text())
             self.assertEqual(inherited_plan['vocabulary'],

@@ -101,6 +101,14 @@ def phira_rating_eligible(row):
 
 def selected_for_training(r) -> bool:
     """Metadata eligibility; technical, clock, split and quota checks remain separate."""
+    # Metadata rows consumed by ingest screening do not carry audio_sec; when
+    # present, enforce the codec's absolute event-vocabulary clock ceiling so
+    # admission matches build_full_native_tape (a >20 min chart cannot encode).
+    audio_sec = r.get('audio_sec')
+    if isinstance(audio_sec, (int, float)) and audio_sec > 0:
+        from beatfcn.model.full_event_codec import EventVocabulary
+        if float(audio_sec) > int(EventVocabulary().max_duration_ms) * 1000 / 1_000_000:
+            return False
     if r.get('source') == 'phira':
         # 全量口径（2026-11-15 用户决定，v5）：采音等价性已验证——SP/4K/ADOFAI 这些
         # 「表演很 special」的谱，其采音与常规谱没有区别，差别只在 note 的排布表演，
