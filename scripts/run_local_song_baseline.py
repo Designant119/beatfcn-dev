@@ -26,6 +26,7 @@ from beatfcn.train.exposure_loader import (make_vocabulary, is_default_vocabular
     plan_loader_settings)
 from beatfcn.train.counterfactual_exposure import FORMAT as COUNTERFACTUAL_FORMAT
 from beatfcn.train.ema import ParameterEMA
+from beatfcn.train.heldout_evaluation import diagnostic_density_curves, evaluate_validation
 from scripts.run_local_event_experiment import memory, sync
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,33 +96,6 @@ def checkpoint_due(plan, step, stepped=True):
 def evaluation_due(plan, step):
     steps = plan['eval_checkpoints'] if 'eval_checkpoints' in plan else plan.get('checkpoints', [])
     return step in steps
-
-
-def diagnostic_density_curves(events, request, *, cell_us=100_000, curve_cell_us=2_000_000,
-                              scale=16.):
-    """Specified baseline / zero / shuffled curves for validation control diagnostics.
-
-    The unconditional validation request has no intensity tokens; comparing two
-    absent curves only measures the mask (always zero). Build a real target-density
-    baseline and mutate only the density column while keeping every cell valid.
-    """
-    from beatfcn.train.counterfactual_density import achieved_density_segments
-    segments = achieved_density_segments(events, request.start_us, request.end_us,
-                                         cell_us=curve_cell_us)
-    baseline = grid_density_curve(segments, request.start_us, request.end_us,
-                                  cell_us=cell_us, scale=scale)
-    zero = grid_density_curve(
-        [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=0.)],
-        request.start_us, request.end_us, cell_us=cell_us, scale=scale)
-    shuffled_intensity = np.array(baseline['intensity'], copy=True)
-    if shuffled_intensity.ndim == 2 and shuffled_intensity.shape[-1] == 3:
-        shuffled_intensity[:, 0] = shuffled_intensity[::-1, 0]
-    else:
-        shuffled_intensity = shuffled_intensity[::-1]
-    shuffled = dict(intensity=shuffled_intensity,
-                    intensity_times=np.array(baseline['intensity_times'], copy=True),
-                    intensity_valid=np.array(baseline['intensity_valid'], copy=True))
-    return baseline, zero, shuffled
 
 
 def finite_or_none(value):
@@ -617,84 +591,13 @@ def run(plan_path, resume=False, yield_after=None):
             if old != path:
                 old.unlink(missing_ok=True)
 
-    def teacher_inputs(index):
-        row = panel.records[index]
-        if row['split'] != 'val' or np.asarray(row['controls'])[:, 2].any():
-            raise ValueError('Diagnostic validation contains training or hidden condition input')
-        inp, sequence = batch([index])
-        if 'intensity' not in inp:
-            req = event_request(row['request'])
-            inp = dict(inp)
-            curve = grid_density_curve([], req.start_us, req.end_us,
-                cell_us=int(plan.get('counterfactual_cell_us', 100_000)), scale=16.)
-            inp.update({key: torch.as_tensor(value)[None].to(device)
-                        for key, value in curve.items()})
-        return row, inp, sequence
-
-    @torch.no_grad()
     def evaluate():
         tick = time.monotonic()
-        model.eval()
-        values = []
-        for index in plan['validation_indices']:
-            row, inp, sequence = teacher_inputs(index)
-            onset_auc = None
-            if onset_settings is not None:
-                from beatfcn.train.training_objective import onset_presence_auc
-                logits, aux = model(inp, sequence, return_aux=True)
-                onset_auc = onset_presence_auc(aux, sequence)
-            else:
-                logits = model(inp, sequence)
-            loss = event_loss(logits, sequence)
-            diagnostics = {} if onset_auc is None else dict(onset_auc=onset_auc)
-            intensity = inp.get('intensity')
-            if intensity is not None:
-                request = event_request(row['request'])
-                baseline_curve, zero_curve, shuffled_curve = diagnostic_density_curves(
-                    panel.targets(index), request,
-                    cell_us=int(plan.get('counterfactual_cell_us', 100_000)),
-                    curve_cell_us=int(plan.get('counterfactual_curve_cell_us', 2_000_000)),
-                    scale=16.)
-
-                def with_curve(curve):
-                    data = dict(inp)
-                    for key, value in curve.items():
-                        data[key] = torch.as_tensor(value)[None].to(device)
-                    return data
-
-                baseline_loss = float(event_loss(model(with_curve(baseline_curve), sequence), sequence))
-                zero_loss = float(event_loss(model(with_curve(zero_curve), sequence), sequence))
-                shuffled_loss = float(event_loss(model(with_curve(shuffled_curve), sequence), sequence))
-                diagnostics.update(curve_baseline_ce=baseline_loss,
-                    zero_curve_ce=zero_loss, shuffled_curve_ce=shuffled_loss,
-                    delta_zero=zero_loss-baseline_loss,
-                    delta_shuffled=shuffled_loss-baseline_loss)
-            values.append(dict(index=index, mode=row['mode'], component=row['component'],
-                               chart_id=row['chart_id'], request_ce=float(loss), **diagnostics))
-        if ema is not None and plan['ema'].get('evaluate', True):
-            # Same unconditional teacher-forced requests with the EMA weights.
-            with ema.swapped():
-                for value in values:
-                    _, inp, sequence = teacher_inputs(value['index'])
-                    value['ema_request_ce'] = float(event_loss(model(inp, sequence), sequence))
+        point = evaluate_validation(model, panel, plan, device=device, batch=batch, ema=ema)
         sync(device)
         report['evaluation_s'] += time.monotonic()-tick
-        control = {}
-        for key in ('delta_zero', 'delta_shuffled'):
-            present = [r[key] for r in values if key in r]
-            if present:
-                control[key] = float(np.mean(present))
         report['curve'].append(dict(step=report['updates'], valid_tokens=report['valid_tokens'],
-            requests=report['requests'], val=values,
-            mode_val_ce={mode: float(np.mean([r['request_ce'] for r in values if r['mode'] == mode]))
-                         for mode in ('phira', 'mania_4k') if any(r['mode'] == mode for r in values)},
-            mode_ema_val_ce=({mode: float(np.mean([r['ema_request_ce'] for r in values if r['mode'] == mode]))
-                              for mode in ('phira', 'mania_4k') if any(r['mode'] == mode for r in values)}
-                             if values and 'ema_request_ce' in values[0] else None),
-            onset_auc=(float(np.mean([r['onset_auc'] for r in values if r.get('onset_auc') is not None]))
-                       if any(r.get('onset_auc') is not None for r in values) else None),
-            control_response=control or None,
-            scope='teacher-forced midpoint requests; control response vs target-density baseline curve (zero/shuffled specified); not product generation'))
+            requests=report['requests'], **point))
         model.train()
         save('heldout_teacher_diagnostic')
 

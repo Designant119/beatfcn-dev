@@ -161,6 +161,7 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             checkpoint.write_bytes(b'full-checkpoint-placeholder')
             stage2 = common + ['--name', 'stage2', '--optimizer-updates', '3',
                 '--learning-rate', '5e-5',
+                '--validation-from-plan', str(parent_plan),
                 '--stage-from-plan', str(parent_plan),
                 '--stage-from-checkpoint', str(checkpoint),
                 '--exposure', str(root / 'stage2-exposure.json'),
@@ -175,6 +176,10 @@ class SyntheticProductionPlanTests(unittest.TestCase):
                              hashlib.sha256(parent_plan.read_bytes()).hexdigest())
             self.assertEqual(plan['optimizer_updates'], 3)
             self.assertEqual(plan['learning_rate'], 5e-5)
+            parent = json.loads(parent_plan.read_text())
+            self.assertEqual(plan['validation_indices'], parent['validation_indices'])
+            reused = plan['validation_selection']['reused_from']
+            self.assertEqual(reused['sha256'], hashlib.sha256(parent_plan.read_bytes()).hexdigest())
             self.assertNotIn('init_weights', plan)
             # A locked scientific field cannot change between stages.
             bad = list(stage2)

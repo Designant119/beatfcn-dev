@@ -272,6 +272,9 @@ def main(argv=None):
                         help='JSON {all_probability,curve_probability,control_probability}')
     parser.add_argument('--curve-cell-us', type=int, default=DEFAULT_CURVE_CELL_US)
     parser.add_argument('--validation-count', type=int, default=200)
+    parser.add_argument('--validation-from-plan', default=None,
+                        help='reuse exact validation_indices from another plan on the same tape '
+                             '(use this to lock one shared A/B validation panel)')
     parser.add_argument('--cpu-threads', type=int, default=None,
                         help='torch CPU threads stored in the plan (default: base plan value or 4)')
     parser.add_argument('--vocabulary', default=None, help='JSON EventVocabulary flags')
@@ -469,8 +472,32 @@ def main(argv=None):
     train = [index for index, row in enumerate(panel.records) if row['split'] == 'train']
     if not train:
         raise ValueError('No train records')
-    validation, validation_summary = select_validation(panel.records,
-        count=int(args.validation_count), seed=seed)
+    if args.validation_from_plan:
+        reference_path = resolve_repo_path(args.validation_from_plan)
+        if not reference_path.is_file():
+            raise FileNotFoundError('Validation reference plan missing: ' + str(reference_path))
+        reference = json.loads(reference_path.read_text(encoding='utf-8'))
+        reference_tape = resolve_repo_path(reference.get('tape') or '')
+        if not reference.get('tape') or not reference_tape.is_file():
+            raise FileNotFoundError('Validation reference plan tape missing')
+        if digest(reference_tape) != digest(tape_path):
+            raise ValueError('--validation-from-plan uses a different tape; '
+                             'a shared validation panel requires identical tape bytes')
+        validation = reference.get('validation_indices')
+        if (not isinstance(validation, list) or not validation
+                or any(not isinstance(i, int) or isinstance(i, bool) for i in validation)):
+            raise ValueError('Validation reference plan has no valid validation_indices list')
+        if any(not 0 <= i < len(panel.records) or panel.records[i].get('split') != 'val'
+               for i in validation):
+            raise ValueError('Validation reference indices do not name held-out validation windows '
+                             'in this tape')
+        validation = list(validation)
+        validation_summary = copy.deepcopy(reference.get('validation_selection') or {})
+        validation_summary.update(count=len(validation),
+            reused_from=dict(plan=key(reference_path), sha256=digest(reference_path)))
+    else:
+        validation, validation_summary = select_validation(panel.records,
+            count=int(args.validation_count), seed=seed)
     plan['validation_indices'] = validation
     plan['validation_selection'] = validation_summary
     # The base plan's probe indices belong to another tape; probe this one.
