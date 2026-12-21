@@ -156,6 +156,9 @@ def main():
                     help='parent stage plan JSON (overrides recipe stage_from_plan)')
     ap.add_argument('--stage-from-checkpoint', default=None,
                     help='full checkpoint from the parent stage (overrides recipe stage_from_checkpoint)')
+    ap.add_argument('--validation-from-plan', default=None,
+                    help='reuse validation_indices from this plan on the same tape '
+                         '(overrides recipe validation_from_plan)')
     ap.add_argument('--mode-ratio', default=None,
                     help='phira:mania_4k slot ratio (overrides recipe mode_ratio; pure Phira use 1:0)')
     args = ap.parse_args()
@@ -186,6 +189,13 @@ def main():
         if stage_checkpoint_path.name.startswith('light-'):
             raise SystemExit('第二阶段必须用完整 checkpoint（step-XXXX.pt），不能用 light checkpoint')
         stage_parent = json.loads(stage_plan_path.read_text(encoding='utf-8'))
+    validation_plan_value = (args.validation_from_plan if args.validation_from_plan is not None
+                             else recipe.get('validation_from_plan'))
+    validation_plan_path = None
+    if validation_plan_value:
+        validation_plan_path = _abs_path(validation_plan_value)
+        if not validation_plan_path.is_file():
+            raise SystemExit('共享验证集参考 plan 不存在：%s' % validation_plan_path)
     plan_output = Path(args.plan_output or recipe['plan_output']).expanduser()
     if not plan_output.is_absolute():
         plan_output = ROOT / plan_output
@@ -271,6 +281,8 @@ def main():
         '--exposure', str(exposure),
         '--plan-output', str(plan_output),
     ]
+    if validation_plan_path is not None:
+        argv += ['--validation-from-plan', str(validation_plan_path)]
     if stage_parent is not None:
         argv += ['--stage-from-plan', str(stage_plan_path),
                  '--stage-from-checkpoint', str(stage_checkpoint_path)]

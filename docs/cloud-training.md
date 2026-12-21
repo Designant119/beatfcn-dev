@@ -121,6 +121,29 @@ python -m scripts.prepare_native_counterfactual_training \
 - 必须保持一致：模型 config、词表、loss、优化器设置（weight_decay/betas）、autocast、EMA decay、mel 统计、反事实条件输入契约。可以改：数据 tape/特征、验证集、训练步数、学习率、seed、checkpoint 频率和日志路径。
 - 训练第二阶段照常用 `cloud_train_entry.py`。同阶段断点用 `--resume`；如果第二阶段还没写出自己的 checkpoint 就挂了，带 `--resume` 重跑会从第一阶段 checkpoint 重新开始第二阶段。
 
+### 锁同一套验证集 / 官方离线评分
+
+A/B 两个方案的训练 seed 或 tape 不完全一致时，默认抽出的验证窗口可能不是同一批。生成第一份计划后，其余计划加 `--validation-from-plan` 复用同一份 `validation_indices`（要求 tape 文件字节完全一致，否则直接报错）：
+
+```bash
+python -m scripts.prepare_native_counterfactual_training \
+  ... --validation-from-plan plans/v1-a-stage2-plan.json \
+  --plan-output plans/v1-b-stage2-plan.json
+```
+
+生产配方入口也认 `--validation-from-plan`（或 recipe 里的 `"validation_from_plan"`）。
+
+只想用官方验证口径给已有 checkpoint 打分、不训练也不改 checkpoint 时，用下面这个只读入口；它调用训练入口同一个 `evaluate_validation`，输出结构与训练报告的 `curve` 点一致。`--validation-from-plan` 同样可用来让两个 checkpoint 共用同一套验证曲目：
+
+```bash
+python -m scripts.evaluate_local_song_checkpoint \
+  --plan plans/v1-a-plan.json \
+  --checkpoint runs/v1-a-checkpoints/step-1920.pt \
+  --validation-from-plan plans/v1-shared-validation-plan.json \
+  --output runs/v1-a-official-validation.json \
+  --device cuda --overwrite
+```
+
 ## 6. 数据准备
 
 先跑一遍自检，看机器缺什么（只读，不下载）：
