@@ -78,6 +78,51 @@ def checkpoint_number(path):
         return -1
 
 
+def resume_loader_start(report):
+    """Exposure position of the last full checkpoint named by a report.
+
+    A report can be newer than its checkpoint pointer: held-out evaluation and
+    periodic benchmark saves advance ``updates`` without writing a full
+    checkpoint. The dataset must resume from the checkpoint itself, never from
+    the ahead report counter, or the first exposure step fails continuity.
+    """
+    pointer = report.get('checkpoint')
+    if pointer:
+        step = checkpoint_number(Path(pointer))
+        if step >= 0:
+            return step
+    return int(report.get('updates', 0))
+
+
+def restore_resume_report(report, saved, *, checkpoint, checkpoint_sha):
+    """Match a resumed report to the exact state stored inside its checkpoint.
+
+    Normal checkpoints already agree (same updates). A crash after an
+    evaluation/benchmark report was saved but before the next full checkpoint
+    leaves the report ahead of its checkpoint; roll back to the checkpoint's
+    own progress snapshot so the repeated steps and evaluation are exact
+    instead of crashing at startup.
+    """
+    saved_updates = saved.get('updates')
+    report_updates = report.get('updates')
+    if saved_updates == report_updates:
+        return report
+    progress = saved.get('progress')
+    if (not isinstance(saved_updates, int) or isinstance(saved_updates, bool)
+            or not isinstance(report_updates, int) or isinstance(report_updates, bool)
+            or not 0 < saved_updates < report_updates
+            or not isinstance(progress, dict)
+            or progress.get('updates') != saved_updates
+            or progress.get('plan_sha256') != report.get('plan_sha256')):
+        raise ValueError('Checkpoint and report update counts differ')
+    restored = dict(progress)
+    restored['resume_rollback'] = dict(
+        report_updates=report_updates, checkpoint_updates=saved_updates)
+    restored['checkpoint'] = checkpoint
+    restored['checkpoint_sha256'] = checkpoint_sha
+    return restored
+
+
 def checkpoint_due(plan, step, stepped=True):
     """Whether this exposure step should write a full checkpoint.
 
@@ -194,7 +239,7 @@ def run(plan_path, resume=False, yield_after=None):
         from beatfcn.train.exposure_loader import build_exposure_loader
         loader_start = 0
         if resume and not fresh_stage_start:
-            loader_start = int((prior_report or json.loads(output.read_text()))['updates'])
+            loader_start = resume_loader_start(prior_report or json.loads(output.read_text()))
         elif plan.get('resume_checkpoint'):
             loader_start = int(plan['resume_checkpoint']['updates'])
         elif plan.get('initialize_from'):
@@ -384,7 +429,11 @@ def run(plan_path, resume=False, yield_after=None):
             raise ValueError('Initial state does not match the verified driver probe and data contract')
         model.load_state_dict(saved['model']); optimizer.load_state_dict(saved['optimizer'])
         ema_state, ema_strict = saved.get('ema'), False
-        torch.set_rng_state(saved['cpu_rng']); torch.mps.set_rng_state(saved['mps_rng'])
+        torch.set_rng_state(saved['cpu_rng'])
+        if device == 'mps' and saved.get('mps_rng') is not None:
+            torch.mps.set_rng_state(saved['mps_rng'])
+        elif device == 'cuda' and saved.get('cuda_rng') is not None:
+            torch.cuda.set_rng_state_all(saved['cuda_rng'])
         report.update(updates=saved['updates'], optimizer_updates=saved['updates']//accum_steps,
             checkpoint=initial['checkpoint'],
             checkpoint_sha256=proof['checkpoint_sha256'],
@@ -399,6 +448,7 @@ def run(plan_path, resume=False, yield_after=None):
                 report['requests'] += 1; report['valid_tokens'] += row['tokens']
                 for field, key in [('song_exposure', row['component']), ('mode_exposure', row['mode'])]:
                     report[field][key] = report[field].get(key, 0)+1
+        del saved
     if resume and not fresh_stage_start:
         report = json.loads(output.read_text())
         if report['plan_sha256'] != sha(plan_path) or report.get('complete'):
@@ -415,9 +465,19 @@ def run(plan_path, resume=False, yield_after=None):
         checkpoint = ROOT/report['checkpoint']
         if sha(checkpoint) != report['checkpoint_sha256']:
             raise ValueError('Resume checkpoint changed')
+        checkpoint_pointer = report['checkpoint']
+        checkpoint_sha = report['checkpoint_sha256']
+        previous_error = report.get('previous_error')
+        resumed_after_error = report.get('resumed_after_error_at_unix')
         saved = torch.load(checkpoint, map_location='cpu', weights_only=False)
-        if saved['updates'] != report['updates']:
-            raise ValueError('Checkpoint and report update counts differ')
+        if saved.get('plan_sha256') != report['plan_sha256']:
+            raise ValueError('Checkpoint belongs to another plan')
+        report = restore_resume_report(report, saved,
+            checkpoint=checkpoint_pointer, checkpoint_sha=checkpoint_sha)
+        if previous_error is not None:
+            report['previous_error'] = previous_error
+        if resumed_after_error is not None:
+            report['resumed_after_error_at_unix'] = resumed_after_error
         model.load_state_dict(saved['model'])
         optimizer.load_state_dict(saved['optimizer'])
         ema_state, ema_strict = saved.get('ema'), True
@@ -432,6 +492,7 @@ def run(plan_path, resume=False, yield_after=None):
             torch.mps.set_rng_state(saved['mps_rng'])
         if device == 'cuda' and saved.get('cuda_rng') is not None:
             torch.cuda.set_rng_state_all(saved['cuda_rng'])
+        del saved
     init_weights = plan.get('init_weights')
     if init_weights and not resume:
         saved = torch.load(ROOT/init_weights, map_location='cpu', weights_only=False)
@@ -442,6 +503,7 @@ def run(plan_path, resume=False, yield_after=None):
                                for key, value in saved['model'].items()})
         report['initialized_weights'] = dict(path=init_weights,
             source_updates=saved.get('updates'))
+        del saved
     if plan.get('ema'):
         ema = ParameterEMA(model, float(plan['ema'].get('decay', .999)))
         if ema_state is not None:
@@ -968,7 +1030,7 @@ def run(plan_path, resume=False, yield_after=None):
                     save('operator_checkpoint_yield')
                     return
                 light_every = int(plan.get('light_checkpoint_every', 0))
-                if light_every and step % light_every == 0:
+                if stepped and light_every and step % light_every == 0:
                     light_checkpoint()
                 log_every = int(plan.get('log_every', 1))
                 if log_every and step % log_every == 0:
@@ -1074,7 +1136,8 @@ def run(plan_path, resume=False, yield_after=None):
         target = ROOT/plan['generation_output']
         gen = dict(id=plan['id']+'-whole-song-1000', complete=False, checkpoint=report['checkpoint'],
             checkpoint_sha256=report['checkpoint_sha256'], evaluation20=plan['evaluation20'],
-            plan_sha256=report['plan_sha256'], song_files={}, song_progress={}, expected_songs=20, optimizer_updates=report['updates'])
+            plan_sha256=report['plan_sha256'], song_files={}, song_progress={}, expected_songs=20,
+            optimizer_updates=report['optimizer_updates'])
 
         def progress(song):
             path = ROOT/plan['generation_dir']/(song['chart_id'].replace(':', '-')+'.json')
