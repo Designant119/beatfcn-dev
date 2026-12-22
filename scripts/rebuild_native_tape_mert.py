@@ -1,5 +1,6 @@
 """Rebuild a native tape with the MERT receipt clock (D94 tape can differ by >1us)."""
 import argparse
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import numpy as np
 
 from beatfcn.audio.mert2 import SR
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES
+from beatfcn.model.full_event_codec import EventVocabulary
 from beatfcn.train.event_density_drag_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 
@@ -132,6 +134,7 @@ def main():
          for c in charts for q in c['requests']), default=0)
     tape = dict(complete=not skipped, failures=[], skipped=skipped,
         clock_contract='native-v1', drag_policy_id=RULE['id'],
+        vocabulary=asdict(EventVocabulary()),
         source_tape_sha256=sha(source_path), canonical_receipt_sha256=None,
         longest_request_us=longest_request_us, request_core_us=request_core_us,
         charts=charts, removals=[], limit=source.get('limit'))

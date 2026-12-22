@@ -60,10 +60,14 @@ def pick_boundaries(nov, times_s, *, min_gap_s=6.0, max_count=None, rel_threshol
     nov = np.asarray(nov, dtype=np.float32)
     if nov.size == 0:
         return []
-    # foote_novelty leaves the edge band at zero and structural novelty can be
-    # negative elsewhere. Zero/negative frames are not structural peaks; never
-    # pad a short candidate list with them to reach max_count.
-    valid = np.isfinite(nov) & (nov > 0)
+    # Greedy novelty ordering must still only consider actual local maxima: an
+    # uncapped count (count=None) walks the whole curve, and treating every
+    # positive frame as a candidate would otherwise pack boundaries at min_gap
+    # across slopes/plateaus that contain no structural change.
+    local_peak = np.ones(nov.size, dtype=bool)
+    local_peak[1:] &= nov[1:] >= nov[:-1]
+    local_peak[:-1] &= nov[:-1] > nov[1:]
+    valid = np.isfinite(nov) & (nov > 0) & local_peak
     if not np.any(valid):
         return []
     floor = -np.inf

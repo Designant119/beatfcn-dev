@@ -141,6 +141,26 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             'grad_checkpointing': True}}))
         return tape, features_root, scale
 
+    def test_default_efficiency_profile_does_not_emit_retired_compile_loss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tape, features_root, scale = self._synthetic_stage_case(root)
+            plan_path = root / 'default-profile-plan.json'
+            prep.main([
+                '--tape', str(tape), '--mert-features', str(features_root),
+                '--scale-config', str(scale), '--name', 'default-profile',
+                '--optimizer-updates', '2', '--accum-steps', '4',
+                '--physical-microbatch', '1', '--base-plan', str(ROOT / 'plans' / 'base-plan-round5.json'),
+                '--exposure', str(root / 'exposure.json'), '--plan-output', str(plan_path),
+                '--validation-count', '1', '--autocast', 'fp16', '--warmup-updates', '1',
+                '--benchmark-every-updates', '0',
+            ])
+            plan = json.loads(plan_path.read_text())
+            self.assertEqual(plan['efficiency_profile'], 'h100-v1')
+            self.assertNotIn('compile_loss', plan)
+            self.assertNotIn('compile_trace_dir', plan)
+            self.assertTrue(plan['request_window'])
+
     def test_prepare_stage_from_builds_second_stage_plan_and_rejects_conflicts(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
