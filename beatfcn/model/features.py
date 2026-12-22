@@ -68,19 +68,23 @@ MAX_CORE_US = 96 * SEC  # 2400 cells: a phrase longer than this must be split (a
 MAX_STREAM_CELLS = 12000  # the song stream sees at most 8 min of song cells (a window centred on the core beyond)
 
 
-def set_core_us(us):
+def set_core_us(us, *, allow_long=False):
     """Resize the core window at runtime.
 
     A phrase-length core can be longer than the default 8 s, and every derived
     constant (local cells, core bins) must follow it. Module-level names are
     rebound here; readers that need the live value must go through ``FE.CORE_US``
     rather than a ``from ... import CORE_US`` copy.
+
+    ``allow_long`` is for request-window callers whose per-request audio slice is
+    bounded by each phrase, not by this global core value. Legacy fixed-core
+    callers keep the 96 s attention cap.
     """
     global CORE_US, LOCAL_CELLS, CORE_BINS
     us = int(us)
     if us < CELL_US:
         raise ValueError('core length must be at least one cell')
-    if us > MAX_CORE_US:
+    if us > MAX_CORE_US and not allow_long:
         raise ValueError(f'core length {us/1e6:.1f}s exceeds MAX_CORE_US={MAX_CORE_US/1e6:.0f}s: '
                          'raise --phrase-count so the song splits into more phrases')
     CORE_US = us

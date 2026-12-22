@@ -14,7 +14,7 @@ class MertRequestPanel(LocalRequestPanel):
     """Same request/target contract as LocalRequestPanel; feature windows come from MERT."""
     worker_cache_specs = (('_arrays', '_read_arrays', 4), ('sequence', '_sequence', 8))
 
-    def __init__(self, root, tape, features_root):
+    def __init__(self, root, tape, features_root, *, request_window=False):
         self.root = Path(root)
         self.manifest_path = self.root / tape
         self.tape_dir = self.manifest_path.parent
@@ -25,10 +25,16 @@ class MertRequestPanel(LocalRequestPanel):
         if recorded is not None and recorded != asdict(EventVocabulary()):
             raise ValueError('Request tape was prepared with a different token vocabulary; '
                              'rebuild it with the current codec')
-        self.features = MertFeatureStore(self.root, features_root)
+        self.request_window = bool(request_window)
+        self.features = MertFeatureStore(self.root, features_root, request_window=self.request_window)
         self.charts = self.manifest['charts']
-        from beatfcn.train.local_request_panel import adopt_tape_core
-        self.core_us = adopt_tape_core(self.manifest, self.charts)
+        if self.request_window:
+            # Each request is sliced by its own length; never let one long phrase
+            # resize the global core (or reject a >96 s phrase at load time).
+            self.core_us = None
+        else:
+            from beatfcn.train.local_request_panel import adopt_tape_core
+            self.core_us = adopt_tape_core(self.manifest, self.charts)
         self.records = []
         for chart_index, chart in enumerate(self.charts):
             for request in chart['requests']:

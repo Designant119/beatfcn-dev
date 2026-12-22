@@ -34,7 +34,7 @@ class ResumeTests(unittest.TestCase):
         changes = dict(vocabulary=dict(relative_blocks=True), ema=dict(decay=.99, evaluate=True),
                        counterfactual=dict(treatment_mix=[1], condition_dropout=dict(all_probability=.5)),
                        counterfactual_curve_cell_us=500_000, onset_supervision=dict(scope='core'),
-                       optimizer_updates=99)
+                       optimizer_updates=99, request_window=True)
         for field, value in changes.items():
             plan, parent, saved = self.fixture()
             plan[field] = value

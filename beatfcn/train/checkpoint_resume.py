@@ -17,10 +17,11 @@ SCIENTIFIC_FIELDS = (
     # Recipe v2: codec/vocabulary, EMA definition, counterfactual treatment
     # mix + condition dropout + curve grid, onset supervision, LR budget.
     'vocabulary', 'ema', 'counterfactual', 'counterfactual_curve_cell_us',
-    'onset_supervision', 'optimizer_updates',
+    'onset_supervision', 'optimizer_updates', 'request_window',
 )
 # Absent and the default value mean the same recipe for these fields.
-_DEFAULT_EQUIVALENT = dict(vocabulary={}, onset_supervision=None, ema=None)
+_DEFAULT_EQUIVALENT = dict(vocabulary={}, onset_supervision=None, ema=None,
+                           request_window=False)
 
 # A stage transition may change data, exposure order, validation panel, budget
 # and LR schedule, but it carries model + optimizer + EMA state forward. These
@@ -29,7 +30,7 @@ STAGE_LOCKED_FIELDS = (
     'data_contract_version', 'config', 'autocast', 'optimizer', 'loss',
     'mel_normalization', 'counterfactual_rates', 'counterfactual_cell_us',
     'counterfactual_relative', 'counterfactual', 'counterfactual_curve_cell_us',
-    'vocabulary', 'ema', 'onset_supervision',
+    'vocabulary', 'ema', 'onset_supervision', 'request_window',
 )
 _STAGE_COUNTERFACTUAL_FIELDS = (
     'format', 'treatment_mix', 'condition_dropout', 'condition_source',

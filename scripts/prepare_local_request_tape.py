@@ -78,13 +78,18 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
     tokens, rows = [], []
     token_offset = 0
     # A phrase is as long as the music says; an explicit BEATFCN_CORE_US lowers that.
-    # With neither a learned phrase bound nor an explicit cap, fall back to the model's
-    # hard ceiling: an uncut 3-minute song would exceed MAX_CORE_US and refuse to train.
+    # Phrase-bound requests with no explicit cap stay natural (core_us=0 means never
+    # split on a metronome). Fixed-grid requests with neither bounds nor a cap keep
+    # the legacy MAX_CORE_US fallback.
     if core_us is None:
-        core_us = int(os.environ['BEATFCN_CORE_US']) if os.environ.get('BEATFCN_CORE_US') else 0
-    if not core_us:
-        from beatfcn.model import features as FE
-        core_us = FE.MAX_CORE_US
+        env = os.environ.get('BEATFCN_CORE_US')
+        if env:
+            core_us = int(env)
+        elif bounds:
+            core_us = 0
+        else:
+            from beatfcn.model import features as FE
+            core_us = FE.MAX_CORE_US
     edges = [0, *sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us}), duration_us]
     for start, end in zip(edges, edges[1:]):
         if core_us and end - start > core_us:

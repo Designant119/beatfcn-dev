@@ -94,6 +94,7 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             self.assertEqual(plan['autocast'], 'fp16')
             self.assertEqual(plan['mel_normalization'], 'none')
             self.assertEqual(plan['vocabulary'], {'relative_blocks': True, 'tail_query': True})
+            self.assertTrue(plan['request_window'])
             self.assertEqual(plan['cpu_threads'], 4)
             health = json.loads(Path(plan['health']).read_text())
             self.assertTrue(health['passed'])
@@ -115,6 +116,7 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             inherited_plan = json.loads(plan_path.read_text())
             self.assertEqual(inherited_plan['vocabulary'],
                              {'relative_blocks': True, 'tail_query': True})
+            self.assertTrue(inherited_plan['request_window'])
 
     def _synthetic_stage_case(self, root):
         features_root = root / 'features'

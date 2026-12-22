@@ -205,9 +205,12 @@ def load_model(path, device, weights='auto'):
     model = model.to(device).eval()
     provenance = saved.get('provenance') if exported else None
     declared = (provenance or {}).get('mel_normalization') if exported else None
+    saved_window_mode = ((provenance or {}).get('window_mode') if exported
+                         else (saved.get('progress') or {}).get('window_mode'))
     identity = dict(path=str(path), sha256=wb.sha_file(path), bytes=path.stat().st_size,
                     kind='exported' if exported else 'training_checkpoint', schema=saved.get('schema'),
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
+                    window_mode=saved_window_mode or 'legacy',
                     updates=saved.get('updates'), plan_sha256=saved.get('plan_sha256'), config=asdict(config),
                     vocabulary=vocabulary)
     del saved, state
@@ -352,7 +355,8 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phr
     """Foote checkerboard novelty over the stored MERT2 layers -> phrase boundaries (us).
 
     Reuses the already-extracted L12/L23 features, so no second encoder pass.
-    Boundary strength is ordered by novelty, thinned by --phrase-gap, capped by --phrase-count.
+    Boundary strength is ordered by novelty, thinned by --phrase-gap. ``--phrase-count``
+    defaults to unlimited (None/0) so MERT decides; an explicit positive count caps it.
 
     ``max_phrase_us``: when the longest phrase would exceed this, re-pick from the SAME novelty
     curve with more boundaries and a tighter gap instead of cutting at a fixed step. The novelty
@@ -360,14 +364,19 @@ def compute_phrase_bounds(args, features_dir, audio_sha, duration_us, *, max_phr
     changes rather than on a metronome.
     """
     from beatfcn.audio.phrases import bounds_from_features
-    if args.phrase_count < 1:
-        raise SystemExit('--phrase-count must be >= 1 (use --phrase-bounds none to skip cutting)')
+    count = args.phrase_count
+    if count is not None:
+        count = int(count)
+        if count < 0:
+            raise SystemExit('--phrase-count must be nonnegative (0 = unlimited)')
+        if count == 0:
+            count = None
     if not args.phrase_gap > 0:
         raise SystemExit('--phrase-gap must be > 0 seconds; zero would cut at every pooled frame')
     return bounds_from_features(
         features_dir, audio_sha, duration_us,
         stride=4, radius_frames=25, sigma=8.0,
-        count=args.phrase_count, gap=args.phrase_gap, max_phrase_us=max_phrase_us)
+        count=count, gap=args.phrase_gap, max_phrase_us=max_phrase_us)
 
 
 def resolve_mert_source(arg, root=ROOT):
@@ -516,11 +525,12 @@ def _empty_device_cache():
         torch.mps.empty_cache()
 
 
-def open_features(features_dir, audio_sha, stats):
-    """MertFeatureStore (unchanged) over the feature dir, mel-normalized like the training panel."""
+def open_features(features_dir, audio_sha, stats, *, request_window=False):
+    """MertFeatureStore over the feature dir, mel-normalized like the training panel."""
     from beatfcn.train.mel_normalization import MelNormalizedFeatures
     from beatfcn.train.mert_features import MertFeatureStore
-    store = MertFeatureStore(Path(features_dir), Path(features_dir)/'features')
+    store = MertFeatureStore(Path(features_dir), Path(features_dir)/'features',
+                             request_window=request_window)
     store.ensure(audio_sha)
     store._cache(audio_sha)  # shape / clock / coverage checks of MertFeatureStore._open
     if stats is None:
@@ -714,8 +724,12 @@ def parse_args(argv=None):
                    help='widen the core to the longest phrase instead of walking it in core steps '
                         '(default on; pass --no-phrase-widen to keep the fixed core and walk long '
                         'phrases in core-sized windows)')
-    p.add_argument('--phrase-count', type=int, default=10, help='max phrase boundaries per song')
+    p.add_argument('--phrase-count', type=int, default=None,
+                   help='max phrase boundaries per song; default/0 = unlimited (MERT decides)')
     p.add_argument('--phrase-gap', type=float, default=6.0, help='min seconds between boundaries')
+    p.add_argument('--window-mode', choices=('auto', 'legacy', 'request'), default='auto',
+                   help='input audio window contract; auto reads exported provenance / training '
+                        'checkpoint report / --plan (request = each phrase sliced by its own length)')
     p.add_argument('--trained-core-us', type=int, default=0,
                    help='core length this checkpoint was trained on, in microseconds. Overrides '
                         'provenance.trained_core_us (older exports do not carry it). Set it to the '
@@ -858,10 +872,14 @@ def run(args, *, extractor=None, decoder=None):
             model_identity['plan'] = dict(path=str(args.plan), sha256=wb.sha_file(args.plan), id=plan.get('id'))
         stats, normalization = resolve_mel_normalization(declared, mel_stats=args.mel_stats)
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))
+        request_window = (args.window_mode == 'request' or (
+            args.window_mode == 'auto' and (
+                model_identity.get('window_mode') == 'request' or plan.get('request_window') is True)))
         timings['model_load_s'] = time.monotonic()-tick
         receipt['model'] = model_identity
         receipt['features']['mel_normalization'] = normalization
-        features = open_features(features_dir, audio_sha, stats)
+        receipt['features']['request_window'] = bool(request_window)
+        features = open_features(features_dir, audio_sha, stats, request_window=request_window)
         duration_us = int(features.records[audio_sha]['duration_us'])
         receipt['audio']['duration_us'] = duration_us
         clock = codec_constant(args.mode, codec, None)
@@ -901,6 +919,10 @@ def run(args, *, extractor=None, decoder=None):
             args.phrase_bounds = 'mert' if cached.is_file() else 'none'
             receipt['phrases'] = {'mode': args.phrase_bounds,
                                   'reason': 'L12/L23 present' if cached.is_file() else 'no feature cache'}
+        if args.phrase_count is None and not request_window:
+            # Legacy fixed-core models keep the historical default of at most 10
+            # boundaries; request-window models let MERT pick every boundary.
+            args.phrase_count = 10
         if args.phrase_bounds != 'none':
             phrase_bounds, phrase_record = compute_phrase_bounds(
                 args, features_dir, audio_sha, duration_us)
@@ -911,7 +933,7 @@ def run(args, *, extractor=None, decoder=None):
             # yields a near-empty chart (measured: 49 s phrase -> 0.1 notes/s).
             trained_core_us = int(args.trained_core_us
                                   or (model_identity.get('provenance') or {}).get('trained_core_us') or 0)
-            widen_ok = trained_core_us >= longest > FE.CORE_US
+            widen_ok = bool(request_window) or trained_core_us >= longest > FE.CORE_US
             if args.phrase_widen and longest > FE.CORE_US and not widen_ok:
                 phrase_record['widen_refused'] = (
                     f'weights trained at {trained_core_us/1e6:.2f}s, longest phrase '
@@ -929,18 +951,20 @@ def run(args, *, extractor=None, decoder=None):
             phrase_record['longest_phrase_s'] = round(longest / 1e6, 2)
             phrase_record['core_us'] = FE.CORE_US
             phrase_record['memory'] = mem
+            phrase_record['request_window'] = bool(request_window)
             if args.phrase_widen and (widen_ok or args.allow_untrained_widen) and fitted >= longest > FE.CORE_US:
                 try:
-                    FE.set_core_us(longest)
+                    FE.set_core_us(longest, allow_long=bool(request_window))
                 except ValueError as exc:
                     raise SystemExit(f'{audio_path}: {exc}') from exc
                 phrase_record['core_us_reason'] = 'widened to the longest phrase (--phrase-widen)'
             elif args.phrase_widen and (widen_ok or args.allow_untrained_widen) and fitted < longest:
                 # Refining ran out of room: walk the remaining long phrase in windows that fit.
-                FE.set_core_us(max(fitted, FE.CELL_US * 4))
+                FE.set_core_us(max(fitted, FE.CELL_US * 4), allow_long=bool(request_window))
                 phrase_record['core_us_reason'] = (
                     f'memory: phrases still reach {longest/1e6:.1f}s; walked in {FE.CORE_US/1e6:.1f}s windows')
             phrase_record['core_us'] = FE.CORE_US
+            phrase_record['request_window'] = bool(request_window)
             receipt['phrases'] = phrase_record
         song = dict(chart_id=song_id, audio_sha256=audio_sha, mode=args.mode, duration_us=duration_us,
                     phrase_bounds=tuple(phrase_bounds))
