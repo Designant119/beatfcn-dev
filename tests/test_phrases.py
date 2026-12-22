@@ -35,6 +35,14 @@ class PickBoundariesTests(unittest.TestCase):
         # zero-valued frames near the 2-4s edge band.
         self.assertEqual(pick_boundaries(sparse, times, max_count=10), [5.0])
 
+    def test_uncapped_pick_does_not_slice_ramps_or_plateaus_at_min_gap(self):
+        times = np.arange(0, 60, 0.5)
+        ramp = times.astype(np.float32) * 0.1 + 0.1
+        self.assertEqual(pick_boundaries(ramp, times, min_gap_s=2.0, max_count=None), [])
+        plateau = np.zeros(times.size, dtype=np.float32)
+        plateau[(times >= 10.0) & (times <= 18.0)] = 1.0
+        self.assertEqual(pick_boundaries(plateau, times, min_gap_s=2.0, max_count=None), [18.0])
+
 
 class BoundsFromFeaturesTests(unittest.TestCase):
     def write_features(self, root, frames=300, boundary=150):

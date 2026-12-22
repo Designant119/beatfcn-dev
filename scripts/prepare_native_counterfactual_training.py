@@ -444,18 +444,22 @@ def main(argv=None):
         plan['health'] = key(resolve_repo_path(args.health))
     if args.efficiency_profile == 'h100-v1':
         # Measured on the 600M run (reports/600m-util-resume-20261101/plan-util70.json,
-        # EXPERIMENT_LOG 2026-11-01): grouped microbatch 8 at effective 64, regional
-        # compile (fwd/bwd 0.369 -> 0.187 s), bounded grouped tokens, default allocator.
-        plan.update(compile_loss=dict(mode='regions', options={'compile_threads': 4,
-                                                               'triton.cudagraphs': False}),
-                    grouped_max_tokens=1280, cuda_allocator_config='', empty_cache_every=0,
-                    profile_first_micro=False, prefetch_workers=1, prefetch_lookahead=2,
+        # EXPERIMENT_LOG 2026-11-01): grouped microbatch 8 at effective 64, bounded
+        # grouped tokens, default allocator. Compiled loss was retired with the P1
+        # line (beatfcn/train/compiled_training.py is gone), so never emit compile_loss
+        # here: the training runner refuses it before the first update.
+        plan.update(grouped_max_tokens=1280, cuda_allocator_config='',
+                    empty_cache_every=0, profile_first_micro=False,
+                    prefetch_workers=1, prefetch_lookahead=2,
                     resource_guard=dict(minimum_util=70.0),
-                    efficiency_profile='h100-v1', compile_trace_dir=f'reports/{args.name}-traces',
+                    efficiency_profile='h100-v1',
                     yield_control_file=f'/tmp/{args.name}-yield')
+        for stale_key in ('compile_loss', 'compile_trace_dir'):
+            plan.pop(stale_key, None)
     else:
         for stale_key in ('compile_loss', 'grouped_max_tokens', 'efficiency_profile'):
             plan.pop(stale_key, None)
+        plan.pop('compile_trace_dir', None)
     if args.ema_decay:
         plan['ema'] = dict(decay=float(args.ema_decay), evaluate=True)
     else:
