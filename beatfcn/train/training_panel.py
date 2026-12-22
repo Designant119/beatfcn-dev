@@ -14,9 +14,13 @@ def build_training_panel(root, plan):
     version = plan.get('data_contract_version')
     if version not in (1, 2) or (version == 1 and not plan.get('legacy_replay')):
         raise ValueError('Explicit data_contract_version=2 or isolated legacy_replay is required')
+    request_window = bool(plan.get('request_window'))
     if plan.get('mert_features'):
-        panel = MertRequestPanel(root, plan['tape'], plan['mert_features'])
+        panel = MertRequestPanel(root, plan['tape'], plan['mert_features'],
+                                 request_window=request_window)
     else:
+        if request_window:
+            raise ValueError('request_window=True requires mert_features (MERT phrase windows)')
         panel = LocalRequestPanel(root, plan['tape'], plan['features'])
     if version == 2:
         if plan.get('config', {}).get('intensity_dim', 0) not in (0, 3):

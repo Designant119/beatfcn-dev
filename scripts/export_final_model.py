@@ -77,6 +77,7 @@ def main():
                         ema=dict(decay=saved['ema'].get('decay'), updates=saved['ema'].get('updates'))
                         if saved.get('ema') else None,
                         tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),
+                        window_mode='request' if plan.get('request_window') else 'legacy',
                         # The core length the weights actually saw. Without it a decoder cannot
                         # tell an 8 s checkpoint from one trained on whole phrases, and widening
                         # blindly turns a short-window model into a near-empty chart.

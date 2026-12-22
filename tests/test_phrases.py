@@ -17,6 +17,14 @@ class PickBoundariesTests(unittest.TestCase):
         picked = pick_boundaries(nov, times, min_gap_s=6.0, max_count=10)
         self.assertEqual(picked, [5.0, 15.0, 25.0])
 
+    def test_none_count_keeps_all_separated_positive_peaks(self):
+        times = np.arange(0, 200, 0.5)
+        nov = np.zeros(times.size, dtype=np.float32)
+        for t in range(10, 190, 10):
+            nov[times == t] = 1.0 + t / 1000.0
+        self.assertEqual(len(pick_boundaries(nov, times, min_gap_s=6.0, max_count=5)), 5)
+        self.assertEqual(len(pick_boundaries(nov, times, min_gap_s=6.0, max_count=None)), 18)
+
     def test_flat_or_all_negative_novelty_has_no_boundaries(self):
         times = np.arange(0, 40, 0.5)
         self.assertEqual(pick_boundaries(np.zeros_like(times), times), [])

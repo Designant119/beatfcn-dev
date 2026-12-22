@@ -118,6 +118,7 @@ def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radi
 
     Same recipe as the decode-time path (L12+L23 -> mean -> mean-pool -> cosine SSM ->
     Foote checkerboard), so a training tape and a decode agree on where a phrase starts.
+    ``count=None`` or ``count=0`` means no cap on the number of boundaries.
     ``max_phrase_us`` re-picks from the SAME novelty curve with more cuts and a tighter gap.
     By default ``features_dir`` is the parent containing a ``features/`` subdirectory
     (legacy layout); ``direct_dir=True`` treats it as the directory of ``<audio>/`` folders.
@@ -127,6 +128,12 @@ def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radi
 
     import numpy as np
 
+    if count is not None:
+        count = int(count)
+        if count < 0:
+            raise ValueError('phrase boundary count must be nonnegative or None')
+        if count == 0:
+            count = None
     base = Path(features_dir)
     folder = base / audio_sha if direct_dir else base / 'features' / audio_sha
     l12 = np.load(folder / 'L12.npy', mmap_mode='r', allow_pickle=False)
@@ -158,7 +165,9 @@ def bounds_from_features(features_dir, audio_sha, duration_us, *, stride=4, radi
         longest = max(b - a for a, b in zip(edges[:-1], edges[1:]))
         if max_phrase_us is None or longest * 1e6 <= max_phrase_us:
             break
-        count, gap_used = int(count * 1.6) + 2, max(1.5, gap_used * 0.75)
+        if count is not None:
+            count = int(count * 1.6) + 2
+        gap_used = max(1.5, gap_used * 0.75)
         refinements += 1
     bounds_s = [float(t) for t in picks if 0 < t * 1e6 < duration_us]
     edges = [0.0] + bounds_s + [duration_us / 1e6]

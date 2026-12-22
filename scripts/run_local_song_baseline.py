@@ -348,6 +348,7 @@ def run(plan_path, resume=False, yield_after=None):
                       cuda=torch.version.cuda,
                       gpu=(torch.cuda.get_device_name(0) if device == 'cuda' else device),
                       capability=(torch.cuda.get_device_capability(0) if device == 'cuda' else None)),
+        window_mode='request' if plan.get('request_window') else 'legacy',
         tensor_stats=[], checkpoint=None, source_sha256=plan['code_sha256'],
         scope='100-song baseline; unknown reference, Phira 75%, full-song output at 1000 updates',
         remaining_quality_gates=['20-song review', 'all applicable conditions', 'authorized human reference continuation',

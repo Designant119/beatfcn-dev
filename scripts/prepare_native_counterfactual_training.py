@@ -42,7 +42,7 @@ CODE = ('scripts/run_local_song_baseline.py', 'scripts/prepare_native_counterfac
         'beatfcn/train/local_panel.py', 'beatfcn/train/density_curve.py',
         'beatfcn/train/event_conditions.py', 'beatfcn/events/controls.py',
         'beatfcn/train/training_objective.py', 'beatfcn/model/full_event_codec.py',
-        'beatfcn/model/full_event_model.py')
+        'beatfcn/model/full_event_model.py', 'beatfcn/model/features.py')
 
 
 def digest(path):
@@ -282,6 +282,9 @@ def main(argv=None):
     parser.add_argument('--cpu-threads', type=int, default=None,
                         help='torch CPU threads stored in the plan (default: base plan value or 4)')
     parser.add_argument('--vocabulary', default=None, help='JSON EventVocabulary flags')
+    parser.add_argument('--window-mode', choices=('legacy', 'request'), default='request',
+                        help='request (default): slice each request by its own [start,end]+4s halo; '
+                             'legacy: one global CORE_US from the tape longest request')
     parser.add_argument('--config-overrides', default=None, help='JSON merged into the scale config')
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
     parser.add_argument('--onset-scope', default='window', choices=('window', 'core'))
@@ -398,7 +401,7 @@ def main(argv=None):
         loss=loss,
         counterfactual_rates=sorted({item['multiplier'] for item in mix if item['multiplier']}),
         counterfactual_cell_us=100_000, counterfactual_curve_cell_us=int(args.curve_cell_us),
-        counterfactual_relative=True,
+        counterfactual_relative=True, request_window=(args.window_mode == 'request'),
         multiprocess_loader=True, loader_workers=12, loader_prefetch=4,
         mel_normalization=(dict(path=key(resolve_repo_path(args.mel_stats)),
                                  sha256=digest(resolve_repo_path(args.mel_stats)))

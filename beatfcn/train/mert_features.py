@@ -24,12 +24,13 @@ class MertFeatureStore(WorkerCacheMixin):
     """Panel-facing MERT windows: local [2,T,1,1024], song [S,1024], mel [T2,128]."""
     worker_cache_specs = (('_cache', '_open', 128), ('_summary', '_build_summary', 384))
 
-    def __init__(self, root, features_root):
+    def __init__(self, root, features_root, *, request_window=False):
         self.root = Path(root)
         features_root = Path(features_root)
         # Same rule as LocalFeatureStore: a relative root is relative to the repo root,
         # not the process CWD (the Modal worker runs from /root).
         self.features_root = features_root if features_root.is_absolute() else self.root / features_root
+        self.request_window = bool(request_window)
         self.records = {}
         self._cache = lru_cache(maxsize=128)(self._open)
         self._summary = lru_cache(maxsize=384)(self._build_summary)
@@ -86,10 +87,16 @@ class MertFeatureStore(WorkerCacheMixin):
             raise ValueError('Request lies outside the decoded song')
         from beatfcn.model import features as FE
         frames = len(times)
-        # One core plus the 4 s halo on each side, read live so a phrase-cut request
-        # longer than the legacy 12 s bound is not rejected.
+        # 4 s halo on each side. Legacy fixed-core plans read one global CORE_US
+        # starting at start_us; request-window plans read [start-4 s, end+4 s]
+        # from this request's own length, so short phrases never inherit the
+        # longest phrase of the whole tape.
         lo = max(0, int(start_us // FRAME_US) - FE.HALO_US // FRAME_US)
-        hi = min(frames, int(start_us // FRAME_US) + -(-FE.CORE_US // FRAME_US) + FE.HALO_US // FRAME_US)
+        if self.request_window:
+            core_frames = -(-(int(end_us) - int(start_us)) // FRAME_US)
+        else:
+            core_frames = -(-FE.CORE_US // FRAME_US)
+        hi = min(frames, int(start_us // FRAME_US) + core_frames + FE.HALO_US // FRAME_US)
         if hi <= lo:
             raise ValueError('Empty local window')
         local = np.stack([l12[lo:hi], l23[lo:hi]]).astype(np.float32, copy=False)[:, :, None, :]

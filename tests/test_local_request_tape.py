@@ -64,6 +64,16 @@ class LocalRequestTapeTests(unittest.TestCase):
         self.assertEqual(len(targets['onset_us']), len(events))
         self.assertEqual(sum(r['tokens'] for r in rows), len(tokens))
 
+    def test_natural_phrase_longer_than_96s_is_not_hard_cut_without_a_cap(self):
+        os.environ.pop('BEATFCN_CORE_US', None)
+        events = [Event('a', 10_000_000, 10_000_000, 'tap', LaneLoc(0)),
+                  Event('b', 105_000_000, 105_000_000, 'tap', LaneLoc(1))]
+        rows, _, _ = requests_for_chart(events, 'mania_4k', 120_000_000, 'train',
+                                        bounds=[100_000_000])
+        self.assertEqual([(r['request']['start_us'], r['request']['end_us']) for r in rows],
+                         [(0, 100_000_000), (100_000_000, 120_000_000)])
+        self.assertEqual([r['event_count'] for r in rows], [1, 1])
+
     def test_core_cap_splits_a_long_phrase_without_crossing_the_boundary(self):
         os.environ['BEATFCN_CORE_US'] = '8000000'
         events = [Event('a', 2_000_000, 2_000_000, 'tap', LaneLoc(0))]

@@ -45,10 +45,11 @@ def main():
     parser.add_argument('--phrase-bounds', choices=('none', 'mert', 'auto'), default='auto',
                         help='Cut requests at MERT phrase boundaries instead of a fixed grid; '
                              'auto = mert when the feature cache has L12, else none')
-    parser.add_argument('--phrase-count', type=int, default=10)
+    parser.add_argument('--phrase-count', type=int, default=None,
+                        help='Max phrase boundaries per song; default/0 = no cap (let MERT decide)')
     parser.add_argument('--phrase-gap', type=float, default=6.0)
     parser.add_argument('--core-us', type=int, default=0,
-                        help='Hard cap on one request; 0 reads BEATFCN_CORE_US, else no cap')
+                        help='Optional hard cap on one request; 0 reads BEATFCN_CORE_US, else no cap')
     args = parser.parse_args()
     if args.core_us:
         os.environ['BEATFCN_CORE_US'] = str(args.core_us)
@@ -74,8 +75,9 @@ def main():
             raise SystemExit('限额重建拒绝覆盖全量乐段 tape：%s' % existing_tape)
     output.mkdir(parents=True, exist_ok=True)
     from beatfcn.model import features as FE
-    request_core_us = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
-                                       if os.environ.get('BEATFCN_CORE_US') else 0) or FE.MAX_CORE_US
+    explicit_core_us = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
+                                        if os.environ.get('BEATFCN_CORE_US') else 0)
+    request_core_us = int(explicit_core_us or 0)
     charts, skipped = [], []
     retries = int(os.environ.get('BEATFCN_REBUILD_RETRIES', '2'))
     for chart in source['charts']:
@@ -100,15 +102,16 @@ def main():
                 if phrase_mode == 'mert':
                     from beatfcn.audio.phrases import bounds_from_features
                     # A training tape is not bound by inference RAM: a phrase stays whole unless
-                    # --core-us (or BEATFCN_CORE_US) explicitly asks for a hard cap.
-                    caps = args.core_us or (int(os.environ['BEATFCN_CORE_US'])
-                                            if os.environ.get('BEATFCN_CORE_US') else 0)
+                    # --core-us (or BEATFCN_CORE_US) explicitly asks for a hard cap. No boundary
+                    # count cap either: MERT picks every strong structural change it finds.
+                    count = None if args.phrase_count in (None, 0) else args.phrase_count
                     bounds, _record = bounds_from_features(
                         features_dir, chart['audio_sha256'], dur,
-                        count=args.phrase_count, gap=args.phrase_gap,
-                        max_phrase_us=caps or None, direct_dir=True)
+                        count=count, gap=args.phrase_gap,
+                        max_phrase_us=explicit_core_us or None, direct_dir=True)
                 rows, tokens, targets = requests_for_chart(
-                    events, chart['mode'], dur, chart['split'], bounds=bounds, core_us=request_core_us)
+                    events, chart['mode'], dur, chart['split'], bounds=bounds,
+                    core_us=request_core_us if (request_core_us or phrase_mode == 'mert') else None)
                 stem = chart['chart_id'].replace(':', '-')
                 tp, kp = output/f'{stem}-targets.npz', output/f'{stem}-tokens.npy'
                 np.savez(tp, **targets)
