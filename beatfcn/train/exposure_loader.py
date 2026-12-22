@@ -417,7 +417,8 @@ class CounterfactualExposureDataset(ExposureDataset):
             for slot in range(offset, offset+len(ids)):
                 history_key = timing_key = alternative_key = None
                 if self.history is not None or self.timing is not None or self.alternative is not None:
-                    key = update.get('occurrences', update['epochs'])[slot]
+                    keys = update['occurrences'] if 'occurrences' in update else update['epochs']
+                    key = keys[slot]
                     history_key = key if self.history is not None else None
                     timing_key = key if self.timing is not None else None
                     alternative_key = key if self.alternative is not None else None

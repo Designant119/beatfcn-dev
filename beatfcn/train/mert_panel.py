@@ -1,11 +1,11 @@
 """Request panel backed by MERT receipts instead of the legacy Pupu cache."""
+from dataclasses import asdict
 from functools import lru_cache
 import json
 import os
 from pathlib import Path
 
-import numpy as np
-
+from beatfcn.model.full_event_codec import EventVocabulary
 from beatfcn.train.local_request_panel import LocalRequestPanel
 from beatfcn.train.mert_features import MertFeatureStore
 
@@ -21,6 +21,10 @@ class MertRequestPanel(LocalRequestPanel):
         self.manifest = json.loads(self.manifest_path.read_text())
         if not self.manifest['complete'] or self.manifest['failures']:
             raise ValueError('Request tape is incomplete or failed')
+        recorded = self.manifest.get('vocabulary')
+        if recorded is not None and recorded != asdict(EventVocabulary()):
+            raise ValueError('Request tape was prepared with a different token vocabulary; '
+                             'rebuild it with the current codec')
         self.features = MertFeatureStore(self.root, features_root)
         self.charts = self.manifest['charts']
         from beatfcn.train.local_request_panel import adopt_tape_core

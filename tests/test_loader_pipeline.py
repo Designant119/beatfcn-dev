@@ -1,3 +1,4 @@
+from dataclasses import asdict
 import json
 import os
 import pickle
@@ -9,6 +10,7 @@ import numpy as np
 import torch
 
 from beatfcn.events.canonical import Event, LaneLoc
+from beatfcn.model.full_event_codec import EventVocabulary
 from beatfcn.train.exposure_loader import build_exposure_loader
 from beatfcn.train.intensity_panel import IntensityPanel
 from beatfcn.train.local_panel import collate
@@ -110,6 +112,20 @@ class LoaderPipelineTests(unittest.TestCase):
                 curve = wrapper.curve_for(1)
                 self.assertEqual(float(curve['intensity_times'][0]), .25)
                 self.assertEqual(float(curve['intensity_times'][-1]), 7.75)
+
+    def test_mert_panel_rejects_tape_built_with_another_vocabulary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            make_panel(root)
+            tape_path = root/'tape.json'
+            tape = json.loads(tape_path.read_text())
+            tape['vocabulary'] = {**asdict(EventVocabulary()), 'relative_blocks': True}
+            tape_path.write_text(json.dumps(tape))
+            with self.assertRaisesRegex(ValueError, 'different token vocabulary'):
+                MertRequestPanel(root, 'tape.json', root/'features')
+            tape['vocabulary'] = asdict(EventVocabulary())
+            tape_path.write_text(json.dumps(tape))
+            self.assertEqual(MertRequestPanel(root, 'tape.json', root/'features').records[0]['split'], 'train')
 
 
 if __name__ == '__main__':
