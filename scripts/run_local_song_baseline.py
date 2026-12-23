@@ -70,6 +70,18 @@ def existing_checkpoint_matches(path, updates, plan_sha256):
         return False
 
 
+def validate_weights_vocabulary(saved, vocab):
+    """Reject warm-start weights written under another token vocabulary.
+
+    Token-layout flags do not change the vocabulary size, so strict state_dict
+    loading would succeed while reusing blocks/tail query embeddings learned
+    with different meanings. A legacy checkpoint without the field means the
+    historical default layout.
+    """
+    if make_vocabulary(saved.get('vocabulary')) != vocab:
+        raise ValueError('Initial weights vocabulary disagrees with the plan')
+
+
 def checkpoint_number(path):
     """Numeric step for pruning, so step-10000 sorts after step-9000."""
     try:
@@ -432,6 +444,7 @@ def run(plan_path, resume=False, yield_after=None):
                 or prior_plan['config'] != plan['config']
                 or prior_plan['inputs_sha256'] != {k: plan['inputs_sha256'][k] for k in prior_plan['inputs_sha256']}):
             raise ValueError('Initial state does not match the verified driver probe and data contract')
+        validate_weights_vocabulary(saved, vocab)
         model.load_state_dict(saved['model']); optimizer.load_state_dict(saved['optimizer'])
         ema_state, ema_strict = saved.get('ema'), False
         torch.set_rng_state(saved['cpu_rng'])
@@ -504,6 +517,7 @@ def run(plan_path, resume=False, yield_after=None):
         current = model.state_dict()
         if set(saved['model']) != set(current):
             raise ValueError('init_weights does not match the model parameter names')
+        validate_weights_vocabulary(saved, vocab)
         model.load_state_dict({key: value.to(current[key].dtype)
                                for key, value in saved['model'].items()})
         report['initialized_weights'] = dict(path=init_weights,
