@@ -289,11 +289,11 @@ def main(argv=None):
     parser.add_argument('--halo-us', type=int, default=None,
                         help='fixed/nominal audio context on each side in microseconds (inference, validation, '
                              'and default: base plan halo_us or 4,000,000 = 4 s); multiple of 40 ms')
-    parser.add_argument('--halo-min-us', type=int, default=1_000_000,
-                        help='minimum per-request training halo (default 1,000,000 = 1 s)')
-    parser.add_argument('--halo-max-us', type=int, default=12_000_000,
-                        help='maximum per-request training halo (default 12,000,000 = 12 s; pass equal to min '
-                             'for fixed training halo)')
+    parser.add_argument('--halo-min-us', type=int, default=None,
+                        help='minimum per-request training halo (default: base plan range, else 1,000,000 = 1 s)')
+    parser.add_argument('--halo-max-us', type=int, default=None,
+                        help='maximum per-request training halo (default: base plan range, else 12,000,000 = 12 s; '
+                             'pass equal to min for fixed training halo)')
     parser.add_argument('--config-overrides', default=None, help='JSON merged into the scale config')
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
     parser.add_argument('--onset-scope', default='window', choices=('window', 'core'))
@@ -390,7 +390,10 @@ def main(argv=None):
     from beatfcn.train.exposure_loader import normalize_halo_range
     halo_us = int(args.halo_us if args.halo_us is not None else base.get('halo_us', FE.default_halo_us()))
     FE.set_halo_us(halo_us)  # validate before any panel/tape work
-    halo_range_us = normalize_halo_range([int(args.halo_min_us), int(args.halo_max_us)])
+    base_range = normalize_halo_range(base.get('halo_range_us')) or (1_000_000, 12_000_000)
+    halo_range_us = normalize_halo_range([
+        int(args.halo_min_us if args.halo_min_us is not None else base_range[0]),
+        int(args.halo_max_us if args.halo_max_us is not None else base_range[1])])
     scale = json.loads(resolve_repo_path(args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))
     loss = dict(type_weight=.1, z_weight=1e-4,
