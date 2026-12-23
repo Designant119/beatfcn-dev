@@ -300,6 +300,11 @@ class DraftSongTests(unittest.TestCase):
             self.assertEqual(identity['halo_us'], 4_000_000)
             self.assertIsNone(declared)
             self.assertTrue(all(torch.equal(v, source.state_dict()[k]) for k, v in model.state_dict().items()))
+        zero_path = self.root/'checkpoint-zero-halo.pt'
+        torch.save(dict(config=asdict(config), vocabulary={}, model=raw.state_dict(), updates=8,
+                        progress=dict(halo_us=0), ema=dict(model=ema.state_dict(), decay=.999)), zero_path)
+        _, zero_identity, _ = ds.load_model(zero_path, 'cpu')
+        self.assertEqual(zero_identity['halo_us'], 0)
         bad = self.root/'bad.pt'
         torch.save(dict(config=asdict(config), model={k: v for k, v in raw.state_dict().items()
                                                       if not k.startswith('output')}), bad)

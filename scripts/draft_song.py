@@ -215,7 +215,8 @@ def load_model(path, device, weights='auto'):
     identity = dict(path=str(path), sha256=wb.sha_file(path), bytes=path.stat().st_size,
                     kind='exported' if exported else 'training_checkpoint', schema=saved.get('schema'),
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
-                    window_mode=saved_window_mode or 'legacy', halo_us=int(saved_halo or 4_000_000),
+                    window_mode=saved_window_mode or 'legacy',
+                    halo_us=4_000_000 if saved_halo is None else int(saved_halo),
                     updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
                     vocabulary=vocabulary)
     del saved, state

@@ -60,7 +60,7 @@ def feature_window(layers, scales, mel, summary, samples, start_us, end_us, *, h
 
 class LocalFeatureStore(WorkerCacheMixin):
     """Loads only audited songs; incomplete audits are usable only when explicit."""
-    worker_cache_specs = (('_open', '_read_song', 2), ('window', '_window', 6))
+    worker_cache_specs = (('_open', '_read_song', 2), ('_window_cached', '_window', 6))
     def __init__(self, root, report, *, allow_partial=False):
         self.root = Path(root)
         self.report = json.loads((self.root/report).read_text())
@@ -71,7 +71,7 @@ class LocalFeatureStore(WorkerCacheMixin):
         self.records = {r['audio_sha256']: r for r in self.report['records'] if r['passed']}
         # Per-instance caches do not keep other experiments alive.
         self._open = lru_cache(maxsize=2)(self._read_song)
-        self.window = lru_cache(maxsize=6)(self._window)
+        self._window_cached = lru_cache(maxsize=6)(self._window)
 
     def _read_song(self, audio):
         record = self.records[audio]
@@ -85,7 +85,12 @@ class LocalFeatureStore(WorkerCacheMixin):
     def mel_frames(self, audio):
         return self._open(audio)[1][:math.ceil(self.records[audio]['decoded_samples']/240)]
 
-    def _window(self, audio, start_us, end_us, halo_us=None):
+    def window(self, audio, start_us, end_us, *, halo_us=None):
+        from beatfcn.model import features as FE
+        halo = FE.HALO_US if halo_us is None else int(halo_us)
+        return self._window_cached(audio, start_us, end_us, halo)
+
+    def _window(self, audio, start_us, end_us, halo_us):
         layers, mel, summary = self._open(audio)
         return feature_window(layers, self.scales, mel, summary,
                               self.records[audio]['decoded_samples'], start_us, end_us, halo_us=halo_us)
