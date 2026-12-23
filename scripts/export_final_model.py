@@ -23,6 +23,26 @@ def sha(path):
     return digest.hexdigest()
 
 
+def validate_plan_binding(saved, plan, plan_sha):
+    """Reject exporting a checkpoint with a plan that did not produce it."""
+    from dataclasses import asdict
+    from beatfcn.model.full_event_codec import EventVocabulary
+    from beatfcn.model.full_event_model import FullEventConfig
+
+    if saved.get('plan_sha256') != plan_sha:
+        raise SystemExit('Checkpoint was not produced by the exact --plan file')
+    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        raise SystemExit('Checkpoint model config disagrees with the plan')
+    if 'vocabulary' in saved and saved['vocabulary'] != asdict(EventVocabulary(**(plan.get('vocabulary') or {}))):
+        raise SystemExit('Checkpoint vocabulary disagrees with the plan')
+    halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+    saved_halo = (saved.get('progress') or {}).get('halo_us')
+    saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
+    if saved_halo != halo_us:
+        raise SystemExit('Checkpoint halo_us disagrees with the plan')
+    return halo_us
+
+
 def main():
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
@@ -44,10 +64,8 @@ def main():
     model = FullEventModel(FullEventConfig(**config), EventVocabulary(**vocabulary))
     model.load_state_dict(state, strict=True)
     plan = json.loads(a.plan.read_text())
-    halo_us = int(plan.get('halo_us', 4_000_000))
-    saved_halo = (saved.get('progress') or {}).get('halo_us', 4_000_000)
-    if int(saved_halo) != halo_us:
-        raise SystemExit('Checkpoint halo_us disagrees with the plan')
+    plan_sha = sha(a.plan)
+    halo_us = validate_plan_binding(saved, plan, plan_sha)
 
     def tape_longest_us():
         """Longest request in the plan's training tape, or 0 when it is unreadable."""
@@ -75,7 +93,7 @@ def main():
         weights=a.weights, model={k: v.detach().clone() for k, v in model.state_dict().items()},
         parameters=sum(t.numel() for t in model.parameters()),
         provenance=dict(source_checkpoint=str(a.checkpoint), source_sha256=sha(a.checkpoint),
-                        plan=str(a.plan), plan_sha256=sha(a.plan), plan_id=plan.get('id'),
+                        plan=str(a.plan), plan_sha256=plan_sha, plan_id=plan.get('id'),
                         exposure_steps=saved.get('updates'),
                         optimizer_updates=saved.get('updates', 0) // int(plan.get('accum_steps', 1)),
                         ema=dict(decay=saved['ema'].get('decay'), updates=saved['ema'].get('updates'))
