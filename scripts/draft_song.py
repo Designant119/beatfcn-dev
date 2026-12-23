@@ -223,6 +223,12 @@ def load_model(path, device, weights='auto'):
     return model, identity, declared
 
 
+def runtime_halo_us(plan, identity):
+    """Resolve the feature halo for drafting without turning explicit zero into 4 s."""
+    value = plan.get('halo_us') if plan else identity.get('halo_us')
+    return 4_000_000 if value is None else int(value)
+
+
 def validate_plan_identity(identity, plan_path, plan):
     """Reject a --plan that does not match the checkpoint's training plan / window contract."""
     plan_sha = wb.sha_file(Path(plan_path))
@@ -236,7 +242,7 @@ def validate_plan_identity(identity, plan_path, plan):
     if mode != 'request' and plan.get('request_window') is True:
         raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
     if identity.get('halo_us') is not None:
-        plan_halo = int(plan.get('halo_us', 4_000_000))
+        plan_halo = runtime_halo_us(plan, identity)
         if int(identity['halo_us']) != plan_halo:
             raise SystemExit(f'--plan halo_us={plan_halo} disagrees with the model halo_us={identity["halo_us"]}')
     return plan_sha
@@ -912,9 +918,9 @@ def run(args, *, extractor=None, decoder=None):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
             model_identity['plan'] = dict(path=str(args.plan), sha256=plan_sha, id=plan.get('id'))
-            halo_us = int(plan.get('halo_us', 4_000_000))
+            halo_us = runtime_halo_us(plan, model_identity)
         else:
-            halo_us = int(model_identity.get('halo_us') or 4_000_000)
+            halo_us = runtime_halo_us({}, model_identity)
         FE.set_halo_us(halo_us)
         stats, normalization = resolve_mel_normalization(declared, mel_stats=args.mel_stats)
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))

@@ -262,6 +262,13 @@ class DraftSongTests(unittest.TestCase):
             run_main(['--model', self.model, '--audio', self.audio, '--mode', 'mania_4k', '--out-dir', out,
                       '--device', 'cpu'], extractor=FakeMert())
 
+    def test_runtime_halo_preserves_explicit_zero_without_plan(self):
+        self.assertEqual(ds.runtime_halo_us({}, dict(halo_us=0)), 0)
+        self.assertEqual(ds.runtime_halo_us({}, dict(halo_us=2_000_000)), 2_000_000)
+        self.assertEqual(ds.runtime_halo_us({}, {}), 4_000_000)
+        self.assertEqual(ds.runtime_halo_us(dict(halo_us=0), dict(halo_us=4_000_000)), 0)
+        self.assertEqual(ds.runtime_halo_us(dict(halo_us=None), dict(halo_us=0)), 4_000_000)
+
     def test_plan_identity_and_window_mode_must_match_checkpoint(self):
         path = self.root/'plan.json'
         path.write_text(json.dumps({'counterfactual_cell_us': 100000}))
