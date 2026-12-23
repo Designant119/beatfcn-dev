@@ -183,10 +183,13 @@ def _base_inputs(panel, index, request, controls, *, halo_us=None):
         inputs, _ = request_inputs(panel.features, panel.records[index]['audio_sha256'],
                                    request, controls, halo_us=halo_us)
         return inputs
-    if halo_us is None:
-        return dict(panel.row(index)['inputs'])
+    if halo_us is not None:
+        try:
+            return dict(panel.row(index, controls=controls, halo_us=halo_us)['inputs'])
+        except TypeError:
+            pass
     try:
-        return dict(panel.row(index, halo_us=halo_us)['inputs'])
+        return dict(panel.row(index, controls=controls)['inputs'])
     except TypeError:
         return dict(panel.row(index)['inputs'])
 

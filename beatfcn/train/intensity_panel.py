@@ -85,8 +85,11 @@ class IntensityPanel(WorkerCacheMixin):
                 curve['intensity_valid'] = np.zeros_like(curve['intensity_valid'])
         return curve
 
-    def row(self, index, *, controls=None):
-        record = self.base.row(index, controls=controls)
+    def row(self, index, *, controls=None, halo_us=None):
+        try:
+            record = self.base.row(index, controls=controls, halo_us=halo_us)
+        except TypeError:
+            record = self.base.row(index, controls=controls)
         record['inputs'].update(self._row_curve(index))
         return record
 
