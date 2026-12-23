@@ -164,6 +164,14 @@ def is_default_vocabulary(vocab):
     return vocab is None or vocab == EventVocabulary()
 
 
+def checkpoint_vocabulary_matches(saved, expected):
+    """Compare a checkpoint's token layout, treating a missing field as the
+    historical default vocabulary (never as an unconditional pass)."""
+    settings = saved.get('vocabulary') if isinstance(saved, dict) else None
+    target = expected if isinstance(expected, EventVocabulary) else make_vocabulary(expected)
+    return make_vocabulary(settings) == target
+
+
 def request_sequence(panel, index, request, vocab, events=None):
     """Teacher sequence in the run's vocabulary.
 

@@ -1888,7 +1888,8 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
         raise SystemExit('Checkpoint was not produced by the exact --plan file')
     if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
         raise SystemExit('Checkpoint model config disagrees with the plan')
-    if 'vocabulary' in saved and saved['vocabulary'] != asdict(EventVocabulary(**(plan.get('vocabulary') or {}))):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise SystemExit('Checkpoint vocabulary disagrees with the plan')
     halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
     saved_halo = (saved.get('progress') or {}).get('halo_us')
