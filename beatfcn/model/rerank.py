@@ -55,18 +55,20 @@ def expected_count(onset_probs, onset_times_s, *, frame_s=None):
 def density_mismatch(events, request, curve):
     """Mean |requested - produced| heads/s over specified curve segments.
 
+    Heads (notes) are counted per event, so chord members count separately,
+    matching event_conditions.raw_controls and the requested heads/s unit.
     curve: list of dict(start_us, end_us, density) in absolute microseconds;
     None or empty means unspecified and contributes 0.
     """
     if not curve:
         return 0.
-    onsets = _onsets(events)
+    heads = np.asarray([e['onset_us'] for e in events], np.int64)
     errors = []
     for segment in curve:
         lo, hi = max(segment['start_us'], request.start_us), min(segment['end_us'], request.end_us)
         if hi <= lo:
             continue
-        produced = ((onsets >= lo) & (onsets < hi)).sum() / ((hi - lo) / 1e6)
+        produced = int(((heads >= lo) & (heads < hi)).sum()) / ((hi - lo) / 1e6)
         errors.append(abs(produced - float(segment['density'])))
     return float(np.mean(errors)) if errors else 0.
 
