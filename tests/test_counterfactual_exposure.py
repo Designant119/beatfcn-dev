@@ -280,6 +280,21 @@ class CounterfactualDatasetTest(unittest.TestCase):
         self.assertEqual(tuple(inputs['controls'].shape), (4, 7, 6))
         self.assertEqual(inputs['intensity'].shape[:2], (4, 80))
 
+    def test_training_halo_range_is_deterministic_and_per_request(self):
+        dataset, exposure = self.dataset(halo_range_us=[1_000_000, 12_000_000])
+        step = exposure['steps'][0]
+        kwargs = dict(edit_seed=step['edit_seeds'][0], curve_specified=False, specified_fields=[])
+        _, a = dataset.sample(step['indices'][0], None, **kwargs)
+        _, b = dataset.sample(step['indices'][0], None, **kwargs)
+        self.assertEqual(a['halo_us'], b['halo_us'])
+        self.assertGreaterEqual(a['halo_us'], 1_000_000)
+        self.assertLessEqual(a['halo_us'], 12_000_000)
+        self.assertEqual(a['halo_us'] % 40_000, 0)
+        values = {dataset.sample(step['indices'][k], None, edit_seed=step['edit_seeds'][k],
+                                 curve_specified=False, specified_fields=[])[1]['halo_us']
+                  for k in range(4)}
+        self.assertGreater(len(values), 1)
+
     def test_relative_block_vocabulary_threads_through(self):
         try:
             vocab = make_vocabulary(dict(relative_blocks=True, tail_query=True))

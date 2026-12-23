@@ -22,8 +22,9 @@ def song_summary(layer24, scale):
     return dict(values=values, times=times.astype(np.float32))
 
 
-def feature_window(layers, scales, mel, summary, samples, start_us, end_us):
+def feature_window(layers, scales, mel, summary, samples, start_us, end_us, *, halo_us=None):
     from beatfcn.model import features as FE
+    halo_us = FE.HALO_US if halo_us is None else int(halo_us)
     if not 0 <= start_us < end_us or end_us*SR > samples*1_000_000:
         raise ValueError('Requested target is outside decoded music')
     legacy_cells = samples//CELL_SAMPLES
@@ -35,7 +36,7 @@ def feature_window(layers, scales, mel, summary, samples, start_us, end_us):
     # Context is one core plus the 4 s halo on each side, in 40 ms cells. Read the core
     # live: the legacy +300 bound rejected every request longer than 12 s, which is
     # exactly what a phrase-cut tape produces.
-    halo = FE.HALO_US // 40_000
+    halo = int(halo_us) // 40_000
     core = -(-FE.CORE_US // 40_000)
     lo, nominal_hi = max(0, start_us//40_000-halo), start_us//40_000+core+halo
     hi = min(legacy_cells, nominal_hi)
@@ -84,7 +85,7 @@ class LocalFeatureStore(WorkerCacheMixin):
     def mel_frames(self, audio):
         return self._open(audio)[1][:math.ceil(self.records[audio]['decoded_samples']/240)]
 
-    def _window(self, audio, start_us, end_us):
+    def _window(self, audio, start_us, end_us, halo_us=None):
         layers, mel, summary = self._open(audio)
         return feature_window(layers, self.scales, mel, summary,
-                              self.records[audio]['decoded_samples'], start_us, end_us)
+                              self.records[audio]['decoded_samples'], start_us, end_us, halo_us=halo_us)

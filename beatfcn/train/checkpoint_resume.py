@@ -17,7 +17,7 @@ SCIENTIFIC_FIELDS = (
     # Recipe v2: codec/vocabulary, EMA definition, counterfactual treatment
     # mix + condition dropout + curve grid, onset supervision, LR budget.
     'vocabulary', 'ema', 'counterfactual', 'counterfactual_curve_cell_us',
-    'onset_supervision', 'optimizer_updates', 'request_window', 'halo_us',
+    'onset_supervision', 'optimizer_updates', 'request_window', 'halo_us', 'halo_range_us',
 )
 # Absent and the default value mean the same recipe for these fields.
 _DEFAULT_EQUIVALENT = dict(vocabulary={}, onset_supervision=None, ema=None,
@@ -30,7 +30,7 @@ STAGE_LOCKED_FIELDS = (
     'data_contract_version', 'config', 'autocast', 'optimizer', 'loss',
     'mel_normalization', 'counterfactual_rates', 'counterfactual_cell_us',
     'counterfactual_relative', 'counterfactual', 'counterfactual_curve_cell_us',
-    'vocabulary', 'ema', 'onset_supervision', 'request_window', 'halo_us',
+    'vocabulary', 'ema', 'onset_supervision', 'request_window', 'halo_us', 'halo_range_us',
 )
 _STAGE_COUNTERFACTUAL_FIELDS = (
     'format', 'treatment_mix', 'condition_dropout', 'condition_source',
@@ -45,6 +45,8 @@ def _scientific(plan, field):
         return asdict(make_vocabulary(value or None))
     if field == 'halo_us':
         return _DEFAULT_EQUIVALENT[field] if value is None else int(value)
+    if field == 'halo_range_us':
+        return None if value is None else [int(x) for x in value]
     if field in _DEFAULT_EQUIVALENT and not value:
         return _DEFAULT_EQUIVALENT[field]
     return value

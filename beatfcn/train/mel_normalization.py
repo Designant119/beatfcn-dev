@@ -48,8 +48,8 @@ class MelNormalizedFeatures:
             raise AttributeError(name)
         return getattr(base, name)
 
-    def window(self, audio, start_us, end_us):
-        row = dict(self.base.window(audio, start_us, end_us))
+    def window(self, audio, start_us, end_us, *, halo_us=None):
+        row = dict(self.base.window(audio, start_us, end_us, halo_us=halo_us))
         values = (row['mel']-self.mean)/self.std
         values[~row['mel_valid']] = 0
         row['mel'] = values
