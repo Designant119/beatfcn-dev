@@ -206,6 +206,8 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
         epoch += 1
     stream = stream[:needed]
     occurrence = {}
+    density_fields = {CONTROL_FIELDS.index('density_notes_per_second'),
+                      CONTROL_FIELDS.index('peak_notes_per_second')}
     out = []
     for update in range(steps):
         group = stream[update*requests_per_step:(update+1)*requests_per_step]
@@ -222,7 +224,13 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
                 fields['occurrences'].append(draw_key)
             choice = mix[draw_treatment(mix, deck, seed, request, draw_key)]
             unconditional, curve, specified = draw_condition_dropout(dropout, seed, request, draw_key)
-            if unconditional_native and unconditional and choice['multiplier'] is not None:
+            # Density level is absent when neither the curve nor either density-bearing
+            # control field (mean density, peak density) is specified. Individual
+            # dropout can reach that state without all_probability firing; treat it
+            # the same as a fully unconditional row so an edited sparse target is
+            # never paired with inputs that carry no density request.
+            no_density_request = not curve and not (density_fields & set(specified))
+            if unconditional_native and (unconditional or no_density_request) and choice['multiplier'] is not None:
                 # With no condition the target must be what a human charter wrote:
                 # edited targets (x0/x0.5/x1.5/x2) under an empty condition teach a
                 # density prior that no request asked for (Phira drafts had 0.70x notes).
