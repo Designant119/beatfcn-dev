@@ -80,7 +80,7 @@ class MertFeatureStore(WorkerCacheMixin):
             cells[-1] = np.asarray(l23[frames//step*step:], np.float32).mean(axis=0)
         return cells
 
-    def window(self, audio, start_us, end_us):
+    def window(self, audio, start_us, end_us, *, halo_us=None):
         l12, l23, times, mel = self._cache(audio)
         record = self.records[audio]
         if not 0 <= start_us < end_us <= record['duration_us']:
@@ -91,12 +91,16 @@ class MertFeatureStore(WorkerCacheMixin):
         # starting at start_us; request-window plans read [start-4 s, end+4 s]
         # from this request's own length, so short phrases never inherit the
         # longest phrase of the whole tape.
-        lo = max(0, int(start_us // FRAME_US) - FE.HALO_US // FRAME_US)
+        halo = FE.HALO_US if halo_us is None else int(halo_us)
+        if halo < 0 or halo % FRAME_US:
+            raise ValueError('halo_us must be a nonnegative multiple of 40 ms')
+        halo_frames = halo // FRAME_US
+        lo = max(0, int(start_us // FRAME_US) - halo_frames)
         if self.request_window:
             core_frames = -(-(int(end_us) - int(start_us)) // FRAME_US)
         else:
             core_frames = -(-FE.CORE_US // FRAME_US)
-        hi = min(frames, int(start_us // FRAME_US) + core_frames + FE.HALO_US // FRAME_US)
+        hi = min(frames, int(start_us // FRAME_US) + core_frames + halo_frames)
         if hi <= lo:
             raise ValueError('Empty local window')
         local = np.stack([l12[lo:hi], l23[lo:hi]]).astype(np.float32, copy=False)[:, :, None, :]

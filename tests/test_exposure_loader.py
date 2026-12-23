@@ -90,6 +90,15 @@ class ExposureDatasetTest(unittest.TestCase):
         self.assertTrue(torch.all(controls[1, 0, :3] == 0))
 
 
+    def test_halo_range_validation(self):
+        from beatfcn.train.exposure_loader import normalize_halo_range
+        self.assertIsNone(normalize_halo_range(None))
+        self.assertEqual(normalize_halo_range([1_000_000, 12_000_000]),
+                         (1_000_000, 12_000_000))
+        for bad in ([2_000_000, 1_000_000], [-40_000, 4_000_000], [1_000, 4_000_000], [1, 2], 'x'):
+            with self.assertRaises(ValueError):
+                normalize_halo_range(bad)
+
     def test_multiprocess_loader_roundtrip(self):
         exposure = dict(steps=[dict(effective_update=1, indices=[0, 1, 2, 3],
             specified_condition_fields=[[0], [1], [2], [3]])])

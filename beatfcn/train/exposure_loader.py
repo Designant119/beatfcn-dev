@@ -24,10 +24,29 @@ from beatfcn.train.event_conditions import CONTROL_FIELDS
 from types import SimpleNamespace
 
 from beatfcn.model.event_canvas import RhythmEvent
+from beatfcn.model import features as FE
 from beatfcn.train.counterfactual_exposure import FORMAT, condition_inputs, sample_conditions, target_conditions
 from beatfcn.train.charter_timing import (ChartTimingTable, attach_window_beat, normalize_charter_timing,
                                           timing_dropped)
 LEVEL_CURVE_TAG = 909
+HALO_RANGE_TAG = 0x48414C4F
+
+
+def normalize_halo_range(value):
+    """None stays None (fixed global halo); [min_us,max_us] is a training halo range."""
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError('halo_range_us must be [min_us, max_us] or null')
+    lo, hi = value
+    for item in (lo, hi):
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError('halo_range_us endpoints must be integers')
+        if item < 0 or item % FE.CELL_US:
+            raise ValueError('halo_range_us endpoints must be nonnegative multiples of one 40 ms cell')
+    if lo > hi:
+        raise ValueError('halo_range_us requires min_us <= max_us')
+    return (lo, hi)
 
 
 SONG_STYLE_TAG = 0x53545945
@@ -158,13 +177,18 @@ def request_sequence(panel, index, request, vocab, events=None):
     return teacher_sequence(encode_events(events, request, vocab=vocab), request, vocab=vocab)
 
 
-def _base_inputs(panel, index, request, controls):
+def _base_inputs(panel, index, request, controls, *, halo_us=None):
     """Audio/reference inputs without building the (discarded) tape sequence."""
     if isinstance(panel, LocalRequestPanel):
         inputs, _ = request_inputs(panel.features, panel.records[index]['audio_sha256'],
-                                   request, controls)
+                                   request, controls, halo_us=halo_us)
         return inputs
-    return dict(panel.row(index)['inputs'])
+    if halo_us is None:
+        return dict(panel.row(index)['inputs'])
+    try:
+        return dict(panel.row(index, halo_us=halo_us)['inputs'])
+    except TypeError:
+        return dict(panel.row(index)['inputs'])
 
 
 def _song_onsets(panel, record):
@@ -224,7 +248,7 @@ class CounterfactualExposureDataset(ExposureDataset):
                  sequence_buckets=None, cell_us=100_000, curve_cell_us=2_000_000,
                  start_update=0, vocabulary=None, onset=None, mel_bins=0,
                  density_scale=16., history_context=None, charter_timing=None, alternative_context=None,
-                 level_curve=None, song_style=None):
+                 level_curve=None, song_style=None, halo_range_us=None):
         if exposure.get('format') != FORMAT:
             raise ValueError('Counterfactual training requires a counterfactual-exposure-v2 '
                              'exposure; rebuild it with scripts/prepare_native_counterfactual_training.py')
@@ -257,6 +281,7 @@ class CounterfactualExposureDataset(ExposureDataset):
         # chart's song-level mean onset rate (x the edit rate), the format of a difficulty request at inference,
         # so a flat request means "overall level", not "flatten the song". None keeps the inputs byte for byte.
         self.level_curve = normalize_level_curve(level_curve)
+        self.halo_range = normalize_halo_range(halo_range_us)
         # Products ask for one style per song while windows train on their own exact
         # values: with probability p a native window sees its whole chart's exact
         # style values, so a song-level request means what it says.
@@ -264,8 +289,20 @@ class CounterfactualExposureDataset(ExposureDataset):
         self._song_bands_cache = {}
         self._song_rate = {}
 
+    def draw_halo(self, request_index, edit_seed):
+        """Deterministic per-request training halo (None keeps the plan's fixed nominal halo)."""
+        if self.halo_range is None:
+            return None
+        lo, hi = self.halo_range
+        if lo == hi:
+            return lo
+        steps = (hi - lo) // FE.CELL_US
+        draw = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, HALO_RANGE_TAG,
+            int(request_index) & 0xFFFFFFFF, int(edit_seed) & 0xFFFFFFFF]).integers(0, steps + 1)
+        return int(lo + int(draw) * FE.CELL_US)
+
     def sample(self, request_index, rate, *, edit_seed, curve_specified, specified_fields,
-               history_key=None, timing_key=None, alternative_key=None):
+               history_key=None, timing_key=None, alternative_key=None, halo_us=None):
         """One prepared row plus an audit record (used by the data probe).
 
         ``history_key`` (the slot's exposure epoch/occurrence) is required when
@@ -278,6 +315,8 @@ class CounterfactualExposureDataset(ExposureDataset):
         record = self.panel.records[request_index]
         if record['split'] != 'train':
             raise ValueError('Training exposure touches validation')
+        if halo_us is None:
+            halo_us = self.draw_halo(request_index, edit_seed)
         request = event_request(record['request'])
         native = self.panel.targets(request_index)
         events = native
@@ -312,7 +351,7 @@ class CounterfactualExposureDataset(ExposureDataset):
                 conditions = dict(conditions, controls=condition_inputs(request.mode, request, values=shown, segments=(),
                                   render_cell_us=self.cell_us, scale=self.density_scale)['controls'])
                 audit['song_style'] = True
-        inputs = _base_inputs(self.panel, request_index, request, conditions['controls'])
+        inputs = _base_inputs(self.panel, request_index, request, conditions['controls'], halo_us=halo_us)
         inputs.update(conditions)
         if self.alternative is not None:
             history, audit['alternative'] = self._attach_references(inputs, request_index, record, request, rate,
@@ -326,7 +365,8 @@ class CounterfactualExposureDataset(ExposureDataset):
         if self.onset is not None:
             sequence = dict(sequence, **onset_supervision(self.panel, record, request, events,
                 inputs, mel_bins=self.mel_bins, scope=self.onset.get('scope', 'window')))
-        audit.update(request=request, events=events, native=native, rate=rate)
+        audit.update(request=request, events=events, native=native, rate=rate,
+                     halo_us=int(FE.HALO_US if halo_us is None else halo_us))
         return dict(inputs=inputs, sequence=sequence), audit
 
     def _song_style_shown(self, request_index, record, request, edit_seed, audit):
@@ -525,6 +565,8 @@ def plan_loader_settings(plan):
         if not plan['config'].get('beat_features'):
             raise ValueError('charter_timing needs config.beat_features (else the model ignores the input)')
         settings['charter_timing'] = normalize_charter_timing(plan['charter_timing'])
+    if plan.get('halo_range_us') is not None:
+        settings['halo_range_us'] = normalize_halo_range(plan['halo_range_us'])
     return settings
 
 
@@ -536,7 +578,8 @@ def build_exposure_loader(panel, exposure, *, microbatch, input_shapes=None,
                           counterfactual_relative=True, grouped_max_tokens=None,
                           vocabulary=None, curve_cell_us=2_000_000, onset=None,
                           mel_bins=0, density_scale=16., history_context=None, charter_timing=None,
-                          alternative_context=None, level_curve=None, song_style=None):
+                          alternative_context=None, level_curve=None, song_style=None,
+                          halo_range_us=None):
     """Counterfactual mode follows the exposure format, not a loose plan flag.
 
     ``counterfactual_rates``/``counterfactual_relative`` are accepted for plan
@@ -554,6 +597,8 @@ def build_exposure_loader(panel, exposure, *, microbatch, input_shapes=None,
         raise ValueError('charter_timing needs a counterfactual-exposure-v2 exposure')
     if alternative_context and not counterfactual:
         raise ValueError('alternative_context needs a counterfactual-exposure-v2 exposure')
+    if halo_range_us is not None and not counterfactual:
+        raise ValueError('halo_range_us needs a counterfactual-exposure-v2 exposure')
     num_workers = int(num_workers)
     # Execution-only cap (does not change data, order or plan identity): each
     # forked worker gradually copies the ~3 GB request panel, so 28 workers
@@ -576,7 +621,7 @@ def build_exposure_loader(panel, exposure, *, microbatch, input_shapes=None,
         vocabulary=vocabulary, onset=onset, mel_bins=mel_bins, density_scale=density_scale,
         history_context=history_context, charter_timing=charter_timing,
         alternative_context=alternative_context, level_curve=level_curve,
-        song_style=song_style)
+        song_style=song_style, halo_range_us=halo_range_us)
         if counterfactual else
         ExposureDataset(panel, exposure, microbatch=min(microbatch, 4),
             input_shapes=input_shapes, sequence_buckets=sequence_buckets,

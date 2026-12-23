@@ -24,14 +24,18 @@ def event_request(value):
     return EventRequest(**value)
 
 
-def request_inputs(features, audio, request, controls, *, sources=()):
+def request_inputs(features, audio, request, controls, *, sources=(), halo_us=None):
     """Inputs for either teacher forcing or free generation; no target is read."""
     if request.duration_us != features.records[audio]['duration_us']:
         raise ValueError('Request duration differs from the admitted sample clock')
     reference, provenance = encode_reference(mode=request.mode, audio_sha256=audio,
         duration_us=request.duration_us, origin_us=request.start_us,
         unknown_regions=((request.start_us, request.end_us),), sources=sources)
-    inputs = dict(features.window(audio, request.start_us, request.end_us), **reference,
+    if halo_us is None:
+        window = features.window(audio, request.start_us, request.end_us)
+    else:
+        window = features.window(audio, request.start_us, request.end_us, halo_us=halo_us)
+    inputs = dict(window, **reference,
                   controls=np.asarray(controls, np.float32),
                   mode=np.asarray(0 if request.mode == 'mania_4k' else 1, np.int64))
     return inputs, provenance
@@ -128,10 +132,10 @@ class LocalRequestPanel(WorkerCacheMixin):
         return [RhythmEvent(int(h), int(t), TYPES[int(k)], int(l)) for h, t, k, l in
                 zip(*(values[key][sl] for key in ('onset_us', 'end_us', 'kind', 'lane')))]
 
-    def row(self, index, *, controls=None):
+    def row(self, index, *, controls=None, halo_us=None):
         row = self.records[index]
         inputs, _ = request_inputs(self.features, row['audio_sha256'], event_request(row['request']),
-                                   row['controls'] if controls is None else controls)
+                                   row['controls'] if controls is None else controls, halo_us=halo_us)
         return dict(inputs=inputs, sequence=self.sequence(index))
 
     def batch(self, indices, *, controls=None, device='cpu'):

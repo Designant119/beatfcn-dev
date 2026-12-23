@@ -90,6 +90,9 @@ class RequestWindowTests(unittest.TestCase):
             self.assertEqual(FE.CORE_US, 8_000_000)
             self.assertEqual(row['inputs']['local'].shape[1], 2600)  # 100 s + 4 s halo, clipped left
             self.assertEqual(len(row['inputs']['mel']), 10400)
+            short = panel.row(0, halo_us=2_000_000)
+            self.assertEqual(short['inputs']['local'].shape[1], 2550)  # 100 s + 2 s halo
+            self.assertEqual(len(short['inputs']['mel']), 10200)
 
 
 if __name__ == '__main__':
