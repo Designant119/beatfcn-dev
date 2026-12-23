@@ -1,3 +1,4 @@
+import math
 import unittest
 
 import numpy as np
@@ -35,6 +36,7 @@ class LevelCurveTest(unittest.TestCase):
         zero = CounterfactualExposureDataset(panel, exposure, microbatch=4, level_curve={'p': 0.})
         on = CounterfactualExposureDataset(panel, exposure, microbatch=4, level_curve={'p': 1.})
         applied = 0
+        checked_control = 0
         for step, slot, index, _ in slots(exposure):
             a, _ = self.sample(off, step, slot, index)
             b, _ = self.sample(zero, step, slot, index)
@@ -47,12 +49,24 @@ class LevelCurveTest(unittest.TestCase):
                 rows = np.asarray(c['inputs']['intensity'])[np.asarray(c['inputs']['intensity_valid'], bool)]
                 self.assertGreater(len(rows), 0)
                 self.assertTrue(np.allclose(rows[:, 0], rows[0, 0]))   # one constant density level (cols 1-2 = cell times)
-                np.testing.assert_array_equal(c['inputs']['controls'], a['inputs']['controls'])
+                from beatfcn.train.event_conditions import CONTROL_FIELDS
+                density_i = CONTROL_FIELDS.index('density_notes_per_second')
+                other = [i for i in range(len(CONTROL_FIELDS)) if i != density_i]
+                np.testing.assert_array_equal(c['inputs']['controls'][other], a['inputs']['controls'][other])
+                if density_i in step['specified_condition_fields'][slot]:
+                    checked_control += 1
+                    self.assertEqual(c['inputs']['controls'][density_i, 2], 1.)
+                    expected = math.log1p(audit['level_density']) / math.log1p(64.)
+                    self.assertAlmostEqual(float(c['inputs']['controls'][density_i, 0]), expected, places=5)
+                else:
+                    np.testing.assert_array_equal(c['inputs']['controls'][density_i],
+                                                  a['inputs']['controls'][density_i])
                 np.testing.assert_array_equal(c['sequence']['tokens'] if 'tokens' in c['sequence'] else 0,
                                               a['sequence']['tokens'] if 'tokens' in a['sequence'] else 0)
             else:
                 self.assertNotIn('level_curve', audit)
         self.assertGreater(applied, 0)
+        self.assertGreater(checked_control, 0)
 
 
 if __name__ == '__main__':

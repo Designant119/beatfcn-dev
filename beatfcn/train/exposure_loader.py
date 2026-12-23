@@ -20,6 +20,7 @@ from beatfcn.events.canonical import TYPES
 from beatfcn.train.local_shapes import pad_input_shapes, pad_sequence_shapes
 from beatfcn.model.full_event_codec import EventVocabulary, encode_events, teacher_sequence
 from beatfcn.train.counterfactual_density import edit_events_to_multiplier
+from beatfcn.train.event_conditions import CONTROL_FIELDS
 from types import SimpleNamespace
 
 from beatfcn.model.event_canvas import RhythmEvent
@@ -292,8 +293,19 @@ class CounterfactualExposureDataset(ExposureDataset):
         if self.level_curve is not None and curve_specified:
             level = self._level_request(request_index, record, request, rate, edit_seed)
             if level is not None:
-                conditions = dict(conditions, **{k: v for k, v in level.items() if k != 'controls'})
+                update, level_density = level
+                conditions = dict(conditions, **{k: v for k, v in update.items() if k != 'controls'})
+                # A difficulty/level request specifies both the flat curve and the
+                # exact mean-density control at inference. Training must match:
+                # replace the control's value too, but only when the frozen dropout
+                # kept that control visible (hidden controls stay hidden).
+                density_index = CONTROL_FIELDS.index('density_notes_per_second')
+                if density_index in specified_fields:
+                    controls = conditions['controls'].copy()
+                    controls[density_index] = update['controls'][density_index]
+                    conditions = dict(conditions, controls=controls)
                 audit['level_curve'] = True
+                audit['level_density'] = level_density
         if self.song_style is not None and rate is None:
             shown = self._song_style_shown(request_index, record, request, edit_seed, audit)
             if shown is not None:
@@ -347,9 +359,12 @@ class CounterfactualExposureDataset(ExposureDataset):
             onsets = np.unique(np.asarray(chart_arrays(self.panel, chart)['onset_us']))
             self._song_rate[chart] = len(onsets) / max(request.duration_us / 1e6, 1e-6)
         level = self._song_rate[chart] * (float(rate) if rate is not None else 1.0)
-        return condition_inputs(request.mode, request, segments=[dict(start_us=int(request.start_us),
-                                end_us=int(request.end_us), density=float(level))], render_cell_us=self.cell_us,
-                                scale=self.density_scale)
+        update = condition_inputs(request.mode, request,
+                                  values={'density_notes_per_second': float(level)},
+                                  segments=[dict(start_us=int(request.start_us),
+                                                 end_us=int(request.end_us), density=float(level))],
+                                  render_cell_us=self.cell_us, scale=self.density_scale)
+        return update, float(level)
 
     def _attach_timing(self, inputs, request_index, record, request, rate, timing_key):
         if timing_key is None:
