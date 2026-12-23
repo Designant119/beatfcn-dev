@@ -209,7 +209,7 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             prep.main(stage2)
             plan = json.loads((root / 'stage2-plan.json').read_text())
             self.assertEqual(plan['id'], 'stage2')
-            self.assertEqual(plan['halo_range_us'], [1_000_000, 12_000_000])
+            self.assertIsNone(plan['halo_range_us'])
             self.assertEqual(plan['halo_us'], 4_000_000)
             self.assertEqual(plan['stage_from']['updates'], 8)
             self.assertEqual(plan['stage_from']['sha256'],
