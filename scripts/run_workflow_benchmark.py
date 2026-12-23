@@ -1879,13 +1879,33 @@ def local_smoke_model(args, panel):
     return model, store, keep, dict(path=None, sha256=None, note='RANDOM-INIT smoke model; plumbing only'), 3, 100_000
 
 
+def validate_checkpoint_plan(saved, plan, plan_sha):
+    """Reject scoring a checkpoint with a plan that did not produce it."""
+    from dataclasses import asdict
+    from beatfcn.model.full_event_codec import EventVocabulary
+    from beatfcn.model.full_event_model import FullEventConfig
+    if saved.get('plan_sha256') != plan_sha:
+        raise SystemExit('Checkpoint was not produced by the exact --plan file')
+    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        raise SystemExit('Checkpoint model config disagrees with the plan')
+    if 'vocabulary' in saved and saved['vocabulary'] != asdict(EventVocabulary(**(plan.get('vocabulary') or {}))):
+        raise SystemExit('Checkpoint vocabulary disagrees with the plan')
+    halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+    saved_halo = (saved.get('progress') or {}).get('halo_us')
+    saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
+    if saved_halo != halo_us:
+        raise SystemExit('Checkpoint halo_us disagrees with the plan')
+
+
 def checkpoint_model(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
+    plan_sha = sha_file(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
+    validate_checkpoint_plan(saved, plan, plan_sha)
     config = FullEventConfig(**saved['config'])
     model = FullEventModel(config, EventVocabulary(**saved.get('vocabulary', {}))).to(args.device)
     weights = getattr(args, 'weights', 'raw')
@@ -1899,7 +1919,7 @@ def checkpoint_model(args):
     del saved
     panel = build_training_panel(args.root, plan)
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
-                    plan_sha256=sha_file(args.plan))
+                    plan_sha256=plan_sha)
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
