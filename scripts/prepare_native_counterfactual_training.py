@@ -290,10 +290,10 @@ def main(argv=None):
                         help='fixed/nominal audio context on each side in microseconds (inference, validation, '
                              'and default: base plan halo_us or 4,000,000 = 4 s); multiple of 40 ms')
     parser.add_argument('--halo-min-us', type=int, default=None,
-                        help='minimum per-request training halo (default: base plan range, else 1,000,000 = 1 s)')
+                        help='minimum per-request training halo (default: base plan range, else fixed nominal halo)')
     parser.add_argument('--halo-max-us', type=int, default=None,
-                        help='maximum per-request training halo (default: base plan range, else 12,000,000 = 12 s; '
-                             'pass equal to min for fixed training halo)')
+                        help='maximum per-request training halo (default: base plan range, else fixed nominal halo; '
+                             'set min < max to enable random per-request halo)')
     parser.add_argument('--config-overrides', default=None, help='JSON merged into the scale config')
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
     parser.add_argument('--onset-scope', default='window', choices=('window', 'core'))
@@ -390,10 +390,17 @@ def main(argv=None):
     from beatfcn.train.exposure_loader import normalize_halo_range
     halo_us = int(args.halo_us if args.halo_us is not None else base.get('halo_us', FE.default_halo_us()))
     FE.set_halo_us(halo_us)  # validate before any panel/tape work
-    base_range = normalize_halo_range(base.get('halo_range_us')) or (1_000_000, 12_000_000)
-    halo_range_us = normalize_halo_range([
-        int(args.halo_min_us if args.halo_min_us is not None else base_range[0]),
-        int(args.halo_max_us if args.halo_max_us is not None else base_range[1])])
+    base_range = normalize_halo_range(base.get('halo_range_us'))
+    if args.halo_min_us is None and args.halo_max_us is None:
+        halo_range_us = base_range  # absent base range => fixed nominal halo (control variable)
+    else:
+        fallback = base_range or (halo_us, halo_us)
+        halo_range_us = normalize_halo_range([
+            int(args.halo_min_us if args.halo_min_us is not None else fallback[0]),
+            int(args.halo_max_us if args.halo_max_us is not None else fallback[1])])
+    if halo_range_us == (halo_us, halo_us):
+        halo_range_us = None
+    halo_range_value = None if halo_range_us is None else list(halo_range_us)
     scale = json.loads(resolve_repo_path(args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))
     loss = dict(type_weight=.1, z_weight=1e-4,
@@ -419,7 +426,7 @@ def main(argv=None):
         counterfactual_rates=sorted({item['multiplier'] for item in mix if item['multiplier']}),
         counterfactual_cell_us=100_000, counterfactual_curve_cell_us=int(args.curve_cell_us),
         counterfactual_relative=True, request_window=(args.window_mode == 'request'),
-        halo_us=halo_us, halo_range_us=list(halo_range_us),
+        halo_us=halo_us, halo_range_us=halo_range_value,
         multiprocess_loader=True, loader_workers=12, loader_prefetch=4,
         mel_normalization=(dict(path=key(resolve_repo_path(args.mel_stats)),
                                  sha256=digest(resolve_repo_path(args.mel_stats)))
