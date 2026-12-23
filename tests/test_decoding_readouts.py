@@ -236,6 +236,10 @@ class ConditionProviderTests(unittest.TestCase):
         self.assertEqual([s['density'] for s in out['record']['segments']], [4., 4., 0., 0.])
         self.assertTrue(out['inputs']['intensity_valid'].all())
         self.assertIn('controls', out['inputs'])
+        from beatfcn.train.event_conditions import CONTROL_FIELDS
+        i = CONTROL_FIELDS.index('density_notes_per_second')
+        self.assertEqual(out['inputs']['controls'][i, 2], 1.)
+        self.assertAlmostEqual(out['record']['values']['density_notes_per_second'], 2.0, places=4)
 
 
 # ---------------------------------------------------------------- workflow wiring

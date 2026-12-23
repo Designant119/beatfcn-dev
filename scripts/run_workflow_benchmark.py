@@ -1603,8 +1603,19 @@ def density_condition_provider(intent, *, cell_us, curve_cell_us=2_000_000, band
             mode_bands = chart_style_bands(state['mode'], intent[sid]['notes'], state['duration_us'])
         update = condition_inputs(state['mode'], request, bands=mode_bands, segments=segments,
                                   render_cell_us=cell_us, scale=16.)
+        shown = dict(mode_bands or {})
+        # Full-coverage requested curve: mirror the training renderer by also
+        # supplying the mean density control row. Partial curves keep it unknown.
+        if update['intensity_valid'].all() and len(update['intensity']):
+            curve = update['intensity']
+            density = np.expm1(curve[:, 0].astype(np.float64) * math.log1p(16.))
+            duration = (curve[:, 2] - curve[:, 1]).astype(np.float64)
+            if duration.sum() > 0:
+                shown['density_notes_per_second'] = float((density * duration).sum() / duration.sum())
+                update = condition_inputs(state['mode'], request, bands=mode_bands, values=shown,
+                                          segments=segments, render_cell_us=cell_us, scale=16.)
         return dict(inputs=update, record=dict(label='charter_intent_density', reference=intent[sid]['chart_id'],
-                                               segments=segments, bands=mode_bands))
+                                               segments=segments, bands=mode_bands, values=shown))
     return provider
 
 
