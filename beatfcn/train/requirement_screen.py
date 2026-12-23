@@ -119,10 +119,16 @@ def prepare_case(panel, protocol, spec):
         condition_provenance=provenance)
 
 
+def teacher_sequence_for(model, events, request):
+    """Encode a teacher sequence in the model's own vocabulary, not the default."""
+    vocab=getattr(model,'vocab',None)
+    return teacher_sequence(encode_events(events,request,vocab=vocab),request,vocab=vocab)
+
+
 def _teacher_ce(model, case, device):
     request=case['request_object']
     from beatfcn.model.event_canvas import RhythmEvent
-    sequence=teacher_sequence(encode_events([RhythmEvent(**e)for e in case['truth']],request),request)
+    sequence=teacher_sequence_for(model,[RhythmEvent(**e)for e in case['truth']],request)
     inp,seq=collate([dict(inputs=case['inputs'],sequence=sequence)])
     inp={k:v.to(device)for k,v in inp.items()};seq={k:v.to(device)for k,v in seq.items()}
     return float(event_loss(model(inp,seq),seq))
@@ -165,7 +171,7 @@ def run_requirement_screen(model,panel,protocol,*,checkpoint,plan_sha256,output,
                 if time.monotonic()>=deadline:break
                 rows=[]
                 for case in group:
-                    dummy=teacher_sequence(encode_events([],case['request_object']),case['request_object'])
+                    dummy=teacher_sequence_for(model,[],case['request_object'])
                     rows.append(dict(inputs=case['inputs'],sequence=dummy))
                 inp,_=collate(rows);inp={k:v.to(device)for k,v in inp.items()}
                 groups_left=(len(specs)-first+batch_size-1)//batch_size
