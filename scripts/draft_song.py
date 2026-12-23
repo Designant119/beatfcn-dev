@@ -597,8 +597,11 @@ def constant_density_provider(density, *, cell_us, record, values=None):
 
     def provider(state, request):
         segments = [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=float(density))]
-        update = condition_inputs(state['mode'], request, values=values, segments=segments, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(record, values=values or {}))
+        # The training renderer supplies exact control rows alongside the curve;
+        # keep both channels consistent here instead of silently dropping density.
+        shown = dict(values or {}, density_notes_per_second=float(density))
+        update = condition_inputs(state['mode'], request, values=shown, segments=segments, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(record, values=shown, segments=segments))
     return provider
 
 
@@ -801,8 +804,8 @@ def parse_args(argv=None):
     if a.guidance is not None and (a.tier is None and a.density is None and a.phira_level is None
                                    and a.mania_star is None or not a.guidance > 0):
         p.error('--guidance needs --tier / --density / --phira-level / --mania-star and a positive weight')
-    if a.density is not None and not a.density > 0:
-        p.error('--density must be positive')
+    if a.density is not None and (not math.isfinite(a.density) or a.density < 0):
+        p.error('--density must be finite and >= 0 (0 requests explicit silence; omit it for unspecified)')
     return a
 
 

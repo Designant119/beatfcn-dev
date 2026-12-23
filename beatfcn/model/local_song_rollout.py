@@ -252,7 +252,10 @@ def _build_core_row(state, request, features, *, history_reference, intensity_pr
     if condition_provider is not None:
         built['bare'] = dict(inputs=dict(inputs), sequence=sequence)
         if built['condition'] is not None:
-            inputs.update(built['condition']['inputs'])
+            update = built['condition']['inputs']
+            inputs.update(update)
+            if all(k in update for k in ('intensity', 'intensity_times', 'intensity_valid')):
+                built['curve'] = {k: update[k] for k in ('intensity', 'intensity_times', 'intensity_valid')}
     built.update(row=dict(inputs=inputs, sequence=sequence), source=source)
     return built
 

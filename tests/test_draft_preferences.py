@@ -33,6 +33,34 @@ class StyleValuesTest(unittest.TestCase):
             ds.style_values(args(chord_ratio=1.5))
 
 
+class DensityParseTest(unittest.TestCase):
+    def test_explicit_zero_density_is_allowed_but_negative_and_nan_are_refused(self):
+        common = ['--audio', 'x.wav', '--out-dir', '/tmp/out', '--model', 'm.pt', '--mode', 'phira']
+        self.assertEqual(ds.parse_args(common + ['--density', '0']).density, 0.)
+        for bad in ('-1', 'nan', 'inf'):
+            with self.assertRaises(SystemExit):
+                ds.parse_args(common + ['--density', bad])
+
+
+class DensityProviderRecordTest(unittest.TestCase):
+    def test_constant_density_record_carries_segments_so_rerank_sees_the_request(self):
+        from beatfcn.model.full_event_codec import EventRequest
+        from beatfcn.model.rerank import score_song
+        request = EventRequest('phira', 2_000_000, 12_000_000, 120_000_000)
+        provider = ds.constant_density_provider(6.5, cell_us=100_000,
+                                                record=dict(label='charter_intent_density', density=6.5))
+        out = provider(dict(mode='phira'), request)
+        self.assertEqual(out['record']['segments'],
+                         [dict(start_us=2_000_000, end_us=12_000_000, density=6.5)])
+        from beatfcn.train.event_conditions import CONTROL_FIELDS
+        i = CONTROL_FIELDS.index('density_notes_per_second')
+        self.assertEqual(out['inputs']['controls'][i, 2], 1.)
+        state = dict(duration_us=120_000_000, complete=True, failure=None, events=[], cores=[
+            dict(start_us=2_000_000, end_us=12_000_000, complete=True, condition=out['record'])])
+        _, parts = score_song(state, core_us=120_000_000)
+        self.assertAlmostEqual(parts['sum_density'], 6.5)
+
+
 class DensityCurveFileTest(unittest.TestCase):
     def test_curve_cannot_mix_with_a_level_request(self):
         with tempfile.TemporaryDirectory() as d:

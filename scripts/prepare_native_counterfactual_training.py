@@ -256,8 +256,9 @@ def main(argv=None):
                         help='mixed-precision dtype for the forward pass: bf16 (default; Ampere+) or fp16 (V100/T4, comes with GradScaler)')
     parser.add_argument('--song-chunk', type=int, default=None,
                         help='adjacent same-song windows per epoch (default: physical microbatch under h100-v1)')
-    parser.add_argument('--unconditional-native', action='store_true',
-                        help='samples with all conditions dropped always use the native human target')
+    parser.add_argument('--unconditional-native', action=argparse.BooleanOptionalAction, default=True,
+                        help='samples with all conditions dropped always use the native human target '
+                             '(default on; pass --no-unconditional-native for the historical mixed-target behaviour)')
     parser.add_argument('--init-weights', default=None, help="file with a 'model' state dict to start from (fresh optimizer)")
     parser.add_argument('--stage-from-plan', default=None,
                         help='parent stage plan JSON for a dataset-switching continuation')
@@ -608,6 +609,7 @@ def main(argv=None):
         treatment_assignment=exposure['treatment_assignment'], condition_dropout=dropout,
         condition_source=CONDITION_SOURCE,
         curve_cell_us=int(args.curve_cell_us), render_cell_us=100_000,
+        unconditional_native=bool(exposure['unconditional_native']),
         train_requests=len(train), epochs=exposure['epochs'], complete_epochs=exposure['complete_epochs'],
         realized=summary)
     plan['budget_note'] = (f'{updates} optimizer updates x accum {accum} = {steps} exposure steps; '
