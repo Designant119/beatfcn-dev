@@ -34,7 +34,7 @@ STAGE_LOCKED_FIELDS = (
 )
 _STAGE_COUNTERFACTUAL_FIELDS = (
     'format', 'treatment_mix', 'condition_dropout', 'condition_source',
-    'curve_cell_us', 'render_cell_us',
+    'curve_cell_us', 'render_cell_us', 'unconditional_native',
 )
 
 

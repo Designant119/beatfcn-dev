@@ -430,7 +430,7 @@ def main(argv=None):
     plan['counterfactual'] = dict(
         format=EXPOSURE_FORMAT, treatment_mix=mix, condition_dropout=dropout,
         condition_source=CONDITION_SOURCE, curve_cell_us=int(args.curve_cell_us),
-        render_cell_us=100_000)
+        render_cell_us=100_000, unconditional_native=bool(args.unconditional_native))
     if stage_parent is not None:
         if args.name == stage_parent.get('id'):
             raise ValueError('Stage plan needs a new --name; parent id is '+str(args.name))

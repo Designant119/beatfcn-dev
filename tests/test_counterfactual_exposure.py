@@ -481,3 +481,15 @@ class UnconditionalNativeTests(unittest.TestCase):
         conditional = [(s, k) for s, k in slots if not s['unconditional'][k]]
         self.assertTrue(any(s['rates'][k] is not None for s, k in conditional))
         self.assertTrue(exposure['unconditional_native'])
+
+    def test_density_absent_through_partial_dropout_also_uses_native_targets(self):
+        from beatfcn.train.counterfactual_exposure import build_exposure
+        # all_probability=0: rows are not flagged unconditional, but curve and every
+        # control field are dropped independently, so inputs carry no density request.
+        dropout = dict(all_probability=0., curve_probability=1., control_probability=1.)
+        exposure = build_exposure(list(range(100)), steps=100, seed=7, dropout=dropout,
+                                  unconditional_native=True)
+        slots = [step for step in exposure['steps']]
+        self.assertEqual(sum(len(step['indices']) for step in slots), 400)
+        self.assertTrue(all(not flag for step in exposure['steps'] for flag in step['unconditional']))
+        self.assertTrue(all(rate is None for step in exposure['steps'] for rate in step['rates']))
