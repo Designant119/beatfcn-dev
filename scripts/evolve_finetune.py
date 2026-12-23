@@ -110,6 +110,9 @@ def ensure_exposure(spec, recipe, panel):
     missing = missing_audio(panel)
     if path.exists():
         exposure = json.loads(path.read_text())
+        if bool(exposure.get('unconditional_native', False)) != bool(settings['unconditional_native']):
+            raise ValueError('Existing exposure unconditional_native disagrees with the recipe; '
+                             'rebuild the exposure instead of silently reusing a legacy mixed-target one')
     else:
         train = [i for i, row in enumerate(panel.records) if row['split'] == 'train' and row['audio_sha256'] not in missing]
         tags = {int(k): v for k, v in json.loads(Path(settings['subdivision_tags']).read_text())['tags'].items()}

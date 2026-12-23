@@ -360,6 +360,15 @@ class ApplyContextTrainingTest(unittest.TestCase):
             (Path(root)/'exposure.json').write_text(json.dumps(tampered))
             with self.assertRaisesRegex(ValueError, 'reproduce'):
                 apply(plan, root=root, history_context={}, records=records)
+            legacy = build_exposure(train, steps=30, seed=4, pool_identity=pool, song_chunk=2,
+                                    song_of={i: records[i]['audio_sha256'] for i in train},
+                                    unconditional_native=False)
+            (Path(root)/'exposure.json').write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(ValueError, 'unconditional_native=True'):
+                apply(plan, root=root, history_context={}, records=records)
+            _, replay = apply(plan, root=root, history_context={}, records=records,
+                              allow_legacy_unconditional=True)
+            self.assertIsNone(replay)
 
 
 if __name__ == '__main__':

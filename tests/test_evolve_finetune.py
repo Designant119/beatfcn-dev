@@ -186,6 +186,14 @@ class ExposureContractTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ensure_exposure(run.spec, recipe, run.panel)
 
+    def test_existing_exposure_with_legacy_unconditional_cannot_be_reused(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Run(d)
+            recipe = load_recipe(run.spec, asdict(run.config))
+            Path(run.spec['exposure']['path']).write_text(json.dumps(dict(unconditional_native=False)))
+            with self.assertRaisesRegex(ValueError, 'unconditional_native'):
+                ensure_exposure(run.spec, recipe, run.panel)
+
     def test_base_plan_identity_is_checked(self):
         with tempfile.TemporaryDirectory() as d:
             run = Run(d, base_plan_sha256='0'*64)
