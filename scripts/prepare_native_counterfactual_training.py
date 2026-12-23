@@ -156,6 +156,21 @@ def every(updates, accum):
     return int(updates) * accum if updates else 0
 
 
+def resolve_halo_range(base, halo_us, halo_min_us=None, halo_max_us=None):
+    """Resolve optional training halo range without overriding base-plan settings."""
+    from beatfcn.train.exposure_loader import normalize_halo_range
+    base_range = normalize_halo_range(base.get('halo_range_us'))
+    if halo_min_us is None and halo_max_us is None:
+        return base_range
+    fallback = base_range or (1_000_000, 12_000_000)
+    resolved = normalize_halo_range([
+        int(halo_min_us if halo_min_us is not None else fallback[0]),
+        int(halo_max_us if halo_max_us is not None else fallback[1])])
+    if resolved == (int(halo_us), int(halo_us)):
+        return None
+    return resolved
+
+
 MODE_SLOTS = ('phira', 'mania_4k')
 
 
@@ -387,19 +402,9 @@ def main(argv=None):
         # passed; coercing to {} silently disables relative_blocks/tail_query.
         vocabulary = copy.deepcopy(base.get('vocabulary') or {})
     from beatfcn.model import features as FE
-    from beatfcn.train.exposure_loader import normalize_halo_range
     halo_us = int(args.halo_us if args.halo_us is not None else base.get('halo_us', FE.default_halo_us()))
     FE.set_halo_us(halo_us)  # validate before any panel/tape work
-    base_range = normalize_halo_range(base.get('halo_range_us'))
-    if args.halo_min_us is None and args.halo_max_us is None:
-        halo_range_us = base_range  # absent base range => fixed nominal halo (control variable)
-    else:
-        fallback = base_range or (halo_us, halo_us)
-        halo_range_us = normalize_halo_range([
-            int(args.halo_min_us if args.halo_min_us is not None else fallback[0]),
-            int(args.halo_max_us if args.halo_max_us is not None else fallback[1])])
-    if halo_range_us == (halo_us, halo_us):
-        halo_range_us = None
+    halo_range_us = resolve_halo_range(base, halo_us, args.halo_min_us, args.halo_max_us)
     halo_range_value = None if halo_range_us is None else list(halo_range_us)
     scale = json.loads(resolve_repo_path(args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))

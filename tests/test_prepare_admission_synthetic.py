@@ -253,6 +253,15 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn('feature', errors[0]['error'].lower())
 
+    def test_halo_range_resolution_inherits_and_handles_one_sided_overrides(self):
+        m = 1_000_000
+        self.assertIsNone(prep.resolve_halo_range({}, 4*m))
+        self.assertEqual(prep.resolve_halo_range({'halo_range_us': [2*m, 8*m]}, 4*m), (2*m, 8*m))
+        self.assertEqual(prep.resolve_halo_range({'halo_range_us': [2*m, 8*m]}, 4*m, 3*m, None), (3*m, 8*m))
+        self.assertEqual(prep.resolve_halo_range({}, 4*m, 8*m, None), (8*m, 12*m))
+        self.assertEqual(prep.resolve_halo_range({}, 4*m, None, 8*m), (m, 8*m))
+        self.assertIsNone(prep.resolve_halo_range({}, 4*m, 4*m, 4*m))
+
     def test_prepare_direct_entry_rejects_limited_smoke_tape(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
