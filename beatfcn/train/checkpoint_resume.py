@@ -97,7 +97,8 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
             raise ValueError('Resume changes scientific field: '+field)
     if saved['config'] != asdict(FullEventConfig(**plan['config'])):
         raise ValueError('Checkpoint model configuration mismatch')
-    if 'vocabulary' in saved and saved['vocabulary'] != _scientific(plan, 'vocabulary'):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise ValueError('Checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
@@ -158,7 +159,8 @@ def validate_stage(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Stage checkpoint does not belong to the parent plan')
     if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
         raise ValueError('Stage checkpoint model configuration mismatch')
-    if 'vocabulary' in saved and saved['vocabulary'] != _scientific(plan, 'vocabulary'):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise ValueError('Stage checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Stage plan enables EMA but checkpoint has no EMA state')

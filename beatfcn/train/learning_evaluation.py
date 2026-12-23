@@ -812,8 +812,10 @@ def run_checkpoint_screen(model, panel, plan, *, root, device):
                 if saved['config'] != asdict(model.c) or saved['updates'] != checkpoint['exposure_step']:
                     raise ValueError('Evaluation checkpoint model or step mismatch')
                 vocab = getattr(model, 'vocab', None)
-                if 'vocabulary' in saved and vocab is not None and saved['vocabulary'] != asdict(vocab):
-                    raise ValueError('Evaluation checkpoint vocabulary differs from the model vocabulary')
+                if vocab is not None:
+                    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+                    if not checkpoint_vocabulary_matches(saved, vocab):
+                        raise ValueError('Evaluation checkpoint vocabulary differs from the model vocabulary')
                 model.load_state_dict(saved['model'], strict=True)
                 del saved
                 records, benchmark = evaluate_model(model, panel, protocol, device=device,

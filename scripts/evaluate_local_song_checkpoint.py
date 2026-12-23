@@ -118,7 +118,8 @@ def main(argv=None):
     if saved.get('config') != asdict(config):
         raise ValueError('Checkpoint model config disagrees with plan')
     vocab = make_vocabulary(plan.get('vocabulary'))
-    if 'vocabulary' in saved and saved['vocabulary'] != asdict(vocab):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if not checkpoint_vocabulary_matches(saved, vocab):
         raise ValueError('Checkpoint vocabulary disagrees with plan')
     accum = int(plan.get('accum_steps', 1))
     updates = int(saved['updates'])

@@ -16,7 +16,8 @@ def build_model(plan, saved):
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
     from beatfcn.train.exposure_loader import make_vocabulary
     vocab=make_vocabulary(plan.get('vocabulary'))
-    if 'vocabulary' in saved and saved['vocabulary']!=asdict(vocab):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if not checkpoint_vocabulary_matches(saved, vocab):
         raise ValueError('Checkpoint vocabulary disagrees with the plan')
     saved_halo=(saved.get('progress') or {}).get('halo_us')
     saved_halo=4_000_000 if saved_halo is None else int(saved_halo)
