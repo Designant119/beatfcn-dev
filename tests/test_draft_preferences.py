@@ -61,6 +61,25 @@ class DensityProviderRecordTest(unittest.TestCase):
         self.assertAlmostEqual(parts['sum_density'], 6.5)
 
 
+class DensityCurveProviderTest(unittest.TestCase):
+    def test_full_coverage_curve_fills_mean_density_control_and_partial_does_not(self):
+        import math
+        from beatfcn.model.full_event_codec import EventRequest
+        from beatfcn.train.event_conditions import CONTROL_FIELDS
+        request = EventRequest('phira', 2_000_000, 12_000_000, 120_000_000)
+        i = CONTROL_FIELDS.index('density_notes_per_second')
+        segments = [dict(start_s=0, end_s=5, density=2.), dict(start_s=5, end_s=12, density=6.)]
+        out = ds.curve_style_provider(segments, {}, cell_us=100_000)(dict(mode='phira'), request)
+        self.assertAlmostEqual(out['record']['values']['density_notes_per_second'], 4.8, places=4)
+        self.assertEqual(out['inputs']['controls'][i, 2], 1.)
+        self.assertAlmostEqual(float(out['inputs']['controls'][i, 0]),
+                               math.log1p(4.8) / math.log1p(64.), places=4)
+        partial = ds.curve_style_provider([dict(start_s=0, end_s=5, density=2.)], {},
+                                         cell_us=100_000)(dict(mode='phira'), request)
+        self.assertEqual(partial['inputs']['controls'][i, 2], 0.)
+        self.assertNotIn('density_notes_per_second', partial['record']['values'])
+
+
 class DensityCurveFileTest(unittest.TestCase):
     def test_curve_cannot_mix_with_a_level_request(self):
         with tempfile.TemporaryDirectory() as d:

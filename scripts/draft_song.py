@@ -46,6 +46,7 @@ import gc
 import json
 import math
 from pathlib import Path
+import numpy as np
 import re
 import shutil
 import subprocess
@@ -660,8 +661,21 @@ def curve_style_provider(segments, values, *, cell_us):
         parts = [dict(start_us=max(int(s['start_s']*1e6), request.start_us), end_us=min(int(s['end_s']*1e6), request.end_us),
                       density=float(s['density'])) for s in segments
                  if s['start_s']*1e6 < request.end_us and s['end_s']*1e6 > request.start_us]
-        update = condition_inputs(state['mode'], request, values=values, segments=parts, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(label='charter_intent_style', segments=parts, values=values))
+        shown = dict(values or {})
+        update = condition_inputs(state['mode'], request, values=shown, segments=parts,
+                                  render_cell_us=cell_us, scale=16.)
+        # When the caller supplied a full coverage density curve, also fill the
+        # exact mean-density control row (same consistency as --density / training).
+        # Partial curves keep that row unspecified because their gaps mean "no request".
+        if update['intensity_valid'].all() and len(update['intensity']):
+            curve = update['intensity']
+            density = np.expm1(curve[:, 0].astype(np.float64) * math.log1p(16.))
+            duration = (curve[:, 2] - curve[:, 1]).astype(np.float64)
+            if duration.sum() > 0:
+                shown['density_notes_per_second'] = float((density * duration).sum() / duration.sum())
+                update = condition_inputs(state['mode'], request, values=shown, segments=parts,
+                                          render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(label='charter_intent_style', segments=parts, values=shown))
     return provider
 
 
