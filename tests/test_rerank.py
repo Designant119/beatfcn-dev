@@ -44,6 +44,17 @@ class RerankTests(unittest.TestCase):
         self.assertEqual(best, 1)
         self.assertAlmostEqual(parts[1]['density'], 0.)
 
+    def test_density_mismatch_counts_chord_heads_not_unique_onsets(self):
+        chorded = [dict(onset_us=int(t), end_us=int(t), type='tap', lane=lane)
+                   for t in np.arange(0, 8_000_000, 500_000) for lane in (0, 1)]
+        curve = [dict(start_us=0, end_us=8_000_000, density=4.)]
+        score, parts = score_candidate(dict(complete=True, events=chorded), self.request, curve=curve)
+        self.assertAlmostEqual(parts['density'], 0.)
+        single = events(np.arange(0, 8_000_000, 500_000))
+        _, single_parts = score_candidate(dict(complete=True, events=single), self.request, curve=curve)
+        self.assertAlmostEqual(single_parts['density'], 2.)
+        self.assertGreater(score, -1.)
+
     def test_never_reads_targets(self):
         score, parts = score_candidate(dict(complete=True, events=events([0])), self.request)
         self.assertEqual(set(parts), {'incomplete', 'short_gap', 'density', 'onset', 'count'})
