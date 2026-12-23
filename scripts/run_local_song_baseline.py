@@ -180,6 +180,8 @@ def run(plan_path, resume=False, yield_after=None):
         raise ValueError('Real implementation health and full feature admission are required')
     torch.set_num_threads(int(plan.get('cpu_threads', 4)))
     torch.manual_seed(plan['seed'])
+    from beatfcn.model import features as FE
+    FE.set_halo_us(plan.get('halo_us', FE.default_halo_us()))
     from beatfcn.train.training_panel import build_training_panel
     panel = build_training_panel(ROOT, plan)
     exposure = json.loads((ROOT/plan['exposure']).read_text())
@@ -349,6 +351,7 @@ def run(plan_path, resume=False, yield_after=None):
                       gpu=(torch.cuda.get_device_name(0) if device == 'cuda' else device),
                       capability=(torch.cuda.get_device_capability(0) if device == 'cuda' else None)),
         window_mode='request' if plan.get('request_window') else 'legacy',
+        halo_us=int(FE.HALO_US),
         tensor_stats=[], checkpoint=None, source_sha256=plan['code_sha256'],
         scope='100-song baseline; unknown reference, Phira 75%, full-song output at 1000 updates',
         remaining_quality_gates=['20-song review', 'all applicable conditions', 'authorized human reference continuation',

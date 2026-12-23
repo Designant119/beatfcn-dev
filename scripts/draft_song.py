@@ -210,10 +210,12 @@ def load_model(path, device, weights='auto'):
                          else (saved.get('progress') or {}).get('window_mode'))
     saved_plan_sha = ((provenance or {}).get('plan_sha256') if exported
                       else saved.get('plan_sha256'))
+    saved_halo = ((provenance or {}).get('halo_us') if exported
+                  else (saved.get('progress') or {}).get('halo_us'))
     identity = dict(path=str(path), sha256=wb.sha_file(path), bytes=path.stat().st_size,
                     kind='exported' if exported else 'training_checkpoint', schema=saved.get('schema'),
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
-                    window_mode=saved_window_mode or 'legacy',
+                    window_mode=saved_window_mode or 'legacy', halo_us=int(saved_halo or 4_000_000),
                     updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
                     vocabulary=vocabulary)
     del saved, state
@@ -232,6 +234,10 @@ def validate_plan_identity(identity, plan_path, plan):
         raise SystemExit('--plan does not enable request_window but the model was trained with request-window features')
     if mode != 'request' and plan.get('request_window') is True:
         raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
+    if identity.get('halo_us') is not None:
+        plan_halo = int(plan.get('halo_us', 4_000_000))
+        if int(identity['halo_us']) != plan_halo:
+            raise SystemExit(f'--plan halo_us={plan_halo} disagrees with the model halo_us={identity["halo_us"]}')
     return plan_sha
 
 
@@ -905,6 +911,10 @@ def run(args, *, extractor=None, decoder=None):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
             model_identity['plan'] = dict(path=str(args.plan), sha256=plan_sha, id=plan.get('id'))
+            halo_us = int(plan.get('halo_us', 4_000_000))
+        else:
+            halo_us = int(model_identity.get('halo_us') or 4_000_000)
+        FE.set_halo_us(halo_us)
         stats, normalization = resolve_mel_normalization(declared, mel_stats=args.mel_stats)
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))
         request_window = (args.window_mode == 'request' or (
@@ -913,6 +923,7 @@ def run(args, *, extractor=None, decoder=None):
         timings['model_load_s'] = time.monotonic()-tick
         receipt['model'] = model_identity
         receipt['features']['mel_normalization'] = normalization
+        receipt['features']['halo_us'] = int(FE.HALO_US)
         receipt['features']['request_window'] = bool(request_window)
         features = open_features(features_dir, audio_sha, stats, request_window=request_window)
         duration_us = int(features.records[audio_sha]['duration_us'])

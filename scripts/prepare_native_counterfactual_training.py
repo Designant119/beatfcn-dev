@@ -284,8 +284,11 @@ def main(argv=None):
                         help='torch CPU threads stored in the plan (default: base plan value or 4)')
     parser.add_argument('--vocabulary', default=None, help='JSON EventVocabulary flags')
     parser.add_argument('--window-mode', choices=('legacy', 'request'), default='request',
-                        help='request (default): slice each request by its own [start,end]+4s halo; '
+                        help='request (default): slice each request by its own [start,end]+halo; '
                              'legacy: one global CORE_US from the tape longest request')
+    parser.add_argument('--halo-us', type=int, default=None,
+                        help='symmetric audio context on each side in microseconds (default: base plan halo_us '
+                             'or 4,000,000 = 4 s); must be a nonnegative multiple of 40 ms')
     parser.add_argument('--config-overrides', default=None, help='JSON merged into the scale config')
     parser.add_argument('--loss-overrides', default=None, help='JSON merged into the loss settings')
     parser.add_argument('--onset-scope', default='window', choices=('window', 'core'))
@@ -378,6 +381,9 @@ def main(argv=None):
         # Honor the base plan's vocabulary layout when no explicit override was
         # passed; coercing to {} silently disables relative_blocks/tail_query.
         vocabulary = copy.deepcopy(base.get('vocabulary') or {})
+    from beatfcn.model import features as FE
+    halo_us = int(args.halo_us if args.halo_us is not None else base.get('halo_us', FE.default_halo_us()))
+    FE.set_halo_us(halo_us)  # validate before any panel/tape work
     scale = json.loads(resolve_repo_path(args.scale_config).read_text())
     config = dict(scale['config'], **parse_json(args.config_overrides, {}))
     loss = dict(type_weight=.1, z_weight=1e-4,
@@ -403,6 +409,7 @@ def main(argv=None):
         counterfactual_rates=sorted({item['multiplier'] for item in mix if item['multiplier']}),
         counterfactual_cell_us=100_000, counterfactual_curve_cell_us=int(args.curve_cell_us),
         counterfactual_relative=True, request_window=(args.window_mode == 'request'),
+        halo_us=halo_us,
         multiprocess_loader=True, loader_workers=12, loader_prefetch=4,
         mel_normalization=(dict(path=key(resolve_repo_path(args.mel_stats)),
                                  sha256=digest(resolve_repo_path(args.mel_stats)))

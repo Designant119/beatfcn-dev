@@ -11,6 +11,8 @@ from .mel_normalization import MelNormalizedFeatures
 
 
 def build_training_panel(root, plan):
+    from beatfcn.model import features as FE
+    FE.set_halo_us(plan.get('halo_us', FE.default_halo_us()))
     version = plan.get('data_contract_version')
     if version not in (1, 2) or (version == 1 and not plan.get('legacy_replay')):
         raise ValueError('Explicit data_contract_version=2 or isolated legacy_replay is required')
