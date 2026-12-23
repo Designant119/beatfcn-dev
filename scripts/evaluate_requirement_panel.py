@@ -10,9 +10,26 @@ import sys
 import time
 
 
+def build_model(plan, saved):
+    """Build the evaluation model with the plan's vocabulary and verify checkpoint binding."""
+    from beatfcn.model.full_event_codec import EventVocabulary
+    from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
+    from beatfcn.train.exposure_loader import make_vocabulary
+    vocab=make_vocabulary(plan.get('vocabulary'))
+    if 'vocabulary' in saved and saved['vocabulary']!=asdict(vocab):
+        raise ValueError('Checkpoint vocabulary disagrees with the plan')
+    saved_halo=(saved.get('progress') or {}).get('halo_us')
+    saved_halo=4_000_000 if saved_halo is None else int(saved_halo)
+    plan_halo=plan.get('halo_us')
+    plan_halo=4_000_000 if plan_halo is None else int(plan_halo)
+    if saved_halo!=plan_halo:
+        raise ValueError('Checkpoint halo_us disagrees with the plan')
+    return FullEventModel(FullEventConfig(**plan['config']), vocab)
+
+
 def worker(args):
     import torch
-    from beatfcn.model.full_event_model import FullEventConfig,FullEventModel
+    from beatfcn.model.full_event_model import FullEventConfig
     from beatfcn.train.checkpoint_resume import file_sha
     from beatfcn.train.training_panel import build_training_panel
     from beatfcn.train.requirement_screen import run_requirement_screen,write_result
@@ -35,7 +52,7 @@ def worker(args):
         chart=panel.charts[index]
         for path_key,sha_key in [('target_path','target_sha256'),('token_path','token_sha256')]:
             if file_sha(args.root/chart[path_key])!=chart[sha_key]:raise ValueError('Frozen target bytes changed')
-    model=FullEventModel(config).to(args.device)
+    model=build_model(plan,saved).to(args.device)
     model.load_state_dict(saved['model'],strict=True)
     step=saved['updates'];del saved
     protocol['_file_sha256']=args.protocol_sha
