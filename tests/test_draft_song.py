@@ -259,6 +259,23 @@ class DraftSongTests(unittest.TestCase):
             run_main(['--model', self.model, '--audio', self.audio, '--mode', 'mania_4k', '--out-dir', out,
                       '--device', 'cpu'], extractor=FakeMert())
 
+    def test_plan_identity_and_window_mode_must_match_checkpoint(self):
+        path = self.root/'plan.json'
+        path.write_text(json.dumps({'counterfactual_cell_us': 100000}))
+        plan = json.loads(path.read_text())
+        identity = dict(plan_sha256=sha(path), window_mode='legacy')
+        self.assertEqual(ds.validate_plan_identity(identity, path, plan), sha(path))
+        other = self.root/'other-plan.json'
+        other.write_text(json.dumps({'counterfactual_cell_us': 200000}))
+        with self.assertRaisesRegex(SystemExit, 'exact training plan'):
+            ds.validate_plan_identity(identity, other, json.loads(other.read_text()))
+        with self.assertRaisesRegex(SystemExit, 'request_window'):
+            ds.validate_plan_identity(identity, path, {'request_window': True})
+        with self.assertRaisesRegex(SystemExit, 'request_window'):
+            ds.validate_plan_identity(dict(identity, window_mode='request'), path, plan)
+        no_sha = dict(identity, plan_sha256=None)
+        self.assertEqual(ds.validate_plan_identity(no_sha, path, plan), sha(path))
+
     def test_model_files_exported_and_checkpoint_load_strictly(self):
         exported = ds.load_model(self.model, 'cpu')
         self.assertEqual((exported[1]['kind'], exported[1]['weights']), ('exported', 'ema'))
@@ -270,10 +287,11 @@ class DraftSongTests(unittest.TestCase):
         raw, ema = FullEventModel(config), FullEventModel(config)
         path = self.root/'checkpoint.pt'
         torch.save(dict(config=asdict(config), vocabulary={}, model=raw.state_dict(), updates=7,
-                        ema=dict(model=ema.state_dict(), decay=.999)), path)
+                        plan_sha256='abc123', ema=dict(model=ema.state_dict(), decay=.999)), path)
         for weights, source in (('auto', ema), ('ema', ema), ('raw', raw)):
             model, identity, declared = ds.load_model(path, 'cpu', weights)
             self.assertEqual(identity['kind'], 'training_checkpoint')
+            self.assertEqual(identity['plan_sha256'], 'abc123')
             self.assertIsNone(declared)
             self.assertTrue(all(torch.equal(v, source.state_dict()[k]) for k, v in model.state_dict().items()))
         bad = self.root/'bad.pt'
