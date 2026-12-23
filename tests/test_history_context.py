@@ -214,10 +214,11 @@ class HistoryContextTest(unittest.TestCase):
         self.assertEqual(plan_loader_settings(dict(plan, history_context=dict(p=.5)))['history_context']['p'], .5)
         # build_exposure without mode_weights is unchanged (digest frozen before this feature).
         # Re-frozen for r5: CONTROL_FIELDS lost jack_ratio (8 -> 7 fields), which the plan embeds.
-        frozen = build_exposure(list(range(8)), steps=40, seed=5)
+        frozen = build_exposure(list(range(8)), steps=40, seed=5, unconditional_native=False)
         self.assertEqual(hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest(),
                          'edec8a73227b9b98af7f5f3c22b9275d2fd1eb834ba763827f1f4c55617c4e5b')
-        self.assertEqual(build_exposure(list(range(8)), steps=40, seed=5, mode_weights=None), frozen)
+        self.assertEqual(build_exposure(list(range(8)), steps=40, seed=5, mode_weights=None,
+                                         unconditional_native=False), frozen)
         self.assertNotIn('mode_mix', exposure_summary(frozen))
 
     def test_history_probabilities_within_tolerance(self):
@@ -283,7 +284,8 @@ class ModeWeightsTest(unittest.TestCase):
     def test_oversampling_is_deterministic_and_realized_mix_recorded(self):
         train = list(range(300))
         mode_of = {i: 'phira' if i < 100 else 'mania_4k' for i in train}
-        kw = dict(steps=1500, seed=9, mode_weights={'phira': 1.6, 'mania_4k': 1.0}, mode_of=mode_of)
+        kw = dict(steps=1500, seed=9, mode_weights={'phira': 1.6, 'mania_4k': 1.0}, mode_of=mode_of,
+                  unconditional_native=False)
         a, b = build_exposure(train, **kw), build_exposure(train, **kw)
         self.assertEqual(a, b)
         self.assertEqual(len(a['steps']), 1500)

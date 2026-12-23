@@ -112,7 +112,7 @@ def main(argv=None):
 
     mix = normalize_mix(None)
     exposure = build_exposure(train, steps=args.exposure_updates*args.exposure_accum, seed=args.seed,
-                              pool_identity='probe')
+                              pool_identity='probe', unconditional_native=False)
     realized = exposure_summary(exposure)
     # Frozen dropout of each chosen request's first exposure, for coverage stats.
     first = {}

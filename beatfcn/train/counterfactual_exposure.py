@@ -159,7 +159,7 @@ def _weighted_positions(train, mode_of, weights, seed, epoch):
 
 
 def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=None,
-                   requests_per_step=4, song_of=None, song_chunk=1, unconditional_native=False,
+                   requests_per_step=4, song_of=None, song_chunk=1, unconditional_native=True,
                    mode_weights=None, mode_of=None):
     """Exposure steps over ``train`` request indices, ``steps`` four-request groups.
 
