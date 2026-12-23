@@ -13,6 +13,7 @@ profiles, structured-missing tasks.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field, replace
+import math
 import os
 import numpy as np
 from ..events.canonical import Event, MODE_TYPES, LaneLoc
@@ -90,6 +91,28 @@ def set_core_us(us, *, allow_long=False):
     CORE_US = us
     LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US
     CORE_BINS = CORE_US // BIN_US
+
+
+def set_halo_us(us):
+    """Resize the symmetric audio halo at runtime.
+
+    Halo is an input contract, not a model parameter: training, validation and
+    generation must all use the plan/checkpoint's value. It must be a
+    nonnegative multiple of one 40 ms cell so feature/timeline grids stay
+    aligned.
+    """
+    global HALO_US, LOCAL_CELLS
+    if isinstance(us, bool) or not isinstance(us, (int, float)) or not math.isfinite(float(us)):
+        raise ValueError('halo length must be a finite number of microseconds')
+    us = int(us)
+    if us < 0 or us % CELL_US:
+        raise ValueError('halo length must be a nonnegative multiple of one 40 ms cell')
+    HALO_US = us
+    LOCAL_CELLS = (CORE_US + 2 * HALO_US) // CELL_US
+
+
+def default_halo_us():
+    return 4 * SEC
 # context perturbation (exposure bias, v2.1 §3.3): applied to the GENERATED context only, never to observed events
 PERTURB = {'drop': 0.10, 'jitter_us': 8_000, 'jitter_max_us': 25_000, 'lane': 0.03, 'hold_to_tap': 0.02, 'insert': 0.05}
 MODES = ('mania_4k', 'phira')

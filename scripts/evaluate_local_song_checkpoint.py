@@ -111,6 +111,9 @@ def main(argv=None):
         raise ValueError('Checkpoint has no full model state')
     if saved.get('plan_sha256') != plan_sha:
         raise ValueError('Checkpoint was not produced by the exact --plan file')
+    saved_halo = (saved.get('progress') or {}).get('halo_us', 4_000_000)
+    if int(saved_halo) != int(plan.get('halo_us', 4_000_000)):
+        raise ValueError('Checkpoint halo_us disagrees with the plan')
     config = FullEventConfig(**plan['config'])
     if saved.get('config') != asdict(config):
         raise ValueError('Checkpoint model config disagrees with plan')

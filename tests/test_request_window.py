@@ -32,10 +32,26 @@ def make_features(root, seconds=120):
 
 class RequestWindowTests(unittest.TestCase):
     def setUp(self):
-        self._saved_core = FE.CORE_US
+        self._saved_core, self._saved_halo = FE.CORE_US, FE.HALO_US
 
     def tearDown(self):
+        FE.set_halo_us(self._saved_halo)
         FE.set_core_us(self._saved_core)
+
+    def test_halo_is_configurable_and_validated(self):
+        with self.assertRaises(ValueError):
+            FE.set_halo_us(-1)
+        with self.assertRaises(ValueError):
+            FE.set_halo_us(1_000)
+        FE.set_halo_us(2_000_000)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = make_features(root, seconds=60)
+            per_request = MertFeatureStore(root, root / 'features', request_window=True)
+            short = per_request.window(audio, 2_000_000, 6_000_000)
+        # 4 s request + 2 s halo each side, clipped at song start: 8 s = 200 frames.
+        self.assertEqual(short['local'].shape, (2, 200, 1, 1024))
+        self.assertEqual(len(short['mel']), 800)
 
     def test_window_uses_each_request_length_instead_of_global_core(self):
         FE.set_core_us(96_000_000)

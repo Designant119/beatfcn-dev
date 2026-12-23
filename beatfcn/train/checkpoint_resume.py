@@ -17,11 +17,11 @@ SCIENTIFIC_FIELDS = (
     # Recipe v2: codec/vocabulary, EMA definition, counterfactual treatment
     # mix + condition dropout + curve grid, onset supervision, LR budget.
     'vocabulary', 'ema', 'counterfactual', 'counterfactual_curve_cell_us',
-    'onset_supervision', 'optimizer_updates', 'request_window',
+    'onset_supervision', 'optimizer_updates', 'request_window', 'halo_us',
 )
 # Absent and the default value mean the same recipe for these fields.
 _DEFAULT_EQUIVALENT = dict(vocabulary={}, onset_supervision=None, ema=None,
-                           request_window=False)
+                           request_window=False, halo_us=4_000_000)
 
 # A stage transition may change data, exposure order, validation panel, budget
 # and LR schedule, but it carries model + optimizer + EMA state forward. These
@@ -30,7 +30,7 @@ STAGE_LOCKED_FIELDS = (
     'data_contract_version', 'config', 'autocast', 'optimizer', 'loss',
     'mel_normalization', 'counterfactual_rates', 'counterfactual_cell_us',
     'counterfactual_relative', 'counterfactual', 'counterfactual_curve_cell_us',
-    'vocabulary', 'ema', 'onset_supervision', 'request_window',
+    'vocabulary', 'ema', 'onset_supervision', 'request_window', 'halo_us',
 )
 _STAGE_COUNTERFACTUAL_FIELDS = (
     'format', 'treatment_mix', 'condition_dropout', 'condition_source',
@@ -43,6 +43,8 @@ def _scientific(plan, field):
     if field == 'vocabulary':
         from beatfcn.train.exposure_loader import make_vocabulary
         return asdict(make_vocabulary(value or None))
+    if field == 'halo_us':
+        return _DEFAULT_EQUIVALENT[field] if value is None else int(value)
     if field in _DEFAULT_EQUIVALENT and not value:
         return _DEFAULT_EQUIVALENT[field]
     return value
@@ -106,6 +108,8 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
             or saved['progress']['updates'] != step
             or saved['progress']['optimizer_updates'] != step//accum):
         raise ValueError('Resume requires an exact complete optimizer boundary')
+    if int(saved['progress'].get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
+        raise ValueError('Resume checkpoint halo_us disagrees with the plan')
     if not saved.get('optimizer') or 'cpu_rng' not in saved:
         raise ValueError('Resume requires optimizer and RNG state, not weights only')
     if isinstance(plan.get('device'), str) and plan['device'].split(':')[0] == 'cuda' and saved.get('cuda_rng') is None:
@@ -165,6 +169,8 @@ def validate_stage(plan, parent, saved, *, parent_sha, checkpoint_sha):
             or progress.get('optimizer_updates') != step//accum
             or (source.get('updates') is not None and source.get('updates') != step)):
         raise ValueError('Stage source requires a positive complete optimizer boundary')
+    if int(progress.get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
+        raise ValueError('Stage checkpoint halo_us disagrees with the plan')
     if not saved.get('optimizer') or 'cpu_rng' not in saved:
         raise ValueError('Stage source requires optimizer and RNG state, not weights only')
     device = plan.get('device')

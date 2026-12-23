@@ -276,6 +276,8 @@ class DraftSongTests(unittest.TestCase):
             ds.validate_plan_identity(identity, path, {'request_window': True})
         with self.assertRaisesRegex(SystemExit, 'request_window'):
             ds.validate_plan_identity(dict(identity, window_mode='request'), path, plan)
+        with self.assertRaisesRegex(SystemExit, 'halo_us'):
+            ds.validate_plan_identity(dict(identity, halo_us=2_000_000), path, plan)
         no_sha = dict(identity, plan_sha256=None)
         self.assertEqual(ds.validate_plan_identity(no_sha, path, plan), sha(path))
 
@@ -295,6 +297,7 @@ class DraftSongTests(unittest.TestCase):
             model, identity, declared = ds.load_model(path, 'cpu', weights)
             self.assertEqual(identity['kind'], 'training_checkpoint')
             self.assertEqual(identity['plan_sha256'], 'abc123')
+            self.assertEqual(identity['halo_us'], 4_000_000)
             self.assertIsNone(declared)
             self.assertTrue(all(torch.equal(v, source.state_dict()[k]) for k, v in model.state_dict().items()))
         bad = self.root/'bad.pt'

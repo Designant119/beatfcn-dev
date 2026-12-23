@@ -44,6 +44,10 @@ def main():
     model = FullEventModel(FullEventConfig(**config), EventVocabulary(**vocabulary))
     model.load_state_dict(state, strict=True)
     plan = json.loads(a.plan.read_text())
+    halo_us = int(plan.get('halo_us', 4_000_000))
+    saved_halo = (saved.get('progress') or {}).get('halo_us', 4_000_000)
+    if int(saved_halo) != halo_us:
+        raise SystemExit('Checkpoint halo_us disagrees with the plan')
 
     def tape_longest_us():
         """Longest request in the plan's training tape, or 0 when it is unreadable."""
@@ -78,6 +82,7 @@ def main():
                         if saved.get('ema') else None,
                         tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),
                         window_mode='request' if plan.get('request_window') else 'legacy',
+                        halo_us=halo_us,
                         # The core length the weights actually saw. Without it a decoder cannot
                         # tell an 8 s checkpoint from one trained on whole phrases, and widening
                         # blindly turns a short-window model into a near-empty chart.
