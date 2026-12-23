@@ -1022,14 +1022,19 @@ def run(args, *, extractor=None, decoder=None):
             scheduler='continuous')
         timings['generation_s'] = time.monotonic()-tick
         states = [r['songs'][0] for r in results]
+        consensus_votes = (max(1, round(len(seeds)*PRODUCT_VOTES/PRODUCT_CONSENSUS))
+                           if len(seeds) > 1 else None)
+        consensus_pattern = ('anchor (medoid; majority fallback)' if args.consensus_pattern == 'anchor'
+                             else 'majority (ties: earliest sample)')
         receipt['decoding'] = dict(
             rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=None,
             field_temperature=args.field_temperature, seeds=seeds, samples=len(seeds),
             rng='per-row torch.Generator seeded from (seed, mode, duration, core start)',
             aggregation='single sample' if len(seeds) == 1 else f'consensus_{len(seeds)} (D6)',
             consensus=None if len(seeds) == 1 else dict(
-                samples=len(seeds), window_ms=wb.CONSENSUS_WINDOW_US//1000, min_votes=math.ceil(len(seeds)/2),
-                onset='lower median', pattern='majority (ties: earliest sample)',
+                samples=len(seeds), window_ms=wb.CONSENSUS_WINDOW_US//1000, min_votes=consensus_votes,
+                onset='lower median', pattern=consensus_pattern, pattern_source=args.consensus_pattern,
+                fragment_guard=True, min_jack_ms=(100 if args.mode == 'mania_4k' else None),
                 hold_tail='lower median of the voting members',
                 overlap='mania: holds containing a later same-lane head dropped (head kept as tap)'),
             token_cap_per_core=args.token_cap, core_us=FE.CORE_US, batch_size=batch_size,
@@ -1061,7 +1066,7 @@ def run(args, *, extractor=None, decoder=None):
                 [wb.draft_tuples(song, st) for st in states], args.mode, duration_us,
                 min_jack_us=100_000,
                 pattern_source=args.consensus_pattern,
-                min_votes=max(1, round(len(seeds)*PRODUCT_VOTES/PRODUCT_CONSENSUS)),
+                min_votes=consensus_votes,
                 fragment_guard=True)
         # A hold must release before the next press of the same key, else it is unplayable.
         # 40 ms is the measured floor; there is no flag because nothing else was ever used.
