@@ -5,18 +5,29 @@ from pathlib import Path
 
 import torch
 
-from beatfcn.model.full_event_codec import EventRequest
+from beatfcn.model.full_event_codec import EventRequest, EventVocabulary
 from beatfcn.model.full_event_generate import generate_batch
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
 from beatfcn.train.benchmark_generation import generate_request, source
 from beatfcn.train.counterfactual_density import edit_events_to_density
 from beatfcn.train.density_curve import grid_density_curve
+from beatfcn.train.exposure_loader import make_vocabulary
 from beatfcn.train.local_panel import collate
 from beatfcn.train.local_request_panel import event_request
 from beatfcn.train.requirement_benchmarks import requirement_metrics, summarize
 from beatfcn.train.training_panel import build_training_panel
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_model(plan, saved):
+    vocab = make_vocabulary(plan.get('vocabulary'))
+    saved_vocab = EventVocabulary(**(saved.get('vocabulary') or {}))
+    if saved_vocab != vocab:
+        raise ValueError('Checkpoint vocabulary disagrees with the plan')
+    model = FullEventModel(FullEventConfig(**plan['config']), vocab)
+    model.load_state_dict(saved['model'])
+    return model
 
 
 def generate_panel_row(model, panel, index, device):
@@ -45,8 +56,9 @@ def main():
     plan = json.loads(args.plan.read_text())
     device = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     panel = build_training_panel(ROOT, plan)
-    model = FullEventModel(FullEventConfig(**plan['config']))
-    model.load_state_dict(torch.load(args.checkpoint, map_location='cpu', weights_only=False)['model'])
+    saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
+    model = build_model(plan, saved)
+    del saved
     model.to(device).eval()
     free = [index for index, row in enumerate(panel.records)
             if row.get('split') == 'val'
