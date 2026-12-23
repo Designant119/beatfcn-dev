@@ -90,3 +90,23 @@ def grid_density_curve(segments, start_us, end_us, *, cell_us=100_000, scale=16.
             valid.append(True)
         times.append(((a+b)/2-start_us)/1e6)
     return curve_values(values, times, valid)
+
+
+def mean_density_from_curve(conditions, *, scale=16.):
+    """Duration-weighted mean requested density of a full-coverage rendered curve.
+
+    Decodes the encoded intensity cells back to heads/s. Returns None for a
+    partial (gap-containing) curve, where the mean-density control stays unknown.
+    """
+    intensity = np.asarray(conditions.get('intensity'), np.float64)
+    valid = np.asarray(conditions.get('intensity_valid'), bool)
+    if intensity.ndim != 2 or intensity.shape[-1] < 3 or len(intensity) == 0:
+        return None
+    if valid.shape != (len(intensity),) or not bool(valid.all()):
+        return None
+    density = np.expm1(intensity[:, 0] * math.log1p(float(scale)))
+    duration = intensity[:, 2] - intensity[:, 1]
+    total = float(duration.sum())
+    if not total > 0:
+        return None
+    return float((density * duration).sum() / total)
