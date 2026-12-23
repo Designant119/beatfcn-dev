@@ -36,7 +36,7 @@ class ExposureCoverageTest(unittest.TestCase):
         deck = treatment_deck(mix)
         self.assertEqual(len(deck), 20)
         steps = len(train) * len(deck) // 4  # exactly one deck cycle = 20 epochs
-        exposure = build_exposure(train, steps=steps, seed=7)
+        exposure = build_exposure(train, steps=steps, seed=7, unconditional_native=False)
         self.assertEqual(exposure['format'], FORMAT)
         self.assertEqual(exposure['complete_epochs'], 20)
         per_request = {}
@@ -60,7 +60,7 @@ class ExposureCoverageTest(unittest.TestCase):
         self.assertEqual(set(native_slots), {0, 1, 2, 3})
 
     def test_treatment_frequencies_and_dropout_rates_within_tolerance(self):
-        exposure = build_exposure(list(range(2000)), steps=5000, seed=3)
+        exposure = build_exposure(list(range(2000)), steps=5000, seed=3, unconditional_native=False)
         summary = exposure_summary(exposure)
         for item in normalize_mix(None):
             self.assertAlmostEqual(summary['treatment_fraction'][item['name']], item['probability'], delta=.01)
@@ -84,7 +84,7 @@ class ExposureCoverageTest(unittest.TestCase):
         mix = [dict(name='native', multiplier=None, probability=.1234567),
                dict(name='x2', multiplier=2., probability=1-.1234567)]
         self.assertIsNone(treatment_deck(normalize_mix(mix)))
-        exposure = build_exposure(list(range(100)), steps=500, seed=0, mix=mix)
+        exposure = build_exposure(list(range(100)), steps=500, seed=0, mix=mix, unconditional_native=False)
         self.assertAlmostEqual(exposure_summary(exposure)['treatment_fraction']['native'], .1234567, delta=.03)
 
 
