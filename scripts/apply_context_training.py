@@ -60,9 +60,14 @@ def rebuild(original, records, *, mode_weights=None):
     return build_exposure(train, **kwargs)
 
 
-def apply(plan, *, root=ROOT, mode_weights=None, history_context=None, records=None):
+def apply(plan, *, root=ROOT, mode_weights=None, history_context=None, records=None,
+          allow_legacy_unconditional=False):
     """Return (new plan, new exposure or None when the exposure is unchanged)."""
     original = json.loads((Path(root)/plan['exposure']).read_text())
+    if original.get('unconditional_native') is not True and not allow_legacy_unconditional:
+        raise ValueError('Legacy exposure lacks unconditional_native=True; rebuild the exposure and plan '
+                         'with the current prepare_native_counterfactual_training before adding context, '
+                         'or pass --allow-legacy-unconditional to replay the old exposure exactly')
     records = tape_records(root, plan['tape']) if records is None else records
     pool = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if pool != original['pool_identity']:
@@ -91,6 +96,8 @@ def main():
     p.add_argument('--mode-weights', type=json.loads, default=None)
     p.add_argument('--history-context', type=json.loads, default=None,
                    help="JSON settings, '{}' for defaults (p .5, p_infill .25, 4/8/16/32 s)")
+    p.add_argument('--allow-legacy-unconditional', action='store_true',
+                   help='replay an old exposure whose unconditional rows use edited targets (unsafe for new training)')
     p.add_argument('--root', type=Path, default=ROOT)
     a = p.parse_args()
     if a.mode_weights is None and a.history_context is None:
@@ -100,7 +107,8 @@ def main():
     if a.plan_output.exists():
         raise FileExistsError(f'{a.plan_output} exists; plans are never overwritten')
     plan = json.loads(a.plan.read_text())
-    plan, exposure = apply(plan, root=a.root, mode_weights=a.mode_weights, history_context=a.history_context)
+    plan, exposure = apply(plan, root=a.root, mode_weights=a.mode_weights, history_context=a.history_context,
+        allow_legacy_unconditional=a.allow_legacy_unconditional)
     if exposure is not None:
         out = a.exposure if a.exposure.is_absolute() else a.root/a.exposure
         if out.exists():

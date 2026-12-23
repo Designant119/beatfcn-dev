@@ -81,11 +81,17 @@ def main():
     a.add_argument('--lr', type=float, default=3e-5)
     a.add_argument('--seed', type=int, default=20261106)
     a.add_argument('--run-id', default='round4-subdiv')
+    a.add_argument('--allow-legacy-unconditional', action='store_true',
+                   help='replay an old exposure whose unconditional rows use edited targets (unsafe for new training)')
     args = a.parse_args()
     from beatfcn.train.counterfactual_exposure import build_exposure
     from scripts.apply_context_training import tape_records
     plan = json.loads(args.plan.read_text())
     original = json.loads(Path(plan['exposure']).read_text())
+    if original.get('unconditional_native') is not True and not args.allow_legacy_unconditional:
+        raise SystemExit('legacy exposure lacks unconditional_native=True; rebuild the exposure and plan '
+                         'with the current prepare_native_counterfactual_training first, or pass '
+                         '--allow-legacy-unconditional to replay the old exposure exactly')
     records = tape_records(Path('/'), plan['tape'])
     pool = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if pool != original['pool_identity']:
