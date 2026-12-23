@@ -97,7 +97,16 @@ def prepare_case(panel, protocol, spec):
                for s,value in zip(baseline,values)]
         provenance=dict(condition_source='reference-derived density as explicit caller request; not exact event supervision',
             multiplier=factor,shuffled=kind=='density_shuffle')
-    inputs.update(grid_density_curve(curve or [],request.start_us,request.end_us,cell_us=protocol['cell_us'],scale=16.))
+    curve_inputs=grid_density_curve(curve or [],request.start_us,request.end_us,cell_us=protocol['cell_us'],scale=16.)
+    inputs.update(curve_inputs)
+    if curve:
+        from beatfcn.train.counterfactual_exposure import condition_inputs
+        from beatfcn.train.density_curve import mean_density_from_curve
+        mean=mean_density_from_curve(curve_inputs,scale=16.)
+        if mean is not None:
+            inputs['controls']=condition_inputs(request.mode,request,
+                values={'density_notes_per_second':mean},segments=curve,
+                render_cell_us=protocol['cell_us'],scale=16.)['controls']
     if kind in ('audio_zero','local_roll','audio_foreign'):
         foreign=None
         if kind=='audio_foreign':

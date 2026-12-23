@@ -78,6 +78,14 @@ class UnconditionalParityTests(unittest.TestCase):
         np.testing.assert_allclose([s['density'] for s in curve],
                                    [.5*s['density'] for s in audit['curve_segments']])
         self.assertEqual(np.asarray(inputs['intensity']).shape, np.asarray(row['inputs']['intensity']).shape)
+        from beatfcn.train.event_conditions import CONTROL_FIELDS
+        di = CONTROL_FIELDS.index('density_notes_per_second')
+        self.assertEqual(inputs['controls'][di, 2], 1.)
+        expected_mean = sum(s['density']*(s['end_us']-s['start_us']) for s in curve) / sum(
+            s['end_us']-s['start_us'] for s in curve)
+        import math
+        self.assertAlmostEqual(float(inputs['controls'][di, 0]),
+                               math.log1p(expected_mean)/math.log1p(64.), places=4)
 
 
 if __name__ == '__main__':

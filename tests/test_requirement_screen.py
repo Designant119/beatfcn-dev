@@ -118,6 +118,10 @@ class RequirementRuntimeTests(unittest.TestCase):
         high=prepare_case(panel,protocol,dict(index=0,condition='density_high'))
         self.assertTrue(high['inputs']['intensity_valid'].all())
         self.assertAlmostEqual(sum(s['density']for s in high['requested_curve']),4*sum(s['density']for s in low['requested_curve']))
+        from beatfcn.train.event_conditions import CONTROL_FIELDS
+        di=CONTROL_FIELDS.index('density_notes_per_second')
+        for case in (low, high):
+            self.assertEqual(case['inputs']['controls'][di,2],1.)
 
     def test_real_model_serial_screen_preserves_weights_gradients_rng_and_training_flags(self):
         model,panel,protocol=fixture();model.train();model.decoder[0].eval()

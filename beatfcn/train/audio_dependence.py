@@ -168,15 +168,23 @@ def intervene(inputs, condition, *, foreign=None, roll_s=None):
 def base_inputs(panel, index, *, cell_us=100_000, curve=None, charter_timing=None):
     """Same condition inputs as training: unconditional controls (applicability +
     scope, no values -- what a fully dropped training sample sees) and the
-    density curve on the training render grid (``cell_us``, 100 ms).
+    density curve on the training render grid (``cell_us``, 100 ms). A
+    full-coverage explicit curve also fills the mean-density control row, just
+    like a training/inference density request; partial curves keep it unknown.
 
     ``charter_timing`` (optional beatfcn.train.charter_timing.ChartTimingTable)
     adds ``beat`` from the window's OWN chart timing (absent state for charts
     without valid timing); None keeps the historical inputs exactly."""
     from beatfcn.train.counterfactual_exposure import condition_inputs
+    from beatfcn.train.density_curve import mean_density_from_curve
     row = panel.records[index]
     request = event_request(row['request'])
     conditions = condition_inputs(request.mode, request, segments=curve or [], render_cell_us=cell_us)
+    if curve:
+        mean = mean_density_from_curve(conditions)
+        if mean is not None:
+            conditions = condition_inputs(request.mode, request,
+                values={'density_notes_per_second': mean}, segments=curve, render_cell_us=cell_us)
     inputs, _ = request_inputs(panel.features, row['audio_sha256'], request, conditions.pop('controls'))
     inputs.update(conditions)
     if charter_timing is not None:
