@@ -208,14 +208,31 @@ def load_model(path, device, weights='auto'):
     declared = (provenance or {}).get('mel_normalization') if exported else None
     saved_window_mode = ((provenance or {}).get('window_mode') if exported
                          else (saved.get('progress') or {}).get('window_mode'))
+    saved_plan_sha = ((provenance or {}).get('plan_sha256') if exported
+                      else saved.get('plan_sha256'))
     identity = dict(path=str(path), sha256=wb.sha_file(path), bytes=path.stat().st_size,
                     kind='exported' if exported else 'training_checkpoint', schema=saved.get('schema'),
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
                     window_mode=saved_window_mode or 'legacy',
-                    updates=saved.get('updates'), plan_sha256=saved.get('plan_sha256'), config=asdict(config),
+                    updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
                     vocabulary=vocabulary)
     del saved, state
     return model, identity, declared
+
+
+def validate_plan_identity(identity, plan_path, plan):
+    """Reject a --plan that does not match the checkpoint's training plan / window contract."""
+    plan_sha = wb.sha_file(Path(plan_path))
+    expected = identity.get('plan_sha256')
+    if expected and expected != plan_sha:
+        raise SystemExit('--plan is not the plan this model was trained/exported with '
+                         f'(plan sha256 {plan_sha[:12]} != {expected[:12]}); pass the exact training plan')
+    mode = identity.get('window_mode') or 'legacy'
+    if mode == 'request' and plan.get('request_window') is not True:
+        raise SystemExit('--plan does not enable request_window but the model was trained with request-window features')
+    if mode != 'request' and plan.get('request_window') is True:
+        raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
+    return plan_sha
 
 
 def resolve_mel_normalization(declared, *, mel_stats=None, root=ROOT):
@@ -883,10 +900,11 @@ def run(args, *, extractor=None, decoder=None):
                              '(timing-only extraction); use --consensus 1 (the editor default)')
         plan = json.loads(Path(args.plan).read_text()) if args.plan else {}
         if plan:
+            plan_sha = validate_plan_identity(model_identity, args.plan, plan)
             if declared is not None and plan.get('mel_normalization') not in (None, declared):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
-            model_identity['plan'] = dict(path=str(args.plan), sha256=wb.sha_file(args.plan), id=plan.get('id'))
+            model_identity['plan'] = dict(path=str(args.plan), sha256=plan_sha, id=plan.get('id'))
         stats, normalization = resolve_mel_normalization(declared, mel_stats=args.mel_stats)
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))
         request_window = (args.window_mode == 'request' or (
