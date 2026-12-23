@@ -1634,8 +1634,10 @@ def preset_condition_provider(panel, presets, *, cell_us):
         key = tier[state['chart_id']]
         density = float(presets[key])
         segments = [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=density)]
-        update = condition_inputs(state['mode'], request, segments=segments, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(label='charter_difficulty_preset', tier=key[1], density=density))
+        update = condition_inputs(state['mode'], request, values={'density_notes_per_second': density},
+                                  segments=segments, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(label='charter_difficulty_preset', tier=key[1], density=density,
+                                               segments=segments))
     return provider
 
 
@@ -1662,8 +1664,10 @@ def level_preset_provider(panel, chart_levels, *, cell_us):
         if entry is None:
             return None
         segments = [dict(start_us=int(request.start_us), end_us=int(request.end_us), density=float(entry[1]))]
-        update = condition_inputs(state['mode'], request, segments=segments, render_cell_us=cell_us, scale=16.)
-        return dict(inputs=update, record=dict(label='difficulty_level_preset', level=entry[0], density=entry[1]))
+        update = condition_inputs(state['mode'], request, values={'density_notes_per_second': float(entry[1])},
+                                  segments=segments, render_cell_us=cell_us, scale=16.)
+        return dict(inputs=update, record=dict(label='difficulty_level_preset', level=entry[0], density=entry[1],
+                                               segments=segments))
     return provider, plan
 
 
@@ -1690,9 +1694,10 @@ def shaped_preset_provider(panel, presets, shapes, *, cell_us, curve_cell_us=2_0
         else:
             segments = [dict(seg, density=seg['density'] * factor) for seg in
                         achieved_density_segments(events, request.start_us, request.end_us, cell_us=curve_cell_us)]
-        update = condition_inputs(state['mode'], request, segments=segments, render_cell_us=cell_us, scale=16.)
+        update = condition_inputs(state['mode'], request, values={'density_notes_per_second': level},
+                                  segments=segments, render_cell_us=cell_us, scale=16.)
         return dict(inputs=update, record=dict(label='charter_difficulty_preset_shaped', tier=key[1], level=level,
-                                               shape_factor=factor))
+                                               shape_factor=factor, segments=segments))
     return provider
 
 

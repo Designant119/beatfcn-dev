@@ -160,6 +160,24 @@ class SyntheticProductionPlanTests(unittest.TestCase):
             self.assertNotIn('compile_loss', plan)
             self.assertNotIn('compile_trace_dir', plan)
             self.assertTrue(plan['request_window'])
+            exposure = json.loads((root / 'exposure.json').read_text())
+            self.assertTrue(exposure['unconditional_native'])
+            self.assertTrue(plan['counterfactual']['unconditional_native'])
+            # Explicit opt-out remains available for historical comparisons.
+            plan_path.unlink()
+            (root / 'exposure.json').unlink()
+            prep.main([
+                '--tape', str(tape), '--mert-features', str(features_root),
+                '--scale-config', str(scale), '--name', 'legacy-mixed-unconditional',
+                '--optimizer-updates', '2', '--accum-steps', '4',
+                '--physical-microbatch', '1', '--base-plan', str(ROOT / 'plans' / 'base-plan-round5.json'),
+                '--exposure', str(root / 'exposure.json'), '--plan-output', str(plan_path),
+                '--validation-count', '1', '--autocast', 'fp16', '--warmup-updates', '1',
+                '--benchmark-every-updates', '0', '--no-unconditional-native',
+            ])
+            legacy = json.loads(plan_path.read_text())
+            self.assertFalse(json.loads((root / 'exposure.json').read_text())['unconditional_native'])
+            self.assertFalse(legacy['counterfactual']['unconditional_native'])
 
     def test_prepare_stage_from_builds_second_stage_plan_and_rejects_conflicts(self):
         with tempfile.TemporaryDirectory() as folder:
