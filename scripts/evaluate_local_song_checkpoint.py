@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from beatfcn.model import features as FE
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
 from beatfcn.train.checkpoint_resume import file_sha
 from beatfcn.train.ema import ParameterEMA
@@ -49,6 +50,12 @@ def _plan_tape_sha(root, plan):
     if not path.is_file():
         raise FileNotFoundError('Plan tape is missing: ' + str(path))
     return file_sha(path)
+
+
+def validate_checkpoint_halo(plan, saved):
+    saved_halo = (saved.get('progress') or {}).get('halo_us')
+    if FE.resolve_halo_us(saved_halo) != FE.resolve_halo_us(plan.get('halo_us')):
+        raise ValueError('Checkpoint halo_us disagrees with the plan')
 
 
 def validation_indices_for(plan, *, root, validation_from_plan=None):
@@ -111,9 +118,7 @@ def main(argv=None):
         raise ValueError('Checkpoint has no full model state')
     if saved.get('plan_sha256') != plan_sha:
         raise ValueError('Checkpoint was not produced by the exact --plan file')
-    saved_halo = (saved.get('progress') or {}).get('halo_us', 4_000_000)
-    if int(saved_halo) != int(plan.get('halo_us', 4_000_000)):
-        raise ValueError('Checkpoint halo_us disagrees with the plan')
+    validate_checkpoint_halo(plan, saved)
     config = FullEventConfig(**plan['config'])
     if saved.get('config') != asdict(config):
         raise ValueError('Checkpoint model config disagrees with plan')

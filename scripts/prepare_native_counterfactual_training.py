@@ -402,7 +402,8 @@ def main(argv=None):
         # passed; coercing to {} silently disables relative_blocks/tail_query.
         vocabulary = copy.deepcopy(base.get('vocabulary') or {})
     from beatfcn.model import features as FE
-    halo_us = int(args.halo_us if args.halo_us is not None else base.get('halo_us', FE.default_halo_us()))
+    halo_value = args.halo_us if args.halo_us is not None else base.get('halo_us')
+    halo_us = FE.resolve_halo_us(halo_value)
     FE.set_halo_us(halo_us)  # validate before any panel/tape work
     halo_range_us = resolve_halo_range(base, halo_us, args.halo_min_us, args.halo_max_us)
     halo_range_value = None if halo_range_us is None else list(halo_range_us)

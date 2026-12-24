@@ -113,6 +113,11 @@ def set_halo_us(us):
 
 def default_halo_us():
     return 4 * SEC
+
+
+def resolve_halo_us(us=None):
+    """Resolve a plan/checkpoint halo; missing or explicit null means the 4 s default."""
+    return default_halo_us() if us is None else int(us)
 # context perturbation (exposure bias, v2.1 §3.3): applied to the GENERATED context only, never to observed events
 PERTURB = {'drop': 0.10, 'jitter_us': 8_000, 'jitter_max_us': 25_000, 'lane': 0.03, 'hold_to_tap': 0.02, 'insert': 0.05}
 MODES = ('mania_4k', 'phira')

@@ -193,7 +193,7 @@ def run(plan_path, resume=False, yield_after=None):
     torch.set_num_threads(int(plan.get('cpu_threads', 4)))
     torch.manual_seed(plan['seed'])
     from beatfcn.model import features as FE
-    FE.set_halo_us(plan.get('halo_us', FE.default_halo_us()))
+    FE.set_halo_us(FE.resolve_halo_us(plan.get('halo_us')))
     from beatfcn.train.training_panel import build_training_panel
     panel = build_training_panel(ROOT, plan)
     exposure = json.loads((ROOT/plan['exposure']).read_text())
