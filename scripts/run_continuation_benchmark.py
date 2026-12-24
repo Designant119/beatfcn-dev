@@ -72,12 +72,12 @@ def checkpoint_setup(args):
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     config = FullEventConfig(**saved['config'])
     model = FullEventModel(config, EventVocabulary(**saved.get('vocabulary', {}))).to(args.device)
-    if args.weights == 'ema':
-        if not saved.get('ema'):
-            raise SystemExit('Checkpoint has no EMA state; use --weights raw')
-        model.load_state_dict(saved['ema']['model'], strict=True)
-    else:
-        model.load_state_dict(saved['model'], strict=True)
+    from beatfcn.train.exposure_loader import checkpoint_weights
+    try:
+        state = checkpoint_weights(saved, args.weights)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    model.load_state_dict(state, strict=True)
     model.eval()
     updates = saved.get('updates')
     del saved

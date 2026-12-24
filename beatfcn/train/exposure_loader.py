@@ -172,6 +172,40 @@ def checkpoint_vocabulary_matches(saved, expected):
     return make_vocabulary(settings) == target
 
 
+def checkpoint_weights(saved, weights):
+    """Select raw or EMA weights from either checkpoint schema.
+
+    Standard training checkpoints keep raw weights in ``model`` and EMA in
+    ``ema['model']``.  ``beatfcn.evolve-checkpoint.v1`` (scripts/evolve_finetune.py)
+    keeps EMA in ``model`` and the raw weights in ``raw``; its ``ema`` entry is
+    metadata only, so ``ema['model']`` does not exist.
+    """
+    if weights not in ('raw', 'ema'):
+        raise ValueError('Unknown weights choice: ' + repr(weights))
+    if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1':
+        if weights == 'raw':
+            state = saved.get('raw')
+            if not state:
+                raise ValueError('Checkpoint has no raw weights; use --weights ema')
+            return state
+        ema = saved.get('ema') or {}
+        state = ema.get('model') if isinstance(ema, dict) else None
+        state = state or saved.get('model')
+        if not state:
+            raise ValueError('Checkpoint has no EMA weights')
+        return state
+    if weights == 'ema':
+        ema = saved.get('ema')
+        state = ema.get('model') if isinstance(ema, dict) else None
+        if not state:
+            raise ValueError('Checkpoint has no EMA state; use --weights raw')
+        return state
+    state = saved.get('model')
+    if not state:
+        raise ValueError('Checkpoint has no raw model state')
+    return state
+
+
 def request_sequence(panel, index, request, vocab, events=None):
     """Teacher sequence in the run's vocabulary.
 
