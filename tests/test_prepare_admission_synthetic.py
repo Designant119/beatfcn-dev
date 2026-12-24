@@ -9,7 +9,7 @@ import numpy as np
 
 from beatfcn.audio.mert2 import REVISION
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc
-from beatfcn.train.event_density_drag_filter import RULE
+from beatfcn.train.same_onset_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 from scripts import prepare_native_counterfactual_training as prep
 

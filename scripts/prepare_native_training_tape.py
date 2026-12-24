@@ -1,4 +1,4 @@
-"""Build a new native-clock, strict-drag-v2 request tape from hashed canonicals."""
+"""Build a new native-clock, same-onset-keep4 request tape from hashed canonicals."""
 import argparse
 from collections import Counter
 import hashlib
@@ -8,7 +8,7 @@ from pathlib import Path
 from beatfcn.events.canonical import build_model_view, TYPES
 from beatfcn.model import features as FE
 from beatfcn.train.data import chart_from_canon
-from beatfcn.train.event_density_drag_filter import RULE, dense_event_drag_mask
+from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 from beatfcn.train.local_canonical_audit import rhythm_fingerprint
 from scripts.prepare_local_request_tape import requests_for_chart
 
@@ -42,8 +42,9 @@ def prepare_native_tape(root, tape_path, receipt_path, output_dir, *, chart_ids=
             native = chart_from_canon(json.loads(path.read_text()))
             if native.mode != chart['mode']:
                 raise ValueError('Canonical mode differs from admitted chart')
-            removed, _ = dense_event_drag_mask([e.onset_us for e in native.events],
-                [TYPES.index(e.type) for e in native.events])
+            removed, _ = cap_same_onset_mask([e.onset_us for e in native.events],
+                [TYPES.index(e.type) for e in native.events],
+                max_events=RULE['max_events_per_onset'])
             retained = tuple(e for e, drop in zip(native.events, removed) if not drop)
             view = build_model_view(native.mode, (), retained)
             events = tuple(e for g in view.target_groups for e in g.events)
@@ -61,7 +62,7 @@ def prepare_native_tape(root, tape_path, receipt_path, output_dir, *, chart_ids=
                 model_rhythm_sha256=rhythm_fingerprint(native.mode, events)))
             report['removals'].append(dict(chart_id=chart['chart_id'],
                 raw_events=len(native.events), retained_events=len(events),
-                removed_drag=int(removed.sum()), removed_indices=np.flatnonzero(removed).tolist(),
+                removed_events=int(removed.sum()), removed_indices=np.flatnonzero(removed).tolist(),
                 types_before=dict(Counter(e.type for e in native.events)),
                 types_after=dict(Counter(e.type for e in events))))
         report['complete'] = True

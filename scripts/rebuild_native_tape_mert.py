@@ -12,7 +12,7 @@ import numpy as np
 from beatfcn.audio.mert2 import SR
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES
 from beatfcn.model.full_event_codec import EventVocabulary
-from beatfcn.train.event_density_drag_filter import RULE
+from beatfcn.train.same_onset_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {i: name for i, name in enumerate(TYPES)}

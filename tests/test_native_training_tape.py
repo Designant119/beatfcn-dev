@@ -11,7 +11,7 @@ from scripts.prepare_native_training_tape import prepare_native_tape
 
 
 class NativeTrainingTapeTests(unittest.TestCase):
-    def test_native_clock_strict_filter_duplicates_and_cross_window_hold(self):
+    def test_native_clock_keep4_tail_removal_and_cross_window_hold(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             loc = LineLoc('0', 'above', 0.)
@@ -32,12 +32,13 @@ class NativeTrainingTapeTests(unittest.TestCase):
                 files=[dict(sha256=digest, local='canonical.json')])))
             result = prepare_native_tape(root, 'source.json', 'receipt.json', root/'new')
             self.assertTrue(result['complete'])
-            self.assertEqual(result['removals'][0]['removed_indices'], [12])
+            self.assertEqual(result['removals'][0]['removed_events'], 8)
+            self.assertEqual(result['removals'][0]['removed_indices'], [4, 5, 6, 7, 8, 9, 10, 11])
             chart = result['charts'][0]
             with np.load(root/chart['target_path']) as targets:
                 self.assertEqual(int(targets['onset_us'][0]), 100_000)
-                self.assertEqual(int((targets['onset_us'] == 100_000).sum()), 12)
-                self.assertEqual(len(targets['onset_us']), 14)
+                self.assertEqual(int((targets['onset_us'] == 100_000).sum()), 4)
+                self.assertEqual(len(targets['onset_us']), 7)
             self.assertEqual(chart['requests'][1]['incoming_holds'], 1)
             self.assertEqual(chart['requests'][1]['event_count'], 1)
             with self.assertRaises(FileExistsError):
