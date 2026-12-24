@@ -13,12 +13,16 @@ class RequirementBenchmarkModelVocabularyTests(unittest.TestCase):
                            dropout=0.1, intensity_dim=3)
         self.vocab = EventVocabulary(relative_blocks=True, tail_query=True)
 
+    def saved(self, vocab, config=None, **extra):
+        config = self.config if config is None else config
+        return dict(config=asdict(FullEventConfig(**config)),
+                    vocabulary=asdict(vocab),
+                    model=FullEventModel(FullEventConfig(**config), vocab).state_dict(), **extra)
+
     def test_benchmark_model_uses_the_plan_vocabulary(self):
-        source = FullEventModel(FullEventConfig(**self.config), self.vocab)
         plan = dict(config=self.config,
                     vocabulary=dict(relative_blocks=True, tail_query=True))
-        saved = dict(vocabulary=asdict(self.vocab), model=source.state_dict())
-        model = build_model(plan, saved)
+        model = build_model(plan, self.saved(self.vocab))
         self.assertEqual(model.vocab, self.vocab)
         self.assertTrue(model.vocab.relative_blocks)
         self.assertTrue(model.vocab.tail_query)
@@ -26,14 +30,29 @@ class RequirementBenchmarkModelVocabularyTests(unittest.TestCase):
     def test_benchmark_rejects_checkpoint_vocabulary_mismatch(self):
         plan = dict(config=self.config,
                     vocabulary=dict(relative_blocks=True, tail_query=True))
-        saved = dict(vocabulary=asdict(EventVocabulary()),
-                     model=FullEventModel(FullEventConfig(**self.config)).state_dict())
+        saved = self.saved(EventVocabulary())
         with self.assertRaisesRegex(ValueError, 'vocabulary disagrees'):
             build_model(plan, saved)
         # A legacy checkpoint without a vocabulary field is the default layout.
         saved.pop('vocabulary')
         with self.assertRaisesRegex(ValueError, 'vocabulary disagrees'):
             build_model(plan, saved)
+
+    def test_benchmark_rejects_plan_config_halo_and_sha_mismatch(self):
+        plan = dict(config=self.config, halo_us=None,
+                    vocabulary=dict(relative_blocks=True, tail_query=True))
+        saved = self.saved(self.vocab, progress=dict(halo_us=4_000_000),
+                           plan_sha256='a'*64)
+        self.assertIsNotNone(build_model(plan, saved, plan_sha256='a'*64))
+        self.assertIsNotNone(build_model(dict(plan, halo_us=0),
+                                         self.saved(self.vocab, progress=dict(halo_us=0))))
+        with self.assertRaisesRegex(ValueError, 'exact plan'):
+            build_model(plan, saved, plan_sha256='b'*64)
+        changed = dict(self.config, dropout=0.2)
+        with self.assertRaisesRegex(ValueError, 'config disagrees'):
+            build_model(plan, self.saved(self.vocab, config=changed, progress=dict(halo_us=4_000_000)))
+        with self.assertRaisesRegex(ValueError, 'halo_us disagrees'):
+            build_model(plan, self.saved(self.vocab, progress=dict(halo_us=0)))
 
 
 if __name__ == '__main__':

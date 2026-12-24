@@ -20,12 +20,22 @@ from beatfcn.train.training_panel import build_training_panel
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_model(plan, saved):
+def build_model(plan, saved, *, plan_sha256=None):
+    from dataclasses import asdict
+    from beatfcn.model import features as FE
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+    if plan_sha256 is not None and saved.get('plan_sha256') != plan_sha256:
+        raise ValueError('Checkpoint was not produced by the exact plan')
+    config = FullEventConfig(**plan['config'])
+    if saved.get('config') != asdict(config):
+        raise ValueError('Checkpoint model config disagrees with the plan')
     vocab = make_vocabulary(plan.get('vocabulary'))
-    saved_vocab = EventVocabulary(**(saved.get('vocabulary') or {}))
-    if saved_vocab != vocab:
+    if not checkpoint_vocabulary_matches(saved, vocab):
         raise ValueError('Checkpoint vocabulary disagrees with the plan')
-    model = FullEventModel(FullEventConfig(**plan['config']), vocab)
+    saved_halo = (saved.get('progress') or {}).get('halo_us')
+    if FE.resolve_halo_us(saved_halo) != FE.resolve_halo_us(plan.get('halo_us')):
+        raise ValueError('Checkpoint halo_us disagrees with the plan')
+    model = FullEventModel(config, vocab)
     model.load_state_dict(saved['model'])
     return model
 
@@ -57,7 +67,8 @@ def main():
     device = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     panel = build_training_panel(ROOT, plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
-    model = build_model(plan, saved)
+    from beatfcn.train.checkpoint_resume import file_sha
+    model = build_model(plan, saved, plan_sha256=file_sha(args.plan))
     del saved
     model.to(device).eval()
     free = [index for index, row in enumerate(panel.records)
