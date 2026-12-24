@@ -78,6 +78,34 @@ def validate_stage_parent(plan, parent):
             raise ValueError('Stage changes locked field: '+field)
 
 
+def validate_checkpoint_plan(saved, plan, plan_sha):
+    """Reject evaluating a checkpoint with a plan that did not produce it.
+
+    Standard training checkpoints bind the exact plan SHA, model config, token
+    vocabulary and evaluated halo. Evolve checkpoints have no plan SHA/progress
+    and surgery may change the model config, so only their vocabulary layout can
+    be checked against the plan; they still load with their own saved config.
+    """
+    from dataclasses import asdict
+    from beatfcn.model.full_event_model import FullEventConfig
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
+
+    evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
+    if not evolved:
+        if saved.get('plan_sha256') != plan_sha:
+            raise ValueError('Checkpoint was not produced by the exact --plan file')
+        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+            raise ValueError('Checkpoint model config disagrees with the plan')
+    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
+        raise ValueError('Checkpoint vocabulary disagrees with the plan')
+    if not evolved:
+        halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+        saved_halo = (saved.get('progress') or {}).get('halo_us')
+        saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
+        if saved_halo != halo_us:
+            raise ValueError('Checkpoint halo_us disagrees with the plan')
+
+
 def file_sha(path):
     h = hashlib.sha256()
     with Path(path).open('rb') as stream:
