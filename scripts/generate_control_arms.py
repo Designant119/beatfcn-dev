@@ -26,6 +26,18 @@ def build_model(plan, saved):
     return model
 
 
+def build_panel(plan, root=ROOT):
+    request_window = bool(plan.get('request_window'))
+    if plan.get('mert_features'):
+        from beatfcn.train.mert_panel import MertRequestPanel
+        return MertRequestPanel(root, plan['tape'], plan['mert_features'],
+                                request_window=request_window)
+    if request_window:
+        raise ValueError('request_window=True requires mert_features (MERT phrase windows)')
+    from beatfcn.train.local_request_panel import LocalRequestPanel
+    return LocalRequestPanel(root, plan['tape'], plan['features'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--plan', type=Path, required=True)
@@ -38,12 +50,7 @@ def main():
     plan = json.loads(args.plan.read_text())
     device = args.device or ('cuda' if torch.cuda.is_available() else
         'mps' if torch.backends.mps.is_available() else 'cpu')
-    if plan.get('mert_features'):
-        from beatfcn.train.mert_panel import MertRequestPanel
-        panel = MertRequestPanel(ROOT, plan['tape'], plan['mert_features'])
-    else:
-        from beatfcn.train.local_request_panel import LocalRequestPanel
-        panel = LocalRequestPanel(ROOT, plan['tape'], plan['features'])
+    panel = build_panel(plan, ROOT)
     records = json.loads((ROOT / plan['evaluation20']).read_text())['records'][:args.limit]
     songs = [dict(chart_id=row['chart_id'], audio_sha256=row['audio_sha256'],
                   mode=row['mode'],
