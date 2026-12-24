@@ -15,7 +15,7 @@ from beatfcn.train.mert_panel import MertRequestPanel
 from scripts.prepare_local_request_tape import requests_for_chart
 
 
-def make_features(root, seconds=120):
+def make_features(root, seconds=120, *, center_s=0.02):
     audio = 'a' * 64
     folder = root / 'features' / audio
     folder.mkdir(parents=True)
@@ -23,7 +23,7 @@ def make_features(root, seconds=120):
     rng = np.random.default_rng(7)
     for name in ('L12', 'L23'):
         np.save(folder / f'{name}.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
-    np.save(folder / 'times_s.npy', (np.arange(frames) * 0.04 + 0.02).astype(np.float32))
+    np.save(folder / 'times_s.npy', (np.arange(frames) * 0.04 + center_s).astype(np.float32))
     np.save(folder / 'mel10_complete.npy', rng.normal(size=(frames * 4, 128)).astype(np.float16))
     (folder / 'receipt.json').write_text(json.dumps(dict(complete=True,
         metadata=dict(real_samples=seconds * 24000))))
@@ -66,6 +66,25 @@ class RequestWindowTests(unittest.TestCase):
         self.assertEqual(short['local'].shape, (2, 250, 1, 1024))
         self.assertEqual(len(short['mel']), 1000)
         self.assertEqual(wide['local'].shape[1], 1500)  # legacy read to end of 60 s song
+
+    def test_unaligned_mert_phrase_boundary_keeps_the_request_tail(self):
+        # Real MERT2 frame centres are 15 ms after the 40 ms grid, so a phrase
+        # cut from times_s has start/end like 2.015 s / 6.015 s. The window
+        # must include the final frame covering the last 15 ms, with and without halo.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = make_features(root, seconds=60, center_s=0.015)
+            per_request = MertFeatureStore(root, root / 'features', request_window=True)
+            bare = per_request.window(audio, 2_015_000, 6_015_000, halo_us=0)
+            haloed = per_request.window(audio, 2_015_000, 6_015_000, halo_us=4_000_000)
+        self.assertEqual(bare['local'].shape[1], 101)
+        self.assertEqual(len(bare['mel']), 404)
+        self.assertGreaterEqual(float(bare['local_times'][-1]), 4.0 - 1e-5)
+        self.assertGreaterEqual(float(bare['mel_times'][-1]), 4.0)
+        self.assertEqual(haloed['local'].shape[1], 251)
+        self.assertEqual(len(haloed['mel']), 1004)
+        self.assertGreaterEqual(float(haloed['local_times'][-1]), 8.0 - 1e-5)
+        self.assertGreaterEqual(float(haloed['mel_times'][-1]), 8.0)
 
     def test_panel_accepts_a_phrase_longer_than_96s_without_touching_global_core(self):
         FE.set_core_us(8_000_000)
