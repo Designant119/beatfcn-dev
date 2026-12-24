@@ -188,11 +188,24 @@ def load_model(path, device, weights='auto'):
     if not isinstance(saved, dict) or 'config' not in saved or 'model' not in saved:
         raise SystemExit(f'{path}: neither an exported model nor a training checkpoint (needs config + model)')
     exported = saved.get('schema') == 'beatfcn.final-model.v1'
+    evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
     if exported:
         chosen = saved.get('weights')
         if weights not in ('auto', chosen):
             raise SystemExit(f'{path} is an exported model holding only its {chosen!r} weights')
         state = saved['model']
+    elif evolved:
+        # evolve_finetune writes EMA weights under 'model' and raw weights under
+        # 'raw'; its 'ema' entry is metadata only in older files (no nested model).
+        if weights == 'raw':
+            if not saved.get('raw'):
+                raise SystemExit(f'{path} has no raw weights; use --weights ema')
+            chosen, state = 'raw', saved['raw']
+        elif weights in ('auto', 'ema'):
+            ema = saved.get('ema') or {}
+            chosen, state = 'ema', ema.get('model') or saved['model']
+        else:
+            raise SystemExit(f'Unknown weights choice for {path}: {weights!r}')
     elif weights == 'raw' or (weights == 'auto' and not saved.get('ema')):
         chosen, state = 'raw', saved['model']
     else:

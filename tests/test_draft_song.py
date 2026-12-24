@@ -374,5 +374,25 @@ class TableTests(unittest.TestCase):
             self.assertEqual(identity['path'], str(ROOT/ds.KNOWN_MEL_STATS[known]))
 
 
+class EvolveCheckpointLoadTests(unittest.TestCase):
+    def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
+        config = tiny_config()
+        torch.manual_seed(1)
+        raw, ema = FullEventModel(config), FullEventModel(config)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'step-000003.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='t', config=asdict(config), vocabulary={},
+                            weights='ema', model=ema.state_dict(), raw=raw.state_dict(),
+                            ema=dict(decay=.9, updates=3), updates=3, init={}), path)
+            model, identity, declared = ds.load_model(path, 'cpu')
+            self.assertEqual((identity['kind'], identity['weights']), ('training_checkpoint', 'ema'))
+            self.assertEqual(identity['schema'], 'beatfcn.evolve-checkpoint.v1')
+            self.assertIsNone(declared)
+            self.assertTrue(all(torch.equal(v, ema.state_dict()[k]) for k, v in model.state_dict().items()))
+            model, identity, _ = ds.load_model(path, 'cpu', 'raw')
+            self.assertEqual(identity['weights'], 'raw')
+            self.assertTrue(all(torch.equal(v, raw.state_dict()[k]) for k, v in model.state_dict().items()))
+
+
 if __name__ == '__main__':
     unittest.main()
