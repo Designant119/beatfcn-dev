@@ -123,11 +123,16 @@ def checkpoint_run(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import file_sha
+    from beatfcn.train.checkpoint_resume import file_sha, validate_checkpoint_plan
     from beatfcn.train.periodic_requirements import run_periodic_screen
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
+    plan_sha = file_sha(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
+    try:
+        validate_checkpoint_plan(saved, plan, plan_sha)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
     vocab = EventVocabulary(**saved.get('vocabulary', {}))
     model = FullEventModel(config, vocab).to(args.device)
@@ -154,7 +159,7 @@ def checkpoint_run(args):
         # Plans with charter_timing: 'without' = the cold readout (no beat features), 'with' = the
         # charter_timing_input readout. Absent = the screen default ('with'), settings unchanged.
         settings['charter_timing'] = args.charter_timing
-    meta = run_periodic_screen(model, panel, dict(plan, benchmark_v2=settings, plan_sha256=file_sha(args.plan)),
+    meta = run_periodic_screen(model, panel, dict(plan, benchmark_v2=settings, plan_sha256=plan_sha),
         root='/', device=args.device, update=updates,
         checkpoint=dict(path=str(args.checkpoint), sha256=file_sha(args.checkpoint)))
     print(json.dumps(meta, indent=1))

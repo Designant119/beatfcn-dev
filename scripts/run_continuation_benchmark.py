@@ -67,9 +67,15 @@ def checkpoint_setup(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
+    from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
+    plan_sha = sha_file(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
+    try:
+        validate_checkpoint_plan(saved, plan, plan_sha)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
     model = FullEventModel(config, EventVocabulary(**saved.get('vocabulary', {}))).to(args.device)
     from beatfcn.train.exposure_loader import checkpoint_weights
@@ -83,7 +89,7 @@ def checkpoint_setup(args):
     del saved
     panel = build_training_panel(args.root, plan)
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
-                    updates=updates, plan=str(args.plan), plan_sha256=sha_file(args.plan),
+                    updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
                     plan_history_context=plan.get('history_context'), tape=plan['tape'])
     return model, panel, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
