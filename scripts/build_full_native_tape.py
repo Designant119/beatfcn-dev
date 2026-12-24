@@ -42,6 +42,12 @@ def source_signature(folder, receipt, *, features_receipt_sha256, request_core_u
     the effective core cap: the same output directory reused with --core-us
     8000000 vs 96000000 must never silently serve old 8 s request chunks.
     """
+    receipt_rule = receipt.get('rule')
+    if receipt_rule != RULE:
+        rule_id = receipt_rule.get('id') if isinstance(receipt_rule, dict) else receipt_rule
+        raise ValueError('target receipt was built with filtering rule %r, expected %r; '
+                         'rebuild targets with the current rule before building a tape'
+                         % (rule_id, RULE['id']))
     filtered = Path(folder) / 'filtered.npy'
     actual = sha(filtered)
     recorded = receipt.get('files', {}).get('filtered.npy', {}).get('sha256')
