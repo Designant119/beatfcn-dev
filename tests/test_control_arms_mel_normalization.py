@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from beatfcn.train.event_density_drag_filter import RULE
+from beatfcn.train.same_onset_filter import RULE
 from beatfcn.train.mel_normalization import MelNormalizedFeatures
 from scripts.generate_control_arms import build_panel
 

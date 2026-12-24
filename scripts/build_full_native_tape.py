@@ -1,4 +1,4 @@
-"""Build a native-v1 / strict-drag-v2 tape directly from full-database receipts.
+"""Build a native-v1 / same-onset-keep4 tape directly from full-database receipts.
 
 The full database already stores filtered.npy and receipts per chart; this avoids
 re-reading canonical archives.  Output target/token files are written beside the
@@ -18,7 +18,7 @@ import numpy as np
 from beatfcn.audio.mert2 import SR
 from beatfcn.data_prep.tape import manifest_row_admitted
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
-from beatfcn.train.event_density_drag_filter import RULE
+from beatfcn.train.same_onset_filter import RULE
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {index: name for index, name in enumerate(TYPES)}

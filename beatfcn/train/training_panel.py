@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from .event_density_drag_filter import RULE
+from .same_onset_filter import RULE
 from .local_request_panel import LocalRequestPanel
 from .mert_panel import MertRequestPanel
 from .intensity_panel import IntensityPanel
@@ -29,7 +29,7 @@ def build_training_panel(root, plan):
             raise ValueError('v2 density requires intensity_dim=3: density/start/end')
         if (panel.manifest.get('clock_contract') != 'native-v1'
                 or panel.manifest.get('drag_policy_id') != RULE['id']):
-            raise ValueError('v2 training requires a rebuilt native-clock strict-drag-v2 tape')
+            raise ValueError('v2 training requires a rebuilt native-clock same-onset-keep4 tape')
         if plan.get('drag_filter'):
             raise ValueError('v2 tape is already filtered; legacy runtime drag_filter is forbidden')
         splits = {}

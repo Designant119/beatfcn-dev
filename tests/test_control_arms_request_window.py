@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from beatfcn.train.event_density_drag_filter import RULE
+from beatfcn.train.same_onset_filter import RULE
 
 from scripts.generate_control_arms import build_panel
 

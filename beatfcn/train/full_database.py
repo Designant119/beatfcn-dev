@@ -17,7 +17,7 @@ from beatfcn.events.canonical import TYPES
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.audio.local_mel_cache import complete_song_mel
 from beatfcn.train.data import chart_from_canon, model_shift_us
-from beatfcn.train.event_density_drag_filter import RULE, dense_event_drag_mask
+from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 
 
 SCHEMA = 'beatfcn.full-database.v1'
@@ -49,7 +49,7 @@ def checked_path(root, relative):
 
 
 def event_arrays(document, row):
-    """Native/model clocks retained separately; no quantization or deduplication."""
+    """Native/model clocks retained separately; exact-onset objects capped to four."""
     native = chart_from_canon(document)
     if native.mode not in ('phira', 'mania_4k'):
         raise ValueError('Unsupported game mode')
@@ -58,20 +58,22 @@ def event_arrays(document, row):
     raw = np.asarray([(e.onset_us, e.end_us, TYPES.index(e.type), e.lane)
                       for e in events], dtype=np.int64).reshape(-1, 4)
     # Apply the Owner predicate to the original complete chart, once. Holds
-    # contribute a head only; simultaneous duplicate objects count separately.
-    removed, intervals = dense_event_drag_mask(raw[:, 0], raw[:, 2])
-    if native.mode == 'mania_4k' and removed.any():
-        raise ValueError('Mania contains unexpected drag objects')
+    # contribute a head only; same-position and different-position duplicate
+    # objects all count. The first four in canonical JSON order survive.
+    removed, overflow = cap_same_onset_mask(raw[:, 0], raw[:, 2],
+                                            max_events=RULE['max_events_per_onset'])
+    if int(removed.sum()) != sum(extra for _, _, extra in overflow):
+        raise AssertionError('Same-onset removal count disagrees with overflow groups')
     clean = raw[~removed].copy()
+    if len(clean):
+        kept_onsets, kept_counts = np.unique(clean[:, 0], return_counts=True)
+        if int(kept_counts.max()) > RULE['max_events_per_onset']:
+            raise AssertionError('Same-onset cap left an overfull onset')
     clean[:, :2] += shift
-    non_drag = raw[:, 2] != TYPES.index('drag')
-    shifted_non_drag = raw[non_drag].copy()
-    shifted_non_drag[:, :2] += shift
-    if not np.array_equal(clean[clean[:, 2] != TYPES.index('drag')], shifted_non_drag):
-        raise AssertionError('Non-drag multiset changed')
     return raw, clean, removed, dict(
-        native_events=len(raw), filtered_events=len(clean), removed_drag=int(removed.sum()),
-        qualifying_windows=len(intervals), model_shift_us=shift,
+        native_events=len(raw), filtered_events=len(clean), removed_events=int(removed.sum()),
+        capped_onsets=len(overflow), model_shift_us=shift,
+        removed_types=dict(Counter(TYPES[k] for k in raw[removed, 2])),
         types_before=dict(Counter(TYPES[k] for k in raw[:, 2])),
         types_after=dict(Counter(TYPES[k] for k in clean[:, 2])),
         clock_verified=bool(row.get('offset_decision', {}).get('decision_version') == 2
@@ -99,7 +101,7 @@ def prepare_chart(row, canonical, output_root, *, canonical_sha256=None):
         same_target = (prior.get('rule') == RULE and prior.get('split') == row.get('split')
                        and prior.get('statistics', {}).get('model_shift_us') == expected_shift)
         if same_target:
-            if set(prior['files']) != {'native.npy', 'filtered.npy', 'removed_drag.npy'}:
+            if set(prior['files']) != {'native.npy', 'filtered.npy', 'removed.npy'}:
                 raise ValueError('Existing target receipt has an incomplete file closure')
             for name, info in prior['files'].items():
                 path = folder / name
@@ -111,11 +113,16 @@ def prepare_chart(row, canonical, output_root, *, canonical_sha256=None):
         # receipt is derived data, so rebake the arrays below instead of failing.
     raw, clean, removed, stats = event_arrays(document, row)
     folder.mkdir(parents=True, exist_ok=True)
-    for name, value in [('native.npy', raw), ('filtered.npy', clean), ('removed_drag.npy', removed)]:
+    for name, value in [('native.npy', raw), ('filtered.npy', clean), ('removed.npy', removed)]:
         temporary = folder / (name + '.partial')
         with temporary.open('wb') as stream:
             np.save(stream, value, allow_pickle=False)
         temporary.replace(folder / name)
+    # A rebake from the retired drag-only v2 rule may leave its old derived array
+    # behind; receipt file closure must contain the new three arrays only.
+    for stale in folder.glob('*.npy'):
+        if stale.name not in {'native.npy', 'filtered.npy', 'removed.npy'}:
+            stale.unlink()
     result = dict(schema=SCHEMA, chart_id=row['chart_id'], mode=document['mode'],
         audio_sha256=row.get('audio_sha256'), split=row.get('split'),
         canonical_sha256=source_sha, rule=RULE, statistics=stats,

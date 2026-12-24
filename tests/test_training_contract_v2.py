@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from beatfcn.train.same_onset_filter import RULE
 
 import numpy as np
 import torch
@@ -72,7 +73,7 @@ class TrainingContractV2Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'native-clock'):
                 build_training_panel(root, plan)
             d = json.loads((root/'tape.json').read_text())
-            d.update(clock_contract='native-v1', drag_policy_id='all-events-1s-gt12-drag-only-v2')
+            d.update(clock_contract='native-v1', drag_policy_id=RULE['id'])
             (root/'tape.json').write_text(json.dumps(d))
             panel = build_training_panel(root, plan)
             self.assertEqual(len(panel.records), 3)
