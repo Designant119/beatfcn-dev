@@ -16,12 +16,22 @@ from beatfcn.train.intensity_curve import audio_intensity_curve
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_model(plan, saved):
+def build_model(plan, saved, *, plan_sha256=None):
+    from dataclasses import asdict
+    from beatfcn.model import features as FE
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches, make_vocabulary
+    if plan_sha256 is not None and saved.get('plan_sha256') != plan_sha256:
+        raise ValueError('Checkpoint was not produced by the exact plan')
+    config = FullEventConfig(**plan['config'])
+    if saved.get('config') != asdict(config):
+        raise ValueError('Checkpoint model config disagrees with the plan')
     vocab = make_vocabulary(plan.get('vocabulary'))
     if not checkpoint_vocabulary_matches(saved, vocab):
         raise ValueError('Checkpoint vocabulary disagrees with the plan')
-    model = FullEventModel(FullEventConfig(**plan['config']), vocab)
+    saved_halo = (saved.get('progress') or {}).get('halo_us')
+    if FE.resolve_halo_us(saved_halo) != FE.resolve_halo_us(plan.get('halo_us')):
+        raise ValueError('Checkpoint halo_us disagrees with the plan')
+    model = FullEventModel(config, vocab)
     model.load_state_dict(saved['model'])
     return model
 
@@ -56,7 +66,8 @@ def main():
                   duration_us=panel.features.records[row['audio_sha256']]['duration_us'])
              for row in records]
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
-    model = build_model(plan, saved)
+    from beatfcn.train.checkpoint_resume import file_sha
+    model = build_model(plan, saved, plan_sha256=file_sha(args.plan))
     model.to(device).eval()
     settings = plan.get('reference_intensity') or plan.get('intensity') or {}
     cell_us = int(settings.get('cell_us', 500_000))
