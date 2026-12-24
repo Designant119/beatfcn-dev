@@ -441,8 +441,8 @@ class CounterfactualExposureDataset(ExposureDataset):
             return None
         chart = record['chart_index']
         if chart not in self._song_rate:
-            onsets = np.unique(np.asarray(chart_arrays(self.panel, chart)['onset_us']))
-            self._song_rate[chart] = len(onsets) / max(request.duration_us / 1e6, 1e-6)
+            heads = np.asarray(chart_arrays(self.panel, chart)['onset_us'])
+            self._song_rate[chart] = len(heads) / max(request.duration_us / 1e6, 1e-6)
         level = self._song_rate[chart] * (float(rate) if rate is not None else 1.0)
         update = condition_inputs(request.mode, request,
                                   values={'density_notes_per_second': float(level)},

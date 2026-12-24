@@ -4,8 +4,9 @@ import unittest
 import numpy as np
 
 from beatfcn.train.counterfactual_exposure import build_exposure
+from beatfcn.train.event_conditions import CONTROL_FIELDS
 from beatfcn.train.exposure_loader import CounterfactualExposureDataset, normalize_level_curve
-from tests.test_alternative_context import SiblingPanel
+from tests.test_alternative_context import SiblingPanel, DURATION
 
 
 def slots(exposure):
@@ -67,6 +68,32 @@ class LevelCurveTest(unittest.TestCase):
                 self.assertNotIn('level_curve', audit)
         self.assertGreater(applied, 0)
         self.assertGreater(checked_control, 0)
+
+    def test_level_density_counts_all_heads_on_multipress_chart(self):
+        panel = SiblingPanel()
+        a = panel.arrays[0]
+        onsets = np.unique(a['onset_us'][a['kind'] == 0])
+        rows = [(int(t), int(t), 0, lane) for t in onsets for lane in range(4)]
+        panel.arrays[0] = {k: np.asarray([r[i] for r in rows], np.int64)
+                           for i, k in enumerate(('onset_us', 'end_us', 'kind', 'lane'))}
+        for record in panel.records:
+            if record['chart_index'] == 0:
+                start, end = record['request']['start_us'], record['request']['end_us']
+                record['target_start'] = int(np.searchsorted(panel.arrays[0]['onset_us'], start))
+                record['target_stop'] = int(np.searchsorted(panel.arrays[0]['onset_us'], end))
+                record['request']['known_carry'] = []
+        exposure = build_exposure(list(range(len(panel.records))), steps=8, seed=4)
+        dataset = CounterfactualExposureDataset(panel, exposure, microbatch=4, level_curve={'p': 1.})
+        index = next(i for i, row in enumerate(panel.records) if row['chart_index'] == 0)
+        density_i = CONTROL_FIELDS.index('density_notes_per_second')
+        sample, audit = dataset.sample(index, None, edit_seed=0, curve_specified=True,
+                                       specified_fields=[density_i])
+        expected = len(panel.arrays[0]['onset_us']) / (DURATION / 1e6)
+        self.assertAlmostEqual(audit['level_density'], expected)
+        self.assertTrue(audit['level_curve'])
+        control = sample['inputs']['controls'][density_i]
+        self.assertEqual(control[2], 1.)
+        self.assertAlmostEqual(float(control[0]), math.log1p(expected) / math.log1p(64.), places=5)
 
 
 if __name__ == '__main__':
