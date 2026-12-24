@@ -24,23 +24,31 @@ def sha(path):
 
 
 def validate_plan_binding(saved, plan, plan_sha):
-    """Reject exporting a checkpoint with a plan that did not produce it."""
+    """Reject exporting a checkpoint with a plan that did not produce it.
+
+    ``beatfcn.evolve-checkpoint.v1`` files have no plan_sha256/progress and surgery
+    may change the model config, so only their vocabulary layout can be checked
+    against the plan; they still export with their own saved config.
+    """
     from dataclasses import asdict
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig
 
-    if saved.get('plan_sha256') != plan_sha:
-        raise SystemExit('Checkpoint was not produced by the exact --plan file')
-    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
-        raise SystemExit('Checkpoint model config disagrees with the plan')
+    evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
+    if not evolved:
+        if saved.get('plan_sha256') != plan_sha:
+            raise SystemExit('Checkpoint was not produced by the exact --plan file')
+        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+            raise SystemExit('Checkpoint model config disagrees with the plan')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise SystemExit('Checkpoint vocabulary disagrees with the plan')
     halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
-    saved_halo = (saved.get('progress') or {}).get('halo_us')
-    saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
-    if saved_halo != halo_us:
-        raise SystemExit('Checkpoint halo_us disagrees with the plan')
+    if not evolved:
+        saved_halo = (saved.get('progress') or {}).get('halo_us')
+        saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
+        if saved_halo != halo_us:
+            raise SystemExit('Checkpoint halo_us disagrees with the plan')
     return halo_us
 
 
@@ -58,9 +66,11 @@ def main():
                         'so a decoder never widens a short-window model')
     a = p.parse_args()
     saved = torch.load(a.checkpoint, map_location='cpu', weights_only=False, mmap=True)
-    if a.weights == 'ema' and not saved.get('ema'):
-        raise SystemExit('Checkpoint has no EMA state')
-    state = saved['ema']['model'] if a.weights == 'ema' else saved['model']
+    from beatfcn.train.exposure_loader import checkpoint_weights
+    try:
+        state = checkpoint_weights(saved, a.weights)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     config, vocabulary = saved['config'], saved.get('vocabulary', {})
     model = FullEventModel(FullEventConfig(**config), EventVocabulary(**vocabulary))
     model.load_state_dict(state, strict=True)

@@ -1,8 +1,17 @@
+from contextlib import redirect_stdout
 from dataclasses import asdict
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
 
+import torch
+
 from beatfcn.model.full_event_codec import EventVocabulary
-from beatfcn.model.full_event_model import FullEventConfig
+from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
+from scripts import export_final_model
 from scripts.export_final_model import validate_plan_binding
 
 
@@ -42,6 +51,52 @@ class ExportPlanBindingTests(unittest.TestCase):
         saved['progress']['halo_us'] = 0
         with self.assertRaisesRegex(SystemExit, 'halo_us disagrees'):
             validate_plan_binding(saved, plan, 'plan-sha')
+
+
+class ExportEvolveCheckpointTests(unittest.TestCase):
+    def fixture(self, tmp):
+        config = FullEventConfig(d=16, heads=2, kv_heads=1, ffn=24, encoder_layers=1,
+                                 decoder_layers=2, tap_dim=8, taps=1, bands=1,
+                                 dropout=0., mel_bins=128, intensity_dim=3)
+        torch.manual_seed(11)
+        raw = FullEventModel(config).state_dict()
+        ema = FullEventModel(config).state_dict()
+        self.assertFalse(torch.equal(raw['output.weight'], ema['output.weight']))
+        checkpoint = Path(tmp)/'step-000012.pt'
+        torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='r1', config=asdict(config),
+                        vocabulary={}, weights='ema', model=ema, raw=raw,
+                        ema=dict(decay=.9, updates=3), updates=12, init='base.pt'), checkpoint)
+        plan = Path(tmp)/'plan.json'
+        plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={}, halo_us=None,
+                                        accum_steps=4, tape='missing-tape.json')))
+        return checkpoint, plan, raw, ema
+
+    def test_evolve_plan_binding_checks_vocabulary_only(self):
+        saved = dict(schema='beatfcn.evolve-checkpoint.v1', config=dict(d=999),
+                     vocabulary=asdict(EventVocabulary()))
+        plan = dict(config={}, vocabulary={}, halo_us=None)
+        self.assertEqual(validate_plan_binding(saved, plan, 'any-sha'), 4_000_000)
+        plan['vocabulary'] = dict(relative_blocks=True)
+        with self.assertRaisesRegex(SystemExit, 'vocabulary disagrees'):
+            validate_plan_binding(saved, plan, 'any-sha')
+
+    def test_main_exports_both_evolve_weight_choices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint, plan, raw, ema = self.fixture(tmp)
+            for choice, expected in (('ema', ema), ('raw', raw)):
+                out = Path(tmp)/f'final-{choice}.pt'
+                argv = ['export_final_model', '--checkpoint', str(checkpoint), '--plan', str(plan),
+                        '--out', str(out), '--weights', choice]
+                from unittest.mock import patch
+                with patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()):
+                    export_final_model.main()
+                exported = torch.load(out, map_location='cpu', weights_only=False)
+                self.assertEqual(exported['schema'], 'beatfcn.final-model.v1')
+                self.assertEqual(exported['weights'], choice)
+                self.assertEqual(exported['provenance']['optimizer_updates'], 3)
+                self.assertEqual(exported['provenance']['halo_us'], 4_000_000)
+                self.assertTrue(all(torch.equal(exported['model'][k], expected[k].to(exported['model'][k].dtype))
+                                    for k in expected))
 
 
 if __name__ == '__main__':
