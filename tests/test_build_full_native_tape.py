@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from beatfcn.audio.mert2 import SR
+from beatfcn.train.same_onset_filter import RULE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +23,7 @@ def chart(root, features, name, audio, split, mode='phira', chart_id=None):
     values = np.stack([onsets, onsets, np.zeros_like(onsets), np.full_like(onsets, -1 if mode == 'phira' else 0)], 1)
     np.save(folder/'filtered.npy', values)
     (folder/'receipt.json').write_text(json.dumps(dict(chart_id=chart_id or f'phira:{name}', audio_sha256=audio,
-        split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio)))
+        split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio, rule=RULE)))
     (features/audio).mkdir(exist_ok=True)
     (features/audio/'receipt.json').write_text(json.dumps(dict(metadata=dict(real_samples=10*SR))))
 
@@ -245,6 +246,25 @@ class FullNativeTapeTests(unittest.TestCase):
                         if row.get('reason') == 'not_admitted'}
             self.assertEqual(excluded, {'phira:2', 'osu:3'})
             self.assertEqual(tape['missing_charts'], [])
+
+    def test_old_rule_receipt_is_rejected_not_relabeled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir(); self.features.mkdir()
+            chart(self.targets, self.features, '1', 'a'*64, 'train')
+            receipt_path = self.targets/'1'/'receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            receipt['rule'] = dict(id='all-events-1s-gt12-drag-only-v2')
+            receipt_path.write_text(json.dumps(receipt))
+            build = self.run_builder(check=False)
+            self.assertEqual(build.returncode, 1)
+            tape = json.loads((self.output/'tape.json').read_text())
+            self.assertFalse(tape['complete'])
+            self.assertEqual(tape['charts'], [])
+            self.assertEqual(tape['drag_policy_id'], RULE['id'])
+            self.assertIn('all-events-1s-gt12-drag-only-v2', tape['failures'][0]['reason'])
+            self.assertIn(RULE['id'], tape['failures'][0]['reason'])
 
 if __name__ == '__main__':
     unittest.main()
