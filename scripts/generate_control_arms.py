@@ -16,6 +16,16 @@ from beatfcn.train.intensity_curve import audio_intensity_curve
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def build_model(plan, saved):
+    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches, make_vocabulary
+    vocab = make_vocabulary(plan.get('vocabulary'))
+    if not checkpoint_vocabulary_matches(saved, vocab):
+        raise ValueError('Checkpoint vocabulary disagrees with the plan')
+    model = FullEventModel(FullEventConfig(**plan['config']), vocab)
+    model.load_state_dict(saved['model'])
+    return model
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--plan', type=Path, required=True)
@@ -39,9 +49,8 @@ def main():
                   mode=row['mode'],
                   duration_us=panel.features.records[row['audio_sha256']]['duration_us'])
              for row in records]
-    model = FullEventModel(FullEventConfig(**plan['config']))
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
-    model.load_state_dict(saved['model'])
+    model = build_model(plan, saved)
     model.to(device).eval()
     settings = plan.get('reference_intensity') or plan.get('intensity') or {}
     cell_us = int(settings.get('cell_us', 500_000))
