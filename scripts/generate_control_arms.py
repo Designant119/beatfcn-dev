@@ -27,17 +27,14 @@ def build_model(plan, saved):
 
 
 def build_panel(plan, root=ROOT):
-    from beatfcn.model import features as FE
-    FE.set_halo_us(FE.resolve_halo_us(plan.get('halo_us')))
-    request_window = bool(plan.get('request_window'))
-    if plan.get('mert_features'):
-        from beatfcn.train.mert_panel import MertRequestPanel
-        return MertRequestPanel(root, plan['tape'], plan['mert_features'],
-                                request_window=request_window)
-    if request_window:
-        raise ValueError('request_window=True requires mert_features (MERT phrase windows)')
-    from beatfcn.train.local_request_panel import LocalRequestPanel
-    return LocalRequestPanel(root, plan['tape'], plan['features'])
+    """Build the same versioned panel the training/evaluation runner uses.
+
+    In particular, train-only mel normalization and the plan data contract must
+    not be skipped here: the control arms have to see the exact input layout of
+    the checkpoint being scored.
+    """
+    from beatfcn.train.training_panel import build_training_panel
+    return build_training_panel(root, plan)
 
 
 def main():

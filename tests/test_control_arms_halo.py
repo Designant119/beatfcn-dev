@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from beatfcn.train.event_density_drag_filter import RULE
+
 from beatfcn.model import features as FE
 from scripts.generate_control_arms import build_panel
 
@@ -16,11 +18,14 @@ class ControlArmsHaloTests(unittest.TestCase):
         calls = []
 
         class FakePanel:
+            manifest = dict(clock_contract='native-v1', drag_policy_id=RULE['id'])
+            records = []
+
             def __init__(self, *args, **kwargs):
                 calls.append((args, kwargs))
 
-        with patch('beatfcn.train.mert_panel.MertRequestPanel', FakePanel):
-            build_panel(dict(tape='tape.json', mert_features='features', **plan), root='repo')
+        with patch('beatfcn.train.training_panel.MertRequestPanel', FakePanel):
+            build_panel(dict(data_contract_version=2, tape='tape.json', mert_features='features', mel_normalization='none', **plan), root='repo')
         return calls[0]
 
     def test_control_arms_uses_plan_halo(self):
