@@ -96,11 +96,12 @@ class MertFeatureStore(WorkerCacheMixin):
             raise ValueError('halo_us must be a nonnegative multiple of 40 ms')
         halo_frames = halo // FRAME_US
         lo = max(0, int(start_us // FRAME_US) - halo_frames)
-        if self.request_window:
-            core_frames = -(-(int(end_us) - int(start_us)) // FRAME_US)
-        else:
-            core_frames = -(-FE.CORE_US // FRAME_US)
-        hi = min(frames, int(start_us // FRAME_US) + core_frames + halo_frames)
+        # Cover the whole right edge, not floor(start) + ceil(length): MERT frame
+        # centres are 15 ms after the 40 ms grid, so phrase boundaries from
+        # times_s are often unaligned and the old formula dropped the last
+        # 15 ms (up to 39 ms for arbitrary bounds) of local and mel features.
+        right_us = int(end_us) if self.request_window else int(start_us) + int(FE.CORE_US)
+        hi = min(frames, -(-(right_us + halo) // FRAME_US))
         if hi <= lo:
             raise ValueError('Empty local window')
         local = np.stack([l12[lo:hi], l23[lo:hi]]).astype(np.float32, copy=False)[:, :, None, :]
