@@ -27,6 +27,8 @@ def build_model(plan, saved):
 
 
 def build_panel(plan, root=ROOT):
+    from beatfcn.model import features as FE
+    FE.set_halo_us(FE.resolve_halo_us(plan.get('halo_us')))
     request_window = bool(plan.get('request_window'))
     if plan.get('mert_features'):
         from beatfcn.train.mert_panel import MertRequestPanel
