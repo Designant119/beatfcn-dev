@@ -132,12 +132,12 @@ def checkpoint_run(args):
     vocab = EventVocabulary(**saved.get('vocabulary', {}))
     model = FullEventModel(config, vocab).to(args.device)
     weights = getattr(args, 'weights', 'raw')
-    if weights == 'ema':
-        if not saved.get('ema'):
-            raise SystemExit('Checkpoint has no EMA state; use --weights raw')
-        model.load_state_dict(saved['ema']['model'], strict=True)
-    else:
-        model.load_state_dict(saved['model'], strict=True)
+    from beatfcn.train.exposure_loader import checkpoint_weights
+    try:
+        state = checkpoint_weights(saved, weights)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    model.load_state_dict(state, strict=True)
     updates = saved['updates']//int(plan.get('accum_steps', 1))
     del saved
     panel = build_training_panel(args.root, plan)
