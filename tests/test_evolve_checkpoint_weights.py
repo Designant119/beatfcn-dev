@@ -90,6 +90,24 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
                     b2.checkpoint_run(args)
                 self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in seen['model'].state_dict().items()))
 
+    def test_workflow_benchmark_checkpoint_model_loads_both_evolve_weight_choices(self):
+        from scripts import run_workflow_benchmark as wb
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint = root/'step-000012.pt'
+            torch.save(self.evolved, checkpoint)
+            plan = root/'plan.json'
+            plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={}, halo_us=None,
+                                            tape='tape.json', mel_normalization='none')))
+            for choice, expected in (('ema', self.ema), ('raw', self.raw)):
+                args = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
+                                       device='cpu', weights=choice)
+                with patch('beatfcn.train.training_panel.build_training_panel',
+                           return_value=SimpleNamespace(features=object())):
+                    model, _, identity, _, _ = wb.checkpoint_model(args)
+                self.assertEqual(identity['plan_sha256'], wb.sha_file(plan))
+                self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in model.state_dict().items()))
+
 
 if __name__ == '__main__':
     unittest.main()
