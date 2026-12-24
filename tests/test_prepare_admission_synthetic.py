@@ -262,6 +262,29 @@ class SyntheticProductionPlanTests(unittest.TestCase):
         self.assertEqual(prep.resolve_halo_range({}, 4*m, None, 8*m), (m, 8*m))
         self.assertIsNone(prep.resolve_halo_range({}, 4*m, 4*m, 4*m))
 
+    def test_explicit_null_base_halo_defaults_to_four_seconds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tape, features_root, scale = self._synthetic_stage_case(root)
+            base = json.loads((ROOT / 'plans' / 'base-plan-round5.json').read_text())
+            base['halo_us'] = None
+            base['halo_range_us'] = None
+            base_path = root / 'base-null-halo.json'
+            base_path.write_text(json.dumps(base))
+            plan_path = root / 'null-halo-plan.json'
+            prep.main([
+                '--tape', str(tape), '--mert-features', str(features_root),
+                '--scale-config', str(scale), '--name', 'null-halo',
+                '--optimizer-updates', '2', '--accum-steps', '4',
+                '--physical-microbatch', '1', '--base-plan', str(base_path),
+                '--exposure', str(root / 'exposure.json'), '--plan-output', str(plan_path),
+                '--validation-count', '1', '--autocast', 'fp16', '--warmup-updates', '1',
+                '--benchmark-every-updates', '0',
+            ])
+            plan = json.loads(plan_path.read_text())
+            self.assertEqual(plan['halo_us'], 4_000_000)
+            self.assertIsNone(plan['halo_range_us'])
+
     def test_prepare_direct_entry_rejects_limited_smoke_tape(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
