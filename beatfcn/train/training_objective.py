@@ -70,6 +70,11 @@ def onset_frame_targets(onsets_us, frame_times_s, request_start_us, *, onset_typ
     return dict(onset_targets=targets, onset_valid=valid)
 
 
+def onset_pos_weight_from_counts(positive, negative, *, max_pos_weight=100.):
+    """Per-channel positive-class weight from summed positive/negative target mass."""
+    return (negative / positive.clamp_min(1e-6)).clamp(1., max_pos_weight).detach()
+
+
 def onset_loss(aux, sequence, *, pos_weight=None, max_pos_weight=100.):
     """Positive-weighted soft BCE of the onset head, equal weight per request.
 
@@ -93,9 +98,9 @@ def onset_loss(aux, sequence, *, pos_weight=None, max_pos_weight=100.):
     if pos_weight is None:
         positive = (targets * weight).sum((0, 1))
         negative = ((1 - targets) * weight).sum((0, 1))
-        pos_weight = (negative / positive.clamp_min(1e-6)).clamp(1., max_pos_weight).detach()
+        pos_weight = onset_pos_weight_from_counts(positive, negative, max_pos_weight=max_pos_weight)
     else:
-        pos_weight = torch.as_tensor(float(pos_weight), device=logits.device)
+        pos_weight = torch.as_tensor(pos_weight, device=logits.device, dtype=logits.dtype)
     bce = pos_weight * targets * F.softplus(-logits) + (1 - targets) * F.softplus(logits)
     count = weight.sum((1, 2))
     per_request = (bce * weight).sum((1, 2)) / count.clamp_min(1)
@@ -129,7 +134,8 @@ def onset_presence_auc(aux, sequence, *, threshold=.5):
 
 
 def objective_terms(logits, sequence, *, type_weight=0., z_weight=0., first_token_weight=0.,
-                    onset_weight=0., onset_pos_weight=None, aux=None):
+                    onset_weight=0., onset_pos_weight=None, aux=None,
+                    type_ce_group_requests=None, type_ce_group_size=4):
     """All objective terms, each reported separately (raw and weighted).
 
     ``aux`` is the second value of ``model(inputs, sequence, return_aux=True)``.
@@ -145,7 +151,24 @@ def objective_terms(logits, sequence, *, type_weight=0., z_weight=0., first_toke
         reduction='none').view_as(valid)
     kind = valid & (sequence['fields'] == FIELDS.index('kind'))
     count = kind.sum(-1)
-    type_ce = ((ce*kind).sum(-1)/count.clamp_min(1)).sum()/(count > 0).sum().clamp_min(1)
+    per_request_type_ce = (ce*kind).sum(-1)/count.clamp_min(1)
+    if type_ce_group_requests is None:
+        type_ce = per_request_type_ce.sum()/(count > 0).sum().clamp_min(1)
+    else:
+        # A physical microbatch smaller than one exposure group contributes
+        # group_size/batch of each request's weight to the optimizer step.
+        # Normalize the sparse type term over the complete group so its
+        # gradient is independent of physical microbatch size.
+        group_size = int(type_ce_group_size)
+        if group_size < 1:
+            raise ValueError('type_ce_group_size must be positive')
+        batch = max(1, int(valid.shape[0]))
+        if torch.is_tensor(type_ce_group_requests):
+            group_requests = type_ce_group_requests.to(
+                device=per_request_type_ce.device, dtype=per_request_type_ce.dtype).clamp_min(1.)
+        else:
+            group_requests = max(1., float(type_ce_group_requests))
+        type_ce = per_request_type_ce.sum()*(group_size/batch)/group_requests
     z = legal.logsumexp(-1).square()
     count = valid.sum(-1)
     z_loss = ((z*valid).sum(-1)/count.clamp_min(1)).sum()/(count > 0).sum().clamp_min(1)
@@ -164,10 +187,22 @@ def objective_terms(logits, sequence, *, type_weight=0., z_weight=0., first_toke
         onset_bce=onset, onset_active=main.new_tensor(float(onset_active)), **weighted)
 
 
-def training_loss(logits, sequence, settings=None, aux=None):
-    if not settings:
+def training_loss(logits, sequence, settings=None, aux=None, *, type_ce_group_requests=None,
+                  onset_pos_weight=None):
+    overrides = {}
+    if type_ce_group_requests is not None:
+        overrides['type_ce_group_requests'] = type_ce_group_requests
+    if onset_pos_weight is not None:
+        overrides['onset_pos_weight'] = onset_pos_weight
+    if not settings and not overrides:
         return event_loss(logits, sequence)
-    return objective_terms(logits, sequence, aux=aux, **settings)['total']
+    kwargs = dict(settings or {})
+    if 'type_ce_group_requests' in kwargs and type_ce_group_requests is not None:
+        raise ValueError('type_ce_group_requests is set in both settings and arguments')
+    if 'onset_pos_weight' in kwargs and onset_pos_weight is not None:
+        raise ValueError('onset_pos_weight is set in both settings and arguments')
+    kwargs.update(overrides)
+    return objective_terms(logits, sequence, aux=aux, **kwargs)['total']
 
 
 def update_learning_rate(optimizer, completed_updates, total_updates, *, base_lr,
@@ -195,11 +230,15 @@ def gradient_norms(model):
     return {key: float(value.sqrt()) for key, value in groups.items()}
 
 
-def exposure_group_loss(logits, sequence, settings=None, group_size=4, aux=None):
+def exposure_group_loss(logits, sequence, settings=None, group_size=4, aux=None, *,
+                        type_ce_group_requests=None, onset_pos_weight=None):
     """Retain the original four-request auxiliary-loss normalization."""
     batch = logits.shape[0]
     if batch <= group_size:
-        return training_loss(logits, sequence, settings, aux)
+        return training_loss(logits, sequence, settings, aux,
+            type_ce_group_requests=type_ce_group_requests, onset_pos_weight=onset_pos_weight)
+    if type_ce_group_requests is not None or onset_pos_weight is not None:
+        raise ValueError('Group loss context applies only to one incomplete exposure-group batch')
     if batch % group_size:
         raise ValueError('Physical batch must contain complete exposure groups')
     def rows(mapping, start):
