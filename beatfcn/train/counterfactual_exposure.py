@@ -17,7 +17,9 @@ for classifier-free guidance); otherwise the curve is hidden with
 ``curve_probability`` and each control field independently with
 ``control_probability``.
 """
+import bisect
 from fractions import Fraction
+import hashlib
 import math
 
 import numpy as np
@@ -146,10 +148,59 @@ def normalize_mode_weights(mode_weights, modes):
     return dict(sorted(weights.items()))
 
 
-def _weighted_positions(train, mode_of, weights, seed, epoch):
+def phrase_condition_key(row, chart=None):
+    """Stable integer identity for the musical phrase owning one request row.
+
+    New tapes record phrase_start_us/phrase_end_us on every request; older phrase
+    tapes only carry chart['phrase_bounds'], so the owning phrase is derived from
+    those edges. Returns None when neither identity is available.
+    """
+    request = row.get('request') or {}
+    if 'phrase_start_us' in row and 'phrase_end_us' in row:
+        start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
+    elif chart is not None and chart.get('phrase_bounds') is not None:
+        duration = int(request.get('duration_us') or chart.get('duration_us') or 0)
+        if duration <= 0:
+            return None
+        bounds = chart.get('phrase_bounds') or ()
+        edges = [0, *sorted({int(b) for b in bounds if 0 < int(b) < duration}), duration]
+        req_start = int(request.get('start_us', 0))
+        index = max(0, min(len(edges) - 2, bisect.bisect_right(edges, req_start) - 1))
+        start, end = edges[index], edges[index + 1]
+    else:
+        return None
+    identity = f"{row.get('chart_id', '')}:{start}:{end}"
+    return int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16) & 0x7fffffff
+
+
+def phrase_key_map(records, indices, charts=()):
+    """request index -> shared phrase condition key (falls back to the index)."""
+    charts = list(charts or ())
+    out = {}
+    for raw_index in indices:
+        index = int(raw_index)
+        row = records[index]
+        chart_index = row.get('chart_index')
+        chart = (charts[chart_index] if isinstance(chart_index, int)
+                 and 0 <= chart_index < len(charts) else None)
+        key = phrase_condition_key(row, chart)
+        out[index] = index if key is None else int(key)
+    return out
+
+
+def _weighted_positions(train, mode_of, weights, seed, epoch, phrase_of=None):
     """Train positions for one epoch: each request appears floor(w) times plus
-    one more with probability frac(w), drawn per (request, epoch)."""
-    u = _rng(seed, _MODE_TAG, epoch).random(len(train))
+    one more with probability frac(w), drawn per (phrase group, epoch) so
+    sub-requests of one phrase stay synchronized."""
+    rng = _rng(seed, _MODE_TAG, epoch)
+    if phrase_of is None:
+        u = rng.random(len(train))
+    else:
+        group_position = {}
+        for request in train:
+            group_position.setdefault(int(phrase_of.get(request, request)), len(group_position))
+        groups = rng.random(len(group_position))
+        u = [groups[group_position[int(phrase_of.get(request, request))]] for request in train]
     positions = []
     for i, request in enumerate(train):
         w = weights[mode_of[request]]
@@ -160,7 +211,7 @@ def _weighted_positions(train, mode_of, weights, seed, epoch):
 
 def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=None,
                    requests_per_step=4, song_of=None, song_chunk=1, unconditional_native=True,
-                   mode_weights=None, mode_of=None):
+                   mode_weights=None, mode_of=None, phrase_of=None):
     """Exposure steps over ``train`` request indices, ``steps`` four-request groups.
 
     ``song_of`` (request index -> song key) with ``song_chunk`` > 1 keeps runs of
@@ -173,7 +224,11 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
     probability frac(w) (w < 1 subsamples). Treatment/dropout/edit draws then
     key on the request's occurrence count (recorded as ``occurrences``) so
     repeats get fresh, still stratified draws; the realized mix is recorded in
-    ``mode_mix``. With mode_weights=None the exposure is unchanged."""
+    ``mode_mix``. With mode_weights=None the exposure is unchanged.
+
+    ``phrase_of`` (request index -> phrase condition key, see ``phrase_key_map``)
+    makes sub-requests cut from one musical phrase share treatment, condition
+    dropout and edit seed instead of drawing independently."""
     train = [int(index) for index in train]
     if not train or len(set(train)) != len(train):
         raise ValueError('Train requests must be unique and nonempty')
@@ -197,7 +252,8 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
         if mode_weights is None:
             order = rng.permutation(len(train))
         else:
-            positions = _weighted_positions(train, mode_of, mode_weights, seed, epoch)
+            positions = _weighted_positions(train, mode_of, mode_weights, seed, epoch,
+                                            phrase_of=phrase_of)
             order = positions[rng.permutation(len(positions))]
         if song_of is not None and song_chunk > 1:
             order = _song_chunked(order, train, song_of, int(song_chunk), rng)
@@ -217,13 +273,15 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
         if mode_weights is not None:
             fields['occurrences'] = []
         for request, request_epoch in group:
+            request_key = (int(phrase_of.get(request, request))
+                           if phrase_of is not None else request)
             draw_key = request_epoch
             if mode_weights is not None:
                 draw_key = occurrence.get(request, 0)
                 occurrence[request] = draw_key + 1
                 fields['occurrences'].append(draw_key)
-            choice = mix[draw_treatment(mix, deck, seed, request, draw_key)]
-            unconditional, curve, specified = draw_condition_dropout(dropout, seed, request, draw_key)
+            choice = mix[draw_treatment(mix, deck, seed, request_key, draw_key)]
+            unconditional, curve, specified = draw_condition_dropout(dropout, seed, request_key, draw_key)
             # Density level is absent when neither the curve nor either density-bearing
             # control field (mean density, peak density) is specified. Individual
             # dropout can reach that state without all_probability firing; treat it
@@ -239,7 +297,7 @@ def build_exposure(train, *, steps, seed, mix=None, dropout=None, pool_identity=
             fields['epochs'].append(request_epoch)
             fields['rates'].append(choice['multiplier'])
             fields['treatments'].append(choice['name'])
-            fields['edit_seeds'].append(edit_seed(seed, request, draw_key))
+            fields['edit_seeds'].append(edit_seed(seed, request_key, draw_key))
             fields['unconditional'].append(unconditional)
             fields['curve_specified'].append(curve)
             fields['specified_condition_fields'].append(specified)

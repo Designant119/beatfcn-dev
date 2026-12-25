@@ -101,11 +101,13 @@ def main():
     if set(train) != set(tags):
         raise SystemExit(f'tags cover {len(tags)} requests, train has {len(train)}')
     steps = args.updates * int(plan['accum_steps'])
+    from beatfcn.train.counterfactual_exposure import phrase_key_map
     exposure = build_exposure(train, steps=steps, seed=args.seed, mix=original['treatment_mix'],
                               dropout=original['condition_dropout'], pool_identity=original['pool_identity'],
                               song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
                               unconditional_native=original.get('unconditional_native', False),
-                              mode_weights=WEIGHTS, mode_of=tags)
+                              mode_weights=WEIGHTS, mode_of=tags,
+                              phrase_of=phrase_key_map(records, train))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     exposure_path = args.out_dir / 'exposure.json'
     exposure_path.write_text(json.dumps(exposure, ensure_ascii=False, separators=(',', ':')) + '\n')

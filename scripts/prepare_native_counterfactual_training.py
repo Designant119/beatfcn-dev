@@ -24,7 +24,8 @@ from beatfcn.data_prep.tape import resolve_features_dir, resolve_tape
 from beatfcn.train.checkpoint_resume import validate_stage_parent
 from beatfcn.train.counterfactual_exposure import (DEFAULT_CONDITION_DROPOUT,
     DEFAULT_CURVE_CELL_US, DEFAULT_TREATMENT_MIX, FORMAT as EXPOSURE_FORMAT,
-    build_exposure, exposure_summary, normalize_dropout, normalize_mix, select_validation)
+    build_exposure, exposure_summary, normalize_dropout, normalize_mix, phrase_key_map,
+    select_validation)
 from beatfcn.train.training_panel import build_training_panel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -627,7 +628,9 @@ def main(argv=None):
     exposure = build_exposure(train, steps=steps, seed=seed, mix=mix, dropout=dropout,
                               pool_identity=pool, song_of={i: panel.records[i]['audio_sha256'] for i in train},
                               song_chunk=song_chunk, unconditional_native=args.unconditional_native,
-                              mode_weights=weights, mode_of={i: panel.records[i]['mode'] for i in train})
+                              mode_weights=weights, mode_of={i: panel.records[i]['mode'] for i in train},
+                              phrase_of=phrase_key_map(panel.records, train,
+                                                       getattr(panel, 'charts', ())))
     plan['mode_weights'] = exposure['mode_weights']
     plan['exposure_song_chunk'] = song_chunk
     summary = exposure_summary(exposure)
