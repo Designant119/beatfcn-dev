@@ -133,15 +133,30 @@ def freeze_continuation_panel(panel, *, windows=200, seed=20261102, tape_sha256=
                 meaning=MEANING)
 
 
-def validate_panel(panel, protocol):
+def validate_panel(panel, protocol, *, tape_sha256=None):
+    if (protocol.get('tape_sha256') and tape_sha256 is not None
+            and protocol['tape_sha256'] != tape_sha256):
+        raise ValueError('Frozen continuation panel belongs to a different tape')
     for window in protocol['windows']:
         row = panel.records[window['index']]
-        for key in ('chart_id', 'audio_sha256', 'mode', 'request'):
-            if row[key] != window[key]:
+        if row.get('split') != 'val':
+            raise ValueError('Continuation benchmark must use held-out validation windows')
+        for key in ('chart_id', 'audio_sha256', 'component', 'mode', 'request'):
+            if key in window and row[key] != window[key]:
                 raise ValueError('Frozen continuation window changed: '+key)
+        chart = panel.charts[row['chart_index']]
+        if (window.get('target_sha256') is not None
+                and chart.get('target_sha256') != window['target_sha256']):
+            raise ValueError('Frozen continuation target identity changed')
         donor = panel.records[window['foreign_index']]
         if donor['chart_id'] != window['foreign_chart_id'] or donor['mode'] != row['mode']:
             raise ValueError('Frozen foreign donor changed')
+        if (window.get('foreign_audio_sha256') is not None
+                and donor['audio_sha256'] != window['foreign_audio_sha256']):
+            raise ValueError('Frozen foreign donor audio changed')
+        if (window.get('foreign_start_us') is not None
+                and donor['request']['start_us'] != window['foreign_start_us']):
+            raise ValueError('Frozen foreign donor clock changed')
 
 
 # ------------------------------------------------------------- teacher forced
@@ -196,9 +211,10 @@ def _prepare(panel, window, vocab, conditions, cell_us):
     return request, targets, sequence, variants, info
 
 
-def run_continuation_teacher(model, panel, protocol, *, device, batch_size=8, deadline=None):
+def run_continuation_teacher(model, panel, protocol, *, device, batch_size=8, deadline=None,
+                             tape_sha256=None):
     """Per-window per-condition CE records plus the comparison summary (no grad)."""
-    validate_panel(panel, protocol)
+    validate_panel(panel, protocol, tape_sha256=tape_sha256)
     device = torch.device(device)
     vocab = getattr(model, 'vocab', None)
     conditions = protocol.get('conditions', CONDITIONS)

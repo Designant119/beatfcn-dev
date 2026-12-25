@@ -108,6 +108,33 @@ class TeacherPanelTest(unittest.TestCase):
                 if condition == 'infill16':
                     self.assertEqual(sources[1].regions, ((request.end_us, request.end_us + cb.SUFFIX_US),))
 
+    def test_protocol_validation_rejects_nonheldout_stale_donor_and_other_tape(self):
+        import copy
+        panel = Panel()
+        protocol = cb.freeze_continuation_panel(panel, windows=6, seed=2, tape_sha256='a' * 64)
+        with self.assertRaisesRegex(ValueError, 'different tape'):
+            cb.validate_panel(panel, protocol, tape_sha256='b' * 64)
+        cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+        w = protocol['windows'][0]
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['foreign_audio_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'donor audio'):
+            cb.validate_panel(panel, bad)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['foreign_start_us'] += 1
+        with self.assertRaisesRegex(ValueError, 'donor clock'):
+            cb.validate_panel(panel, bad)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['component'] = 'wrong'
+        with self.assertRaisesRegex(ValueError, 'window changed'):
+            cb.validate_panel(panel, bad)
+        panel.records[w['index']]['split'] = 'train'
+        try:
+            with self.assertRaisesRegex(ValueError, 'held-out'):
+                cb.validate_panel(panel, protocol)
+        finally:
+            panel.records[w['index']]['split'] = 'val'
+
     def test_teacher_run_and_none_equals_blank_reference(self):
         from beatfcn.train.audio_dependence import base_inputs
         panel = Panel()
