@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from beatfcn.audio.mert2 import REVISION
 from beatfcn.data_prep.tape import manifest_row_admitted
 from beatfcn.events.canonical import Event, LaneLoc
 from beatfcn.train.data import selected_for_training
@@ -41,9 +42,16 @@ class PortableTapePanelTests(unittest.TestCase):
             np.save(features / 'L12.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
             np.save(features / 'L23.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
             np.save(features / 'times_s.npy', (np.arange(frames) * 960 + 360) / 24000)
+            np.save(features / 'intervals_s.npy', np.stack(
+                (np.arange(frames) * 0.04, (np.arange(frames) + 1) * 0.04), axis=-1))
             np.save(features / 'mel10_complete.npy', rng.normal(size=(frames * 4, 128)).astype(np.float16))
-            (features / 'receipt.json').write_text(json.dumps(dict(complete=True,
-                metadata=dict(real_samples=samples))))
+            import hashlib
+            files = {name: dict(bytes=(features / name).stat().st_size,
+                                sha256=hashlib.sha256((features / name).read_bytes()).hexdigest())
+                     for name in ('L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy')}
+            (features / 'receipt.json').write_text(json.dumps(dict(complete=True, audio_sha256=audio,
+                decoded_samples=samples, frames=frames,
+                metadata=dict(real_samples=samples, revision=REVISION), files=files)))
             events = [Event('tap', 8_100_000, 8_100_000, 'tap', LaneLoc(0))]
             rows, tokens, targets = requests_for_chart(events, 'mania_4k', 18_000_000, 'train')
             np.save(tape_dir / 'tokens.npy', tokens)

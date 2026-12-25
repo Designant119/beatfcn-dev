@@ -492,7 +492,7 @@ def prepare_features(audio_path, audio_sha, features_dir, args, *, extractor=Non
     from beatfcn.train.full_database import existing_feature_receipt
     folder = Path(features_dir)/'features'/audio_sha
     if (folder/'receipt.json').is_file():
-        receipt = existing_feature_receipt(folder, SimpleNamespace(revision=REVISION))  # revision + file sha256
+        receipt = existing_feature_receipt(folder, SimpleNamespace(revision=REVISION), audio_sha256=audio_sha)
         backend = str((receipt.get('draft_song') or {}).get('extractor', {}).get('backend', receipt.get('backend')))
         if receipt.get('complete') is not True or receipt.get('audio_sha256') != audio_sha:
             raise SystemExit(f'{folder}: incomplete feature receipt or a different audio')

@@ -41,6 +41,26 @@ class FullDatabaseFeatureTests(unittest.TestCase):
             self.assertEqual(prior['files'], receipt['files'])
             self.assertTrue((root / 'out' / 'features' / ('a' * 64) / 'receipt.json').exists())
 
+    def test_incomplete_or_wrong_audio_receipt_is_rejected(self):
+        wave = np.zeros(960, dtype=np.float32)
+        encoder = self.Encoder()
+        features, mel, expected = feature_payloads(wave, encoder)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary);original=root/'original.npy';original.write_bytes(b'original')
+            folder = root / 'out' / 'features' / ('c' * 64)
+            commit_feature('c' * 64, original, root / 'out',
+                root / 'tmp', features, mel, expected)
+            path = folder / 'receipt.json'
+            receipt = json.loads(path.read_text())
+            receipt['complete'] = False
+            path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'receipt identity or closure'):
+                existing_feature_receipt(folder, encoder, audio_sha256='c' * 64)
+            receipt['complete'] = True
+            path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'receipt identity or closure'):
+                existing_feature_receipt(folder, encoder, audio_sha256='d' * 64)
+
     def test_changed_committed_feature_is_rejected(self):
         wave = np.zeros(960, dtype=np.float32)
         encoder = self.Encoder()

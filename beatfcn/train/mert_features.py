@@ -11,8 +11,10 @@ from pathlib import Path
 
 import numpy as np
 
-from beatfcn.audio.mert2 import CELL_SAMPLES, SR
+from beatfcn.audio.mert2 import CELL_SAMPLES, REVISION, SR
 from beatfcn.train.worker_cache import WorkerCacheMixin
+
+MERT_FEATURE_FILES = {'L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy'}
 
 
 FRAME_US = 40_000
@@ -42,7 +44,30 @@ class MertFeatureStore(WorkerCacheMixin):
         receipt = json.loads((folder / 'receipt.json').read_text())
         if receipt.get('complete') is not True:
             raise ValueError('MERT receipt is incomplete: ' + audio)
-        samples = int(receipt['metadata']['real_samples'])
+        if receipt.get('audio_sha256') != audio:
+            raise ValueError('MERT receipt audio identity differs: ' + audio)
+        metadata = receipt.get('metadata') or {}
+        if metadata.get('revision') != REVISION:
+            raise ValueError('MERT receipt revision differs: ' + audio)
+        samples = metadata.get('real_samples')
+        if type(samples) is not int or samples <= 0:
+            raise ValueError('MERT receipt lacks positive real_samples: ' + audio)
+        decoded = receipt.get('decoded_samples')
+        if decoded is not None and decoded != samples:
+            raise ValueError('MERT receipt real_samples/decoded_samples differ: ' + audio)
+        frames = (samples + CELL_SAMPLES - 1) // CELL_SAMPLES
+        if receipt.get('frames') is not None and receipt.get('frames') != frames:
+            raise ValueError('MERT receipt frame count differs: ' + audio)
+        files = receipt.get('files')
+        if not isinstance(files, dict) or set(files) != MERT_FEATURE_FILES:
+            raise ValueError('MERT receipt file closure differs: ' + audio)
+        for name in sorted(MERT_FEATURE_FILES):
+            info = files.get(name)
+            path = folder / name
+            if (not isinstance(info, dict) or not path.is_file()
+                    or path.stat().st_size != info.get('bytes')
+                    or not info.get('sha256')):
+                raise ValueError('MERT receipt file hash/closure mismatch: ' + audio + '/' + name)
         self.records[audio] = dict(duration_us=samples * 1_000_000 // SR, real_samples=samples)
         return self.records[audio]
 
@@ -55,6 +80,8 @@ class MertFeatureStore(WorkerCacheMixin):
         mel = np.load(folder / 'mel10_complete.npy', mmap_mode='r', allow_pickle=False)
         if l12.shape != l23.shape or l12.ndim != 2 or l12.shape[1] != 1024:
             raise ValueError('MERT retained-layer shape changed: ' + audio)
+        if l12.dtype != np.float16 or l23.dtype != np.float16 or mel.dtype != np.float16:
+            raise ValueError('MERT retained-layer dtype changed: ' + audio)
         frames = (self.records[audio]['real_samples']+CELL_SAMPLES-1)//CELL_SAMPLES
         if (len(l12) != frames or times.shape != (frames,) or not np.isfinite(times).all()
                 or (np.diff(times) <= 0).any() or mel.shape != (frames*4, 128)):
@@ -78,6 +105,8 @@ class MertFeatureStore(WorkerCacheMixin):
             cells[first:first+count] = block.reshape(count, step, -1).mean(axis=1)
         if frames % step:
             cells[-1] = np.asarray(l23[frames//step*step:], np.float32).mean(axis=0)
+        if not np.isfinite(cells).all():
+            raise ValueError('Nonfinite MERT song summary: ' + audio)
         return cells
 
     def window(self, audio, start_us, end_us, *, halo_us=None):
@@ -112,6 +141,8 @@ class MertFeatureStore(WorkerCacheMixin):
         samples = record['real_samples']
         mel_valid = indices*240 < samples
         mel_times = (indices*240+np.minimum((indices+1)*240, samples))/(2*SR)-start_us/1e6
+        if not np.isfinite(local).all() or not np.isfinite(mel_values).all():
+            raise ValueError('Nonfinite MERT/mel window values: ' + audio)
         summary = self._summary(audio)
         step = SUMMARY_US//FRAME_US
         summary_times = np.asarray([times[i:i+step].mean() for i in range(0, len(times), step)])-start_us/1e6

@@ -171,17 +171,33 @@ def locate_audio(audio_sha, candidates, root, temporary_root):
     raise FileNotFoundError('No original audio bytes match ' + audio_sha)
 
 
-def existing_feature_receipt(folder, encoder):
-    """Validate a previously committed feature folder without rewriting it."""
+def existing_feature_receipt(folder, encoder, *, audio_sha256=None):
+    """Validate a previously committed feature folder without rewriting it.
+
+    Applies the same full contract as ``contract.verify_feature_folder``:
+    complete receipt, exact audio identity/revision, file closure and hashes,
+    shapes, dtypes, finiteness and physical clocks. Returns None only when no
+    receipt exists.
+    """
+    folder = Path(folder)
     receipt = folder / 'receipt.json'
     if not receipt.exists():
         return None
     value = json.loads(receipt.read_text())
-    if value['metadata']['revision'] != encoder.revision:
-        raise ValueError('Committed MERT revision differs')
-    for name, info in value['files'].items():
-        if digest(folder / name) != info['sha256']:
-            raise ValueError('Committed feature changed')
+    decoded = value.get('decoded_samples')
+    if type(decoded) is not int or decoded <= 0:
+        raise ValueError('Committed feature receipt lacks a positive decoded_samples clock')
+    if audio_sha256 is None:
+        audio_sha256 = folder.name
+    from beatfcn.data_prep.contract import verify_feature_folder
+    try:
+        verify_feature_folder(folder,
+            dict(audio_sha256=audio_sha256, expected_mel_frames=4 * (decoded // 960)),
+            encoder.revision)
+    except ValueError as exc:
+        if 'content differs' in str(exc):
+            raise ValueError('Committed feature changed: ' + str(exc)) from None
+        raise
     return value
 
 
@@ -239,7 +255,7 @@ def prepare_audio(source, root, output_root, temporary_root, encoder):
     """Called on a GPU worker. Frozen encoding, zero optimizer updates."""
     audio = source['audio_sha256']
     folder = Path(output_root) / 'features' / audio
-    prior = existing_feature_receipt(folder, encoder)
+    prior = existing_feature_receipt(folder, encoder, audio_sha256=audio)
     if prior is not None:
         return prior
     started = time.monotonic()
