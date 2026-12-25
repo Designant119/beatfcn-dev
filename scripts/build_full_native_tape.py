@@ -18,7 +18,7 @@ import numpy as np
 from beatfcn.audio.mert2 import SR
 from beatfcn.data_prep.tape import manifest_row_admitted
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
-from beatfcn.train.same_onset_filter import RULE
+from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {index: name for index, name in enumerate(TYPES)}
@@ -50,8 +50,10 @@ def source_signature(folder, receipt, *, features_receipt_sha256, request_core_u
                          % (rule_id, RULE['id']))
     filtered = Path(folder) / 'filtered.npy'
     actual = sha(filtered)
-    recorded = receipt.get('files', {}).get('filtered.npy', {}).get('sha256')
-    if recorded is not None and recorded != actual:
+    recorded = (receipt.get('files') or {}).get('filtered.npy', {}).get('sha256')
+    if not recorded:
+        raise ValueError('target receipt lacks a filtered.npy sha256; refusing to trust it')
+    if recorded != actual:
         raise ValueError('filtered.npy changed from its source receipt')
     return dict(build_contract=BUILD_CONTRACT_VERSION,
         canonical_sha256=receipt.get('canonical_sha256'),
@@ -67,6 +69,12 @@ def chart_events(path, mode):
     values = np.load(path, allow_pickle=False)
     if values.ndim != 2 or values.shape[1] != 4:
         raise ValueError('filtered target must be [N,4]')
+    if len(values):
+        removed, overflow = cap_same_onset_mask(values[:, 0], values[:, 2],
+            max_events=RULE['max_events_per_onset'])
+        if removed.any():
+            raise ValueError('filtered target violates same-onset keep4 rule: '
+                             f'{int(removed.sum())} objects removed at {len(overflow)} overfull onsets')
     return [Event(f'e{index}', int(onset), int(end), NAMES[int(kind)],
                   LineLoc('rhythm', 'above', 0.) if mode != 'mania_4k' else LaneLoc(int(lane)))
             for index, (onset, end, kind, lane) in enumerate(values)]

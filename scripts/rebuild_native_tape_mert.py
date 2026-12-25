@@ -12,7 +12,7 @@ import numpy as np
 from beatfcn.audio.mert2 import SR
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES
 from beatfcn.model.full_event_codec import EventVocabulary
-from beatfcn.train.same_onset_filter import RULE
+from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 from scripts.prepare_local_request_tape import requests_for_chart
 
 NAMES = {i: name for i, name in enumerate(TYPES)}
@@ -29,10 +29,19 @@ def duration(features_dir, audio):
 
 def events_from(path, mode):
     with np.load(path, allow_pickle=False) as archive:
-        return [Event(f'e{i}', int(on), int(end), NAMES[int(kind)],
-                      LaneLoc(int(lane)) if mode == 'mania_4k' else LineLoc('rhythm', 'above', 0.))
-                for i, (on, end, kind, lane) in enumerate(zip(
-                    archive['onset_us'], archive['end_us'], archive['kind'], archive['lane']))]
+        onsets = archive['onset_us']
+        ends = archive['end_us']
+        kinds = archive['kind']
+        lanes = archive['lane']
+    if len(onsets):
+        removed, overflow = cap_same_onset_mask(onsets, kinds,
+            max_events=RULE['max_events_per_onset'])
+        if removed.any():
+            raise ValueError('source target violates same-onset keep4 rule: '
+                             f'{int(removed.sum())} objects removed at {len(overflow)} overfull onsets')
+    return [Event(f'e{i}', int(on), int(end), NAMES[int(kind)],
+                  LaneLoc(int(lane)) if mode == 'mania_4k' else LineLoc('rhythm', 'above', 0.))
+            for i, (on, end, kind, lane) in enumerate(zip(onsets, ends, kinds, lanes))]
 
 
 def main():
@@ -97,7 +106,9 @@ def main():
                 if not raw_target.is_file():
                     raise FileNotFoundError(f'target file missing: {raw_target}')
                 expected_target_sha = chart.get('target_sha256')
-                if expected_target_sha and sha(raw_target) != expected_target_sha:
+                if not expected_target_sha:
+                    raise ValueError('source chart lacks target_sha256: ' + str(raw_target))
+                if sha(raw_target) != expected_target_sha:
                     raise ValueError('source target changed from its tape sha256: ' + str(raw_target))
                 events = events_from(str(raw_target), chart['mode'])
                 bounds = ()
