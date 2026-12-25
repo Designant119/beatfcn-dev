@@ -17,12 +17,14 @@ import numpy as np
 import torch
 
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
+from beatfcn.model.full_event_codec import FIELDS
 from beatfcn.model.local_song_rollout import generate_complete_songs
 from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
 from beatfcn.train.density_curve import grid_density_curve
 from beatfcn.train.local_panel import collate
-from beatfcn.train.training_objective import training_loss, exposure_group_loss, update_learning_rate, gradient_norms
+from beatfcn.train.training_objective import (training_loss, exposure_group_loss, update_learning_rate,
+    gradient_norms, onset_pos_weight_from_counts)
 from beatfcn.train.exposure_loader import (make_vocabulary, is_default_vocabulary, request_sequence, onset_supervision,
     plan_loader_settings)
 from beatfcn.train.counterfactual_exposure import FORMAT as COUNTERFACTUAL_FORMAT
@@ -46,6 +48,42 @@ def write_json(path, value):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)+'\n')
     tmp.replace(path)
+
+
+def microbatch_group_context(prepared, plan, onset_settings):
+    """Normalization context for a microbatch smaller than its 4-request group.
+
+    The runner processes all microbatches of one 4-request exposure group in
+    one update iteration; the group's active-kind request count and onset
+    positive/negative mass are computed here once and passed to each micro
+    loss so sparse auxiliary terms stay independent of physical microbatch
+    size.
+    """
+    loss = plan.get('loss') or {}
+    if not loss:
+        return None, None
+    kind_index = FIELDS.index('kind')
+    total_kind_requests = 0
+    want_onset = (onset_settings is not None and float(loss.get('onset_weight', 0.)) > 0
+                  and loss.get('onset_pos_weight') is None)
+    positive = negative = None
+    for ids, cpu_inputs, cpu_sequence in prepared:
+        fields = cpu_sequence.get('fields') if cpu_sequence is not None else None
+        if fields is not None:
+            valid = cpu_sequence['valid'].bool()
+            total_kind_requests += int(((fields == kind_index) & valid).sum(-1).gt(0).sum())
+        if want_onset and 'onset_targets' in cpu_sequence and 'onset_valid' in cpu_sequence:
+            targets = cpu_sequence['onset_targets'].float()
+            if targets.ndim == 2:
+                targets = targets[..., None]
+            weight = cpu_sequence['onset_valid'].bool().unsqueeze(-1).float()
+            p = (targets * weight).sum((0, 1))
+            n = ((1 - targets) * weight).sum((0, 1))
+            positive = p if positive is None else positive + p
+            negative = n if negative is None else negative + n
+    pos_weight = (onset_pos_weight_from_counts(positive, negative)
+                  if want_onset and positive is not None else None)
+    return max(total_kind_requests, 1), pos_weight
 
 
 def portable_path(path):
@@ -386,7 +424,8 @@ def run(plan_path, resume=False, yield_after=None):
     if plan.get('cuda_graph') and device == 'cuda':
         from beatfcn.train.cuda_graph import GraphStep
         graph_step = GraphStep(model, optimizer, autocast_dtype=autocast_dtype,
-            warmup=int(plan.get('cuda_graph_warmup', 3)), loss_settings=plan.get('loss'))
+            warmup=int(plan.get('cuda_graph_warmup', 3)), loss_settings=plan.get('loss'),
+            type_ce_group=microbatch < 4 and bool(plan.get('loss')))
     accum_steps = int(plan.get('accum_steps', 1))
     if accum_steps < 1 or len(exposure['steps']) % accum_steps:
         raise ValueError('Training exposure must end at a complete optimizer update')
@@ -811,17 +850,21 @@ def run(plan_path, resume=False, yield_after=None):
                 prepared.append((ids, inp, sequence))
             return prepared
 
-        def objective(inp, sequence):
+        def objective(inp, sequence, *, type_ce_group_requests=None, onset_pos_weight=None):
             if onset_settings is not None:
                 logits, aux = model(inp, sequence, return_aux=True)
-                return exposure_group_loss(logits, sequence, plan.get('loss'), aux=aux)
-            return exposure_group_loss(model(inp, sequence), sequence, plan.get('loss'))
+                return exposure_group_loss(logits, sequence, plan.get('loss'), aux=aux,
+                    type_ce_group_requests=type_ce_group_requests,
+                    onset_pos_weight=onset_pos_weight)
+            return exposure_group_loss(model(inp, sequence), sequence, plan.get('loss'),
+                type_ce_group_requests=type_ce_group_requests,
+                onset_pos_weight=onset_pos_weight)
 
-        def forward_loss(inp, sequence):
+        def forward_loss(inp, sequence, **context):
             if autocast_dtype is not None and torch.device(device).type == 'cuda':
                 with torch.autocast('cuda', dtype=autocast_dtype):
-                    return objective(inp, sequence)
-            return objective(inp, sequence)
+                    return objective(inp, sequence, **context)
+            return objective(inp, sequence, **context)
 
         if plan.get('compile_loss'):
             if device != 'cuda' or graph_step is not None or plan.get('compile'):
@@ -885,6 +928,11 @@ def run(plan_path, resume=False, yield_after=None):
             for bucket in sorted(chosen):
                 update_index, update = chosen[bucket]
                 prepared = prepare_step(update)
+                group_type_requests = None
+                if microbatch < 4:
+                    group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+                if group_type_requests is not None:
+                    graph_step.set_type_group(group_type_requests)
                 for ids, cpu_inputs, cpu_sequence in prepared:
                     inp, sequence = to_device(cpu_inputs, cpu_sequence)
                     graph_step.capture(inp, sequence)
@@ -929,6 +977,10 @@ def run(plan_path, resume=False, yield_after=None):
                 step = update['effective_update']
                 if step != report['updates']+exposure_stride:
                     raise ValueError('Exposure updates are discontinuous')
+                group_type_requests = group_onset_pos_weight = None
+                if microbatch < 4:
+                    group_type_requests, group_onset_pos_weight = microbatch_group_context(
+                        prepared, plan, onset_settings)
                 if accum_count == 0:
                     if schedule_settings:
                         report['learning_rate'] = update_learning_rate(optimizer,
@@ -978,6 +1030,8 @@ def run(plan_path, resume=False, yield_after=None):
                         event_start.record()
                     if graph_step is not None:
                         graph_step.set_scale(scale)
+                        if group_type_requests is not None:
+                            graph_step.set_type_group(group_type_requests)
                         graph_loss = graph_step.run(inp, sequence, weight,
                             allow_capture=False)
                         if graph_loss is not None:
@@ -990,7 +1044,9 @@ def run(plan_path, resume=False, yield_after=None):
                             torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
                         micro_profiler.start()
                     if graph_loss is None:
-                        main_loss = forward_loss(inp, sequence)
+                        main_loss = forward_loss(inp, sequence,
+                            type_ce_group_requests=group_type_requests,
+                            onset_pos_weight=group_onset_pos_weight)
                         if contrast_settings:
                             intensity = inp.get('intensity')
                             if intensity is None:
@@ -1002,7 +1058,9 @@ def run(plan_path, resume=False, yield_after=None):
                                 shuffled = intensity.flip(1)
                             contrast_inp = dict(inp)
                             contrast_inp['intensity'] = shuffled
-                            shuffled_loss = forward_loss(contrast_inp, sequence)
+                            shuffled_loss = forward_loss(contrast_inp, sequence,
+                                type_ce_group_requests=group_type_requests,
+                                onset_pos_weight=group_onset_pos_weight)
                             margin = float(contrast_settings.get('margin', 0.))
                             contrast = torch.relu(margin + main_loss - shuffled_loss)
                             main_loss = main_loss + float(contrast_settings.get('weight', 1.))*contrast
