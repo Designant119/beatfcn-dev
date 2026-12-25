@@ -90,6 +90,34 @@ def checkpoint_number(path):
         return -1
 
 
+MIN_FULL_CHECKPOINT_KEEP = 3
+
+
+def retained_checkpoint_count(plan):
+    """Keep enough full checkpoints to roll back after a late collapse.
+
+    ``0``/missing retains the historical keep-all behavior. Any positive plan
+    value gets a floor of three so an older plan saying ``1`` cannot overwrite
+    the last healthy weights before anyone notices the run going bad.
+    """
+    keep = int(plan.get('checkpoint_keep', 0))
+    return max(keep, MIN_FULL_CHECKPOINT_KEEP) if keep > 0 else 0
+
+
+def record_optimizer_update_health(report, step, finite):
+    """Make AMP-skipped optimizer steps visible instead of only counting them."""
+    report['last_optimizer_update_skipped'] = not finite
+    if finite:
+        report['consecutive_skipped_optimizer_updates'] = 0
+        return
+    report['skipped_optimizer_updates'] = report.get('skipped_optimizer_updates', 0) + 1
+    report['consecutive_skipped_optimizer_updates'] = (
+        report.get('consecutive_skipped_optimizer_updates', 0) + 1)
+    steps = report.setdefault('skipped_optimizer_update_steps', [])
+    steps.append(int(step))
+    del steps[:-50]
+
+
 def resume_loader_start(report):
     """Exposure position of the last full checkpoint named by a report.
 
@@ -642,7 +670,7 @@ def run(plan_path, resume=False, yield_after=None):
         # otherwise a crash between prune and the caller's save leaves the
         # report pointing at a deleted file.
         save('checkpoint')
-        keep = int(plan.get('checkpoint_keep', 0))
+        keep = retained_checkpoint_count(plan)
         if keep > 0:
             saved_files = sorted(path.parent.glob('step-*.pt'),
                                  key=lambda item: (checkpoint_number(item), item.name))
@@ -1004,8 +1032,7 @@ def run(plan_path, resume=False, yield_after=None):
                         optimizer.step()
                     if ema is not None and finite:
                         ema.update()
-                    if not finite:
-                        report['skipped_optimizer_updates'] = report.get('skipped_optimizer_updates', 0)+1
+                    record_optimizer_update_health(report, step, finite)
                     accum_count = 0
                     report['optimizer_updates'] = report.get('optimizer_updates', 0)+1
                     count = max(loss_batches, 1)
