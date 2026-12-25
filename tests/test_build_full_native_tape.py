@@ -22,8 +22,11 @@ def chart(root, features, name, audio, split, mode='phira', chart_id=None):
     onsets = np.arange(0, 9_000_000, 250_000, dtype=np.int64)
     values = np.stack([onsets, onsets, np.zeros_like(onsets), np.full_like(onsets, -1 if mode == 'phira' else 0)], 1)
     np.save(folder/'filtered.npy', values)
+    files = {'filtered.npy': dict(bytes=(folder/'filtered.npy').stat().st_size,
+                                  sha256=hashlib.sha256((folder/'filtered.npy').read_bytes()).hexdigest())}
     (folder/'receipt.json').write_text(json.dumps(dict(chart_id=chart_id or f'phira:{name}', audio_sha256=audio,
-        split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio, rule=RULE)))
+        split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio, rule=RULE,
+        files=files)))
     (features/audio).mkdir(exist_ok=True)
     (features/audio/'receipt.json').write_text(json.dumps(dict(metadata=dict(real_samples=10*SR))))
 
