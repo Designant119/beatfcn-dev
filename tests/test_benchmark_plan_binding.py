@@ -92,6 +92,18 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             self.assertEqual(seen['checkpoint']['weights'], 'ema')
             self.assertEqual(seen['plan_sha256'], plan_sha)
 
+    def test_workflow_benchmark_binds_tape_to_plan_tape(self):
+        from scripts.run_workflow_benchmark import validate_tape_binding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root / 'tape.json'; tape.write_text('{"tape": 1}')
+            digest = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            plan = dict(tape='tape.json', inputs_sha256={'tape.json': digest})
+            self.assertEqual(validate_tape_binding(root, 'tape.json', plan), digest)
+            other = root / 'other.json'; other.write_text('{"tape": 2}')
+            with self.assertRaises(SystemExit):
+                validate_tape_binding(root, 'other.json', plan)
+
     def test_workflow_resume_identity_includes_weights(self):
         from scripts.run_workflow_benchmark import resume_identity_matches
         identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='ema')
