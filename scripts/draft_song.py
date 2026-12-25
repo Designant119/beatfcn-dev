@@ -220,18 +220,21 @@ def load_model(path, device, weights='auto'):
     provenance = saved.get('provenance') if exported else None
     declared = (provenance or {}).get('mel_normalization') if exported else None
     saved_window_mode = ((provenance or {}).get('window_mode') if exported
-                         else (saved.get('progress') or {}).get('window_mode'))
+                         else saved.get('window_mode', (saved.get('progress') or {}).get('window_mode')))
     saved_plan_sha = ((provenance or {}).get('plan_sha256') if exported
-                      else saved.get('plan_sha256'))
+                      else saved.get('plan_sha256') or saved.get('base_plan_sha256'))
     saved_halo = ((provenance or {}).get('halo_us') if exported
-                  else (saved.get('progress') or {}).get('halo_us'))
+                  else saved.get('halo_us', (saved.get('progress') or {}).get('halo_us')))
+    evolved_metadata = bool(evolved and (
+        saved.get('window_mode') is not None or saved.get('halo_us') is not None
+        or saved.get('base_plan_sha256') is not None))
     identity = dict(path=str(path), sha256=wb.sha_file(path), bytes=path.stat().st_size,
                     kind='exported' if exported else 'training_checkpoint', schema=saved.get('schema'),
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
                     window_mode=saved_window_mode or 'legacy',
                     halo_us=4_000_000 if saved_halo is None else int(saved_halo),
                     updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
-                    vocabulary=vocabulary)
+                    vocabulary=vocabulary, evolve_metadata=evolved_metadata)
     del saved, state
     return model, identity, declared
 
@@ -259,6 +262,17 @@ def validate_plan_identity(identity, plan_path, plan):
         if int(identity['halo_us']) != plan_halo:
             raise SystemExit(f'--plan halo_us={plan_halo} disagrees with the model halo_us={identity["halo_us"]}')
     return plan_sha
+
+
+def reconcile_plan_identity(identity, plan_path, plan):
+    """Bind an old evolve checkpoint's missing window metadata to the supplied plan."""
+    if (identity.get('schema') == 'beatfcn.evolve-checkpoint.v1'
+            and not identity.get('evolve_metadata')):
+        plan_sha = wb.sha_file(Path(plan_path))
+        identity = dict(identity, plan_sha256=plan_sha,
+            window_mode='request' if plan.get('request_window') is True else 'legacy',
+            halo_us=runtime_halo_us(plan, {}))
+    return validate_plan_identity(identity, plan_path, plan), identity
 
 
 def resolve_mel_normalization(declared, *, mel_stats=None, root=ROOT):
@@ -926,7 +940,7 @@ def run(args, *, extractor=None, decoder=None):
                              '(timing-only extraction); use --consensus 1 (the editor default)')
         plan = json.loads(Path(args.plan).read_text()) if args.plan else {}
         if plan:
-            plan_sha = validate_plan_identity(model_identity, args.plan, plan)
+            plan_sha, model_identity = reconcile_plan_identity(model_identity, args.plan, plan)
             if declared is not None and plan.get('mel_normalization') not in (None, declared):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
