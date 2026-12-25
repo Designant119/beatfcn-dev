@@ -86,8 +86,74 @@ def make_validation_batch(panel, plan, device):
     return batch
 
 
+def validation_enrichment(panel, plan, root=None):
+    """Deterministic plan condition inputs for held-out validation.
+
+    Matches the training input contract for charter_timing/history_context/
+    alternative_context without dropout draws; returns None when off.
+    """
+    config = plan.get('config') or {}
+    timing = None
+    if plan.get('charter_timing') and config.get('beat_features'):
+        from beatfcn.train.charter_timing import ChartTimingTable, normalize_charter_timing
+        timing = ChartTimingTable.from_settings(normalize_charter_timing(plan['charter_timing']), root=root)
+    history = None
+    if plan.get('history_context'):
+        from beatfcn.train.history_context import normalize_history_context
+        history = normalize_history_context(plan['history_context'])
+    alternative = None
+    siblings = None
+    if plan.get('alternative_context'):
+        from beatfcn.train.alternative_context import SiblingIndex, normalize_alternative_context
+        alternative = normalize_alternative_context(plan['alternative_context'])
+        siblings = SiblingIndex(panel, split='val')
+    if timing is None and history is None and alternative is None:
+        return None
+    seed = int(plan.get('seed', 0))
+
+    def enrich(index, row, inputs):
+        record = panel.records[index]
+        request = event_request(record['request'])
+        history_sources = ()
+        if history is not None:
+            from beatfcn.train.history_context import (chart_arrays, draw_history,
+                history_sources as build_history)
+            draw = draw_history(history, seed, index, 0)
+            draw['applied'] = True
+            history_sources, _ = build_history(chart_arrays(panel, record['chart_index']), request,
+                draw, history, chart_id=record.get('chart_id', str(record['chart_index'])),
+                audio_sha256=record['audio_sha256'])
+        alternative_sources = ()
+        if alternative is not None:
+            from beatfcn.train.alternative_context import alternative_source, draw_alternative
+            draw = draw_alternative(alternative, seed, index, 0)
+            draw['applied'] = True
+            source, _ = alternative_source(siblings, request, record, draw, alternative)
+            alternative_sources = (source,) if source is not None else ()
+        device = next((value.device for value in inputs.values() if torch.is_tensor(value)), None)
+        if history_sources or alternative_sources:
+            from beatfcn.train.alternative_context import reference_inputs_with_alternative
+            max_rows = 4096 + (alternative['max_reference_rows'] if alternative is not None else 0)
+            reference, _ = reference_inputs_with_alternative(request, record, history_sources,
+                alternative_sources, max_rows=max_rows)
+            for key, value in reference.items():
+                if device is not None:
+                    dtype = torch.bool if key.endswith('_valid') else torch.float32
+                    value = torch.as_tensor(value, device=device, dtype=dtype)
+                inputs[key] = value
+        if timing is not None:
+            from beatfcn.train.charter_timing import attach_window_beat
+            cpu = {'mel_times': np.asarray(inputs['mel_times'].detach().cpu()),
+                   'mel_valid': np.asarray(inputs['mel_valid'].detach().cpu())}
+            attach_window_beat(cpu, timing, record.get('chart_id'), request.start_us, dropped=False)
+            value = torch.as_tensor(cpu['beat'], device=device, dtype=torch.float32)
+            inputs['beat'] = value
+        return inputs
+    return enrich
+
+
 @torch.no_grad()
-def evaluate_validation(model, panel, plan, *, device, batch, ema=None):
+def evaluate_validation(model, panel, plan, *, device, batch, ema=None, root=None):
     """Return one training-report-compatible validation point.
 
     ``batch(indices)`` must return the same inputs/sequence tensors as training.
@@ -97,12 +163,15 @@ def evaluate_validation(model, panel, plan, *, device, batch, ema=None):
     """
     onset_settings = (dict(plan.get('onset_supervision') or {})
                       if plan['config'].get('onset_head') else None)
+    enrich = validation_enrichment(panel, plan, root=root)
 
     def teacher_inputs(index):
         row = panel.records[index]
         if row['split'] != 'val' or np.asarray(row['controls'])[:, 2].any():
             raise ValueError('Diagnostic validation contains training or hidden condition input')
         inp, sequence = batch([index])
+        if enrich is not None:
+            inp = enrich(index, row, inp)
         if 'intensity' not in inp:
             req = event_request(row['request'])
             inp = dict(inp)

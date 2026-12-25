@@ -158,7 +158,7 @@ def main(argv=None):
     batch = make_validation_batch(panel, plan, args.device)
     started = time.monotonic()
     point = evaluate_validation(model, panel, evaluation_plan,
-        device=args.device, batch=batch, ema=ema)
+        device=args.device, batch=batch, ema=ema, root=root)
     elapsed = time.monotonic() - started
     point = dict(step=updates, valid_tokens=valid_tokens, requests=requests, **point)
     report = dict(
