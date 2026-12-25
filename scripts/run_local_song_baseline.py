@@ -543,6 +543,8 @@ def run(plan_path, resume=False, yield_after=None):
                 raise ValueError('Failed run has no complete checkpoint to resume from')
             report['previous_error'] = report.pop('error')
             report['resumed_after_error_at_unix'] = time.time()
+        if not report.get('checkpoint') or int(report.get('updates', 0)) <= 0:
+            raise ValueError('Run has no complete checkpoint to resume from')
         checkpoint = ROOT/report['checkpoint']
         if sha(checkpoint) != report['checkpoint_sha256']:
             raise ValueError('Resume checkpoint changed')
