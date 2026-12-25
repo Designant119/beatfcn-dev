@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -116,6 +117,40 @@ def record_optimizer_update_health(report, step, finite):
     steps = report.setdefault('skipped_optimizer_update_steps', [])
     steps.append(int(step))
     del steps[:-50]
+
+
+def archive_checkpoint(source, plan, plan_sha256, step, *, checkpoint_sha256=None):
+    """Keep one permanent archive of the latest full checkpoint for this run.
+
+    The archive lives in a separate ``archive/`` directory so regular checkpoint
+    pruning can never delete the last recoverable weights. A hardlink avoids
+    duplicating gigabytes on the same filesystem; cross-device fallback copies.
+    """
+    source = Path(source)
+    if plan.get('checkpoint_archive_dir'):
+        folder = Path(plan['checkpoint_archive_dir'])
+        if not folder.is_absolute():
+            folder = ROOT / folder
+    else:
+        folder = source.parent / 'archive'
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f'step-{int(step):04d}.pt'
+    temporary = folder / (target.name + '.partial')
+    temporary.unlink(missing_ok=True)
+    try:
+        os.link(source, temporary)
+    except OSError:
+        shutil.copy2(source, temporary)
+    temporary.replace(target)
+    for old in folder.glob('step-*.pt'):
+        if old.name != target.name:
+            old.unlink(missing_ok=True)
+    digest = checkpoint_sha256 or sha(target)
+    write_json(folder / 'archive.json', dict(
+        plan_id=plan.get('id'), plan_sha256=plan_sha256, step=int(step),
+        source=portable_path(source), archived=portable_path(target),
+        sha256=digest, archived_at_unix=time.time()))
+    return target
 
 
 def resume_loader_start(report):
@@ -666,6 +701,10 @@ def run(plan_path, resume=False, yield_after=None):
                 cuda_rng=torch.cuda.get_rng_state_all() if device == 'cuda' else None), temporary)
             temporary.replace(path)
             report.update(checkpoint=portable_path(path), checkpoint_sha256=sha(path))
+        archived = archive_checkpoint(path, plan, report['plan_sha256'], report['updates'],
+                                      checkpoint_sha256=report['checkpoint_sha256'])
+        report.update(archived_checkpoint=portable_path(archived),
+                      archived_checkpoint_sha256=report['checkpoint_sha256'])
         # Persist the new checkpoint pointer before pruning the previous one,
         # otherwise a crash between prune and the caller's save leaves the
         # report pointing at a deleted file.
