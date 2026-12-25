@@ -93,6 +93,14 @@ class RequestWindowTests(unittest.TestCase):
                 store = MertFeatureStore(root, root / 'features', request_window=True)
                 with self.assertRaisesRegex(ValueError, match):
                     store.window(audio, 1_000_000, 2_000_000)
+            receipt_path.write_text(json.dumps(receipt))
+            l12 = root / 'features' / audio / 'L12.npy'
+            values = np.load(l12)
+            values[0, 0] += 1
+            np.save(l12, values)
+            with self.assertRaisesRegex(ValueError, 'hash/closure mismatch'):
+                MertFeatureStore(root, root / 'features', request_window=True).window(
+                    audio, 1_000_000, 2_000_000)
 
     def test_unaligned_mert_phrase_boundary_keeps_the_request_tail(self):
         # Real MERT2 frame centres are 15 ms after the 40 ms grid, so a phrase
