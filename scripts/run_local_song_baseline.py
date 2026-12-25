@@ -86,6 +86,25 @@ def microbatch_group_context(prepared, plan, onset_settings):
     return max(total_kind_requests, 1), pos_weight
 
 
+def set_optimizer_learning_rate(optimizer, learning_rate):
+    """Apply the plan's base LR after loading a parent optimizer state."""
+    for group in optimizer.param_groups:
+        group['lr'] = float(learning_rate)
+
+
+def canonical_state_dict(state):
+    """Strip torch.compile's OptimizedModule '_orig_mod.' key prefix."""
+    prefix = '_orig_mod.'
+    return {key[len(prefix):] if key.startswith(prefix) else key: value
+            for key, value in state.items()}
+
+
+def load_model_state(model, state, strict=True):
+    """Load a checkpoint into the model (underlying module when compiled)."""
+    target = getattr(model, '_orig_mod', model)
+    target.load_state_dict(canonical_state_dict(state), strict=strict)
+
+
 def portable_path(path):
     """Repo-relative when inside the checkout, absolute otherwise.
 
@@ -406,16 +425,17 @@ def run(plan_path, resume=False, yield_after=None):
         raise ValueError('torch.compile and manual CUDA graph capture are mutually exclusive')
     if plan.get('compile') and device == 'cuda':
         model = torch.compile(model)
+    base_model = getattr(model, '_orig_mod', model)
     opt_settings = plan.get('optimizer', {})
     decay, no_decay = [], []
-    for name, parameter in model.named_parameters():
+    for name, parameter in base_model.named_parameters():
         (decay if parameter.ndim >= 2 and 'input_scale' not in name else no_decay).append(parameter)
     optimizer = torch.optim.AdamW([
         dict(params=decay, weight_decay=float(opt_settings.get('weight_decay', 0.))),
         dict(params=no_decay, weight_decay=0.)], lr=plan['learning_rate'],
         betas=tuple(opt_settings.get('betas', (.9, .999))))
     if plan['data_contract_version'] == 1:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=plan['learning_rate'], weight_decay=0.)
+        optimizer = torch.optim.AdamW(base_model.parameters(), lr=plan['learning_rate'], weight_decay=0.)
     # Optional EMA of the weights (created after every weight load below); when
     # absent the optimizer path is untouched.
     ema = None
@@ -457,7 +477,7 @@ def run(plan_path, resume=False, yield_after=None):
     report = dict(id=plan['id'], plan_sha256=sha(plan_path), complete=False, updates=0,
         optimizer_updates=0, curve=[],
         generation=[], new_cloud_spend_usd=0, quality_winner=None, quality_passed=False,
-        parameters=sum(p.numel() for p in model.parameters()), valid_tokens=0, requests=0,
+        parameters=sum(p.numel() for p in base_model.parameters()), valid_tokens=0, requests=0,
         physical_microbatch_requests=microbatch, effective_batch_requests=4*accum_steps,
         train_s=0., preparation_s=0., evaluation_s=0., gpu_work_s=0., song_exposure={}, mode_exposure={},
         software=dict(python=platform.python_version(), torch=torch.__version__,
@@ -472,7 +492,7 @@ def run(plan_path, resume=False, yield_after=None):
         remaining_quality_gates=['20-song review', 'all applicable conditions', 'authorized human reference continuation',
                                  'multiple checkpoints and convergence', 'second converged candidate'])
     if continuation is not None:
-        model.load_state_dict(continuation['model'], strict=True)
+        load_model_state(model, continuation['model'], strict=True)
         optimizer.load_state_dict(continuation['optimizer'])
         ema_state, ema_strict = continuation.get('ema'), True
         if scaler is not None:
@@ -497,8 +517,9 @@ def run(plan_path, resume=False, yield_after=None):
         print(json.dumps(dict(phase='checkpoint_restored', **report['continuation'])), flush=True)
         del continuation
     if stage_state is not None:
-        model.load_state_dict(stage_state['model'], strict=True)
+        load_model_state(model, stage_state['model'], strict=True)
         optimizer.load_state_dict(stage_state['optimizer'])
+        set_optimizer_learning_rate(optimizer, plan['learning_rate'])
         if plan.get('ema'):
             if not stage_state.get('ema'):
                 raise ValueError('Stage plan enables EMA but source checkpoint has no EMA state')
@@ -547,7 +568,8 @@ def run(plan_path, resume=False, yield_after=None):
                 or prior_plan['inputs_sha256'] != {k: plan['inputs_sha256'][k] for k in prior_plan['inputs_sha256']}):
             raise ValueError('Initial state does not match the verified driver probe and data contract')
         validate_weights_vocabulary(saved, vocab)
-        model.load_state_dict(saved['model']); optimizer.load_state_dict(saved['optimizer'])
+        load_model_state(model, saved['model']); optimizer.load_state_dict(saved['optimizer'])
+        set_optimizer_learning_rate(optimizer, plan['learning_rate'])
         ema_state, ema_strict = saved.get('ema'), False
         torch.set_rng_state(saved['cpu_rng'])
         if device == 'mps' and saved.get('mps_rng') is not None:
@@ -600,7 +622,7 @@ def run(plan_path, resume=False, yield_after=None):
             report['previous_error'] = previous_error
         if resumed_after_error is not None:
             report['resumed_after_error_at_unix'] = resumed_after_error
-        model.load_state_dict(saved['model'])
+        load_model_state(model, saved['model'])
         optimizer.load_state_dict(saved['optimizer'])
         ema_state, ema_strict = saved.get('ema'), True
         if saved['updates'] % accum_steps:
@@ -618,19 +640,20 @@ def run(plan_path, resume=False, yield_after=None):
     init_weights = plan.get('init_weights')
     if init_weights and not resume:
         saved = torch.load(ROOT/init_weights, map_location='cpu', weights_only=False)
-        current = model.state_dict()
-        if set(saved['model']) != set(current):
+        current = base_model.state_dict()
+        incoming = canonical_state_dict(saved['model'])
+        if set(incoming) != set(current):
             raise ValueError('init_weights does not match the model parameter names')
         validate_weights_vocabulary(saved, vocab)
-        model.load_state_dict({key: value.to(current[key].dtype)
-                               for key, value in saved['model'].items()})
+        load_model_state(model, {key: value.to(current[key].dtype)
+                                 for key, value in incoming.items()})
         report['initialized_weights'] = dict(path=init_weights,
             source_updates=saved.get('updates'))
         del saved
     if plan.get('ema'):
-        ema = ParameterEMA(model, float(plan['ema'].get('decay', .999)))
+        ema = ParameterEMA(base_model, float(plan['ema'].get('decay', .999)))
         if ema_state is not None:
-            ema.load_state_dict(ema_state, model)
+            ema.load_state_dict(ema_state, base_model)
         elif ema_strict and report['optimizer_updates']:
             raise ValueError('Plan enables EMA but the resumed checkpoint has no EMA state')
         report['ema'] = dict(decay=ema.decay, bias_corrected=True, restored_updates=ema.updates)
@@ -732,9 +755,10 @@ def run(plan_path, resume=False, yield_after=None):
             report.update(checkpoint=portable_path(path), checkpoint_sha256=sha(path))
         else:
             temporary = path.with_suffix('.partial')
-            torch.save(dict(model={k: v.detach().cpu() for k, v in model.state_dict().items()},
-                optimizer=optimizer.state_dict(), config=asdict(model.c), vocabulary=asdict(vocab),
-                ema=ema.state_dict(model) if ema is not None else None, updates=report['updates'],
+            torch.save(dict(model={k: v.detach().cpu() for k, v in canonical_state_dict(
+                    model.state_dict()).items()},
+                optimizer=optimizer.state_dict(), config=asdict(base_model.c), vocabulary=asdict(vocab),
+                ema=ema.state_dict(base_model) if ema is not None else None, updates=report['updates'],
                 progress=report.copy(),
                 scaler=scaler.state_dict() if scaler is not None else None,
                 plan_sha256=report['plan_sha256'], cpu_rng=torch.get_rng_state(),
@@ -767,9 +791,10 @@ def run(plan_path, resume=False, yield_after=None):
         light_ema = None
         if ema is not None:
             light_ema = dict(decay=ema.decay, updates=ema.updates, bias_corrected=True,
-                model={k: v.half() for k, v in ema.model_state_dict(model).items()})
-        torch.save(dict(model={k: v.detach().cpu().half() for k, v in model.state_dict().items()},
-            config=asdict(model.c), vocabulary=asdict(vocab), ema=light_ema, updates=report['updates'],
+                model={k: v.half() for k, v in ema.model_state_dict(base_model).items()})
+        torch.save(dict(model={k: v.detach().cpu().half() for k, v in canonical_state_dict(
+                model.state_dict()).items()},
+            config=asdict(base_model.c), vocabulary=asdict(vocab), ema=light_ema, updates=report['updates'],
             plan_sha256=report['plan_sha256']), temporary)
         temporary.replace(path)
         report['light_checkpoint'] = portable_path(path)
