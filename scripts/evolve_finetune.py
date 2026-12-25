@@ -238,14 +238,24 @@ def latest_checkpoint(out):
     return found[-1] if found else None
 
 
-def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabulary, keep, save_optimizer):
+def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabulary, keep, save_optimizer,
+                    recipe=None):
     """``model`` holds the EMA weights in fp32 so benchmark and probe load it like an r5 export; ``raw`` is for resume."""
     path = checkpoint_path(out, updates)
     temporary = path.with_suffix('.partial')
+    base_plan = spec.get('base_plan')
+    base_plan_sha = None
+    if base_plan:
+        base_path = Path(base_plan)
+        if base_path.is_file():
+            base_plan_sha = hashlib.sha256(base_path.read_bytes()).hexdigest()
     value = dict(schema='beatfcn.evolve-checkpoint.v1', id=spec['id'], config=config, vocabulary=vocabulary, weights='ema',
                  model=ema.model_state_dict(model), raw={k: v.detach().cpu() for k, v in model.state_dict().items()},
                  ema=dict(decay=ema.decay, updates=ema.updates), updates=updates, init=spec['init'],
-                 rng=rng_state())
+                 window_mode='request' if recipe and recipe.get('request_window') else 'legacy',
+                 halo_us=(4_000_000 if not recipe or recipe.get('halo_us') is None
+                          else int(recipe['halo_us'])),
+                 base_plan=base_plan, base_plan_sha256=base_plan_sha, rng=rng_state())
     if save_optimizer:
         value['optimizer'] = optimizer.state_dict()
     torch.save(value, temporary)
@@ -452,12 +462,14 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
             if current % int(spec['light_checkpoint_every']) == 0 and current < updates:
                 progress.update(phase='checkpoint')
                 path = save_checkpoint(out, model=model, ema=ema, optimizer=optimizer, updates=current, spec=spec, config=config,
-                                       vocabulary=vocabulary, keep=int(spec['light_checkpoint_keep']), save_optimizer=save_optimizer)
+                                       vocabulary=vocabulary, keep=int(spec['light_checkpoint_keep']), save_optimizer=save_optimizer,
+                                       recipe=recipe)
                 progress.update(phase='train', checkpoint=str(path))
         if current > start_updates:
             progress.update(phase='checkpoint')
             path = save_checkpoint(out, model=model, ema=ema, optimizer=optimizer, updates=current, spec=spec, config=config,
-                                   vocabulary=vocabulary, keep=int(spec['light_checkpoint_keep']), save_optimizer=save_optimizer)
+                                   vocabulary=vocabulary, keep=int(spec['light_checkpoint_keep']), save_optimizer=save_optimizer,
+                                   recipe=recipe)
             progress.update(checkpoint=str(path))
         progress.close(phase=phase, updates=current)
         say(phase=phase, updates=current, target=updates, checkpoint=progress.state.get('checkpoint'),
