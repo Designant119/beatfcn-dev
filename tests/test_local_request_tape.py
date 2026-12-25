@@ -38,6 +38,12 @@ class LocalRequestTapeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'never clip'):
             requests_for_chart(events, 'mania_4k', 10_000_000, 'train')
 
+    def test_legacy_tape_pipeline_applies_keep4_filter(self):
+        from scripts.prepare_local_request_tape import keep4_events
+        events = [Event(f'e{i}', 1_000_000, 1_000_000, 'tap', LaneLoc(0)) for i in range(6)]
+        kept = keep4_events(events)
+        self.assertEqual([e.event_id for e in kept], ['e0', 'e1', 'e2', 'e3'])
+
     def test_phrase_bounds_become_requests_when_no_cap_is_set(self):
         os.environ.pop('BEATFCN_CORE_US', None)
         events = [Event('a', 2_000_000, 2_000_000, 'tap', LaneLoc(0)),
