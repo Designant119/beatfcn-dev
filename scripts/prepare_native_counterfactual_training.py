@@ -438,7 +438,7 @@ def main(argv=None):
                                  sha256=digest(resolve_repo_path(args.mel_stats)))
                            if args.mel_stats else 'none'),
         skip_initial_eval=True, skip_generation=True,
-        checkpoint_every=every(checkpoint_every_updates, accum), checkpoint_keep=1,
+        checkpoint_every=every(checkpoint_every_updates, accum), checkpoint_keep=3,
         light_checkpoint_every=every(args.light_checkpoint_every_updates, accum),
         light_checkpoint_keep=2,
         # Legacy ``checkpoints`` also triggered full checkpoint saves; new plans
