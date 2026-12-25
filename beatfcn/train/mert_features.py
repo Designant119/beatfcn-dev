@@ -5,6 +5,7 @@ mel10_complete) straight from the mounted volume.  No copy into the image and no
 local download: windows are sliced from mmapped arrays.
 """
 from functools import lru_cache
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,6 +16,14 @@ from beatfcn.audio.mert2 import CELL_SAMPLES, REVISION, SR
 from beatfcn.train.worker_cache import WorkerCacheMixin
 
 MERT_FEATURE_FILES = {'L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy'}
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(8 * 2**20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 FRAME_US = 40_000
@@ -66,7 +75,8 @@ class MertFeatureStore(WorkerCacheMixin):
             path = folder / name
             if (not isinstance(info, dict) or not path.is_file()
                     or path.stat().st_size != info.get('bytes')
-                    or not info.get('sha256')):
+                    or not info.get('sha256')
+                    or _file_sha256(path) != info['sha256']):
                 raise ValueError('MERT receipt file hash/closure mismatch: ' + audio + '/' + name)
         self.records[audio] = dict(duration_us=samples * 1_000_000 // SR, real_samples=samples)
         return self.records[audio]
