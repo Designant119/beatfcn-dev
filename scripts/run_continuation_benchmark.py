@@ -90,7 +90,8 @@ def checkpoint_setup(args):
     panel = build_training_panel(args.root, plan)
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
                     updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
-                    plan_history_context=plan.get('history_context'), tape=plan['tape'])
+                    plan_history_context=plan.get('history_context'), tape=plan['tape'],
+                    tape_sha256=(plan.get('inputs_sha256') or {}).get(plan.get('tape')))
     return model, panel, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
@@ -200,7 +201,8 @@ def main():
                 protocol['index_space'] = 'tape filtered to locally available audios (smoke only)'
             protocol_path = out/'continuation-teacher-panel.json'
             protocol_path.write_text(json.dumps(protocol, indent=1)+'\n')
-        result = cb.run_continuation_teacher(model, panel, protocol, device=a.device, batch_size=a.teacher_batch_size)
+        result = cb.run_continuation_teacher(model, panel, protocol, device=a.device,
+            batch_size=a.teacher_batch_size, tape_sha256=identity.get('tape_sha256'))
         report['teacher_forced'] = dict(readout='teacher_forced (primary)', protocol=str(protocol_path),
                                         protocol_sha256=sha_file(protocol_path), **result)
         print(json.dumps(dict(phase='teacher_done', windows=result['summary']['measured_windows'],
