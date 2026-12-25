@@ -782,7 +782,7 @@ def run(plan_path, resume=False, yield_after=None):
 
     def evaluate():
         tick = time.monotonic()
-        point = evaluate_validation(model, panel, plan, device=device, batch=batch, ema=ema)
+        point = evaluate_validation(model, panel, plan, device=device, batch=batch, ema=ema, root=ROOT)
         sync(device)
         report['evaluation_s'] += time.monotonic()-tick
         report['curve'].append(dict(step=report['updates'], valid_tokens=report['valid_tokens'],
@@ -1311,10 +1311,46 @@ def run(plan_path, resume=False, yield_after=None):
                 intensity_provider = lambda audio, start, end: audio_intensity_curve(
                     panel.features, audio, start, end, cell_us=settings.get('cell_us', 500_000),
                     scale=settings.get('scale', 16.), mode=plan['generation_intensity'])
+        timing_provider = None
+        if plan.get('charter_timing') and plan['config'].get('beat_features'):
+            from beatfcn.train.charter_timing import ChartTimingTable, normalize_charter_timing
+            timing_table = ChartTimingTable.from_settings(
+                normalize_charter_timing(plan['charter_timing']), root=ROOT)
+            timing_provider = lambda state, request: timing_table.segments(state['chart_id'])
+        alternative_provider = None
+        if plan.get('alternative_context'):
+            from beatfcn.train.alternative_context import (normalize_alternative_context,
+                sibling_provider)
+            from beatfcn.train.history_context import chart_arrays
+            alt_settings = normalize_alternative_context(plan['alternative_context'])
+            charts = getattr(panel, 'charts', ()) or ()
+            by_song = {}
+            for chart_index, chart in enumerate(charts):
+                by_song.setdefault((chart['audio_sha256'], chart['mode'], chart.get('split')), []).append(
+                    (chart_index, chart))
+            chart_by_id = {chart['chart_id']: (chart_index, chart)
+                           for chart_index, chart in enumerate(charts)}
+            sibling_map = {}
+            for record in evaluation:
+                target_ref = chart_by_id.get(record['chart_id'])
+                target_split = target_ref[1].get('split') if target_ref else record.get('split')
+                candidates = [item for item in by_song.get(
+                    (record['audio_sha256'], record['mode'], target_split), ())
+                    if item[1]['chart_id'] != record['chart_id']]
+                if not candidates:
+                    continue
+                sibling_index, sibling_chart = sorted(
+                    candidates, key=lambda item: item[1]['chart_id'])[0]
+                sibling_map[record['chart_id']] = (
+                    sibling_chart['chart_id'], chart_arrays(panel, sibling_index))
+            if sibling_map:
+                alternative_provider = sibling_provider(sibling_map, pad_s=alt_settings['pad_s'])
+        history_reference = bool(plan.get('history_context'))
         generated = generate_complete_songs(model, panel.features, songs, device=device,
             batch_size=plan['generation_batch_size'], token_cap=plan['generation_token_cap'],
-            max_wall_s=plan['max_generation_wall_s'], history_reference=False, on_progress=progress,
-            input_shapes=plan.get('input_shapes'), intensity_provider=intensity_provider)
+            max_wall_s=plan['max_generation_wall_s'], history_reference=history_reference, on_progress=progress,
+            input_shapes=plan.get('input_shapes'), intensity_provider=intensity_provider,
+            timing_provider=timing_provider, alternative_provider=alternative_provider)
         gen.update(complete=generated['complete'], wall_s=generated['wall_s'],
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},
