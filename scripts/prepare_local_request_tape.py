@@ -91,13 +91,13 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             from beatfcn.model import features as FE
             core_us = FE.MAX_CORE_US
     edges = [0, *sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us}), duration_us]
-    for start, end in zip(edges, edges[1:]):
-        if core_us and end - start > core_us:
+    for phrase_index, (phrase_start, phrase_end) in enumerate(zip(edges, edges[1:])):
+        if core_us and phrase_end - phrase_start > core_us:
             # Never emit a request longer than the model's core.
-            cuts = list(range(start, end, core_us)) + [end]
+            cuts = list(range(phrase_start, phrase_end, core_us)) + [phrase_end]
             spans = list(zip(cuts, cuts[1:]))
         else:
-            spans = [(start, end)]
+            spans = [(phrase_start, phrase_end)]
         dense_fitted = []
         for span_start, span_end in spans:
             dense_fitted.extend(_fit_dense_span(events, heads, span_start, span_end))
@@ -115,6 +115,8 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
                 token_start=token_offset, token_stop=token_offset+len(encoded),
                 tokens=len(encoded), event_count=hi-lo,
+                phrase_index=phrase_index, phrase_start_us=int(phrase_start),
+                phrase_end_us=int(phrase_end),
                 types=dict(Counter(e.type for e in events[lo:hi])), incoming_holds=len(carry),
                 crossing_outgoing_holds=sum(e.is_hold and e.end_us > end for e in events[lo:hi]),
                 controls=controls.tolist(), bands=bands if split == 'train' else None,

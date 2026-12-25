@@ -45,7 +45,7 @@ import torch  # noqa: E402
 
 from beatfcn.model.full_event_codec import FIELDS, EventVocabulary  # noqa: E402
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel  # noqa: E402
-from beatfcn.train.counterfactual_exposure import build_exposure  # noqa: E402
+from beatfcn.train.counterfactual_exposure import phrase_key_map, build_exposure  # noqa: E402
 from beatfcn.train.ema import ParameterEMA  # noqa: E402
 from beatfcn.train.evolve_objective import evolve_loss, field_ce_sums, token_weight_table  # noqa: E402
 from beatfcn.train.local_request_panel import event_request  # noqa: E402
@@ -122,7 +122,9 @@ def ensure_exposure(spec, recipe, panel):
                                   song_of={i: panel.records[i]['audio_sha256'] for i in train},
                                   song_chunk=int(recipe.get('exposure_song_chunk', 8)),
                                   unconditional_native=bool(settings['unconditional_native']),
-                                  mode_weights=recipe['mode_weights'], mode_of=tags)
+                                  mode_weights=recipe['mode_weights'], mode_of=tags,
+                                  phrase_of=phrase_key_map(panel.records, train,
+                                                           getattr(panel, 'charts', ())))
         exposure['excluded_missing_feature_songs'] = len(missing)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(path, exposure)
