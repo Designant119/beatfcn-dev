@@ -1928,7 +1928,7 @@ def checkpoint_model(args):
     del saved
     panel = build_training_panel(args.root, plan)
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
-                    plan_sha256=plan_sha)
+                    plan_sha256=plan_sha, weights=getattr(args, 'weights', 'raw'))
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
@@ -2696,6 +2696,13 @@ def run_main():
         a.progress.close()
 
 
+def resume_identity_matches(previous, identity, sample_decoding):
+    """Previous run metadata must bind decoding settings, checkpoint bytes and weights."""
+    return (previous.get('decoding') == sample_decoding
+            and previous.get('checkpoint', {}).get('sha256') == identity.get('sha256')
+            and previous.get('checkpoint', {}).get('weights') == identity.get('weights'))
+
+
 def decode_samples(a, out, panel, model, features, identity, intensity_dim, cell_us, condition_provider, pool_n):
     """Decode the sample pool with incremental results; a --resume keeps what is already finished."""
     a.decode_stats = {}
@@ -2708,7 +2715,7 @@ def decode_samples(a, out, panel, model, features, identity, intensity_dim, cell
     a.completed = {}
     if a.resume and (out/'samples.jsonl').exists():
         previous = json.loads((out/'run-meta.json').read_text())
-        if previous['decoding'] != sample_decoding or previous['checkpoint'].get('sha256') != identity.get('sha256'):
+        if not resume_identity_matches(previous, identity, sample_decoding):
             raise SystemExit(f'--resume: decoding or checkpoint differs from the run in {out}; samples would not compare')
         from beatfcn.train.rollout_resume import resume_deadline_prefix
         for key, state in load_samples(out/'samples.jsonl', repair=True).items():

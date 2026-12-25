@@ -100,6 +100,19 @@ class PeriodicBenchmarkStepTests(unittest.TestCase):
             device='cpu', ema=None, screen=self.fail)
         self.assertEqual(bad['status'], 'failed')
 
+    def test_screen_receives_report_plan_sha_and_respects_base_seed(self):
+        seen = {}
+
+        def screen(model, panel, plan, *, root, device, update, checkpoint):
+            seen['plan_sha256'] = plan.get('plan_sha256')
+            return dict(path='z.json', complete=True)
+
+        report = dict(optimizer_updates=10, updates=20, plan_sha256='ab' * 32)
+        periodic_benchmark_step(self.model, self.panel,
+            dict(benchmark_v2=dict(every_optimizer_updates=5)), report, root='.',
+            device='cpu', ema=self.ema, screen=screen)
+        self.assertEqual(seen['plan_sha256'], 'ab' * 32)
+
     def test_real_screen_end_to_end_on_tiny_model_with_ema(self):
         from beatfcn.train.audio_dependence import freeze_teacher_panel
         from beatfcn.train.checkpoint_resume import file_sha
@@ -113,9 +126,10 @@ class PeriodicBenchmarkStepTests(unittest.TestCase):
                 teacher_protocol='teacher.json', teacher_protocol_sha256=file_sha(root/'teacher.json'),
                 generation_protocol='generation.json', generation_protocol_sha256=file_sha(root/'generation.json'),
                 history_dir='bench', latest_output='bench/latest.json',
-                readouts=[dict(name='sample_t1', temperature=1., seeds=[0, 1]), dict(name='greedy')]))
+                readouts=[dict(name='sample_t1', temperature=1., seeds=[0, 1]), dict(name='greedy')],
+                base_seed=123))
             state = torch.get_rng_state()
-            report = dict(optimizer_updates=5, updates=10)
+            report = dict(optimizer_updates=5, updates=10, plan_sha256='cd' * 32)
             entry = periodic_benchmark_step(self.model, self.panel, plan, report, root=root, device='cpu',
                                             ema=self.ema)
             self.assertEqual(entry['status'], 'done', entry.get('error'))
@@ -125,6 +139,8 @@ class PeriodicBenchmarkStepTests(unittest.TestCase):
             value = json.loads((root/'bench/latest.json').read_text())
             self.assertIn('weights_fingerprint', value['checkpoint'])
             self.assertEqual(value['checkpoint']['weights'], 'ema')
+            self.assertEqual(value['plan_sha256'], 'cd' * 32)
+            self.assertEqual(value['decoding']['base_seed'], 123)
             rows = value['checkpoints'][0]['benchmark']['rows']
             modes = {r.get('rng_mode') for r in rows if r['readout']['name'] == 'sample_t1'}
             self.assertEqual(modes, {'per_row'})

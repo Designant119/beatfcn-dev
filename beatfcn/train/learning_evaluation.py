@@ -713,7 +713,7 @@ def legacy_records(benchmark, protocol, teacher_ce):
 
 def evaluate_model(model, panel, protocol, *, device, deadline, per_case_s=None, max_tokens=None,
                    readouts=DEFAULT_READOUTS, token_budget_factor=2., max_batch_rows=32, log=None,
-                   charter_timing=None):
+                   charter_timing=None, base_seed=20261101):
     """v2 batched evaluation of one loaded model; returns (legacy_records, benchmark).
 
     ``charter_timing`` (optional ChartTimingTable) = the charter_timing_input readout."""
@@ -723,7 +723,7 @@ def evaluate_model(model, panel, protocol, *, device, deadline, per_case_s=None,
                                      charter_timing=charter_timing)
     benchmark = run_generation_benchmark(model, panel, protocol, device=device, deadline=deadline,
         readouts=readouts, token_budget_factor=token_budget_factor, max_batch_rows=max_batch_rows, log=log,
-        charter_timing=charter_timing)
+        charter_timing=charter_timing, base_seed=int(base_seed))
     benchmark['anchors'] = protocol.get('anchors', [])
     records, primary = legacy_records(benchmark, protocol, teacher)
     benchmark['legacy_records_readout'] = primary
