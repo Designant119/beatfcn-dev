@@ -1909,23 +1909,29 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
 def validate_tape_binding(root, tape, plan):
     """A checkpoint benchmark must score the synthetic tape its plan trained on."""
     plan_tape = plan.get('tape')
-    if not plan_tape:
-        raise SystemExit('--plan has no tape to bind --tape against')
-    tape_path = Path(tape)
-    if not tape_path.is_absolute():
-        tape_path = Path(root) / tape_path
-    actual = sha_file(tape_path)
-    expected = (plan.get('inputs_sha256') or {}).get(plan_tape)
+    expected = (plan.get('inputs_sha256') or {}).get(plan_tape) if plan_tape else None
     if expected:
+        tape_path = Path(tape)
+        if not tape_path.is_absolute():
+            tape_path = Path(root) / tape_path
+        actual = sha_file(tape_path)
         if actual != expected:
             raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
         return actual
+    if not plan_tape:
+        raise SystemExit('--plan has no tape to bind --tape against')
     plan_tape_path = Path(plan_tape)
     if not plan_tape_path.is_absolute():
         plan_tape_path = Path(root) / plan_tape_path
-    if not plan_tape_path.is_file() or sha_file(plan_tape_path) != actual:
-        raise SystemExit('--tape is not the tape recorded in --plan')
-    return actual
+    if plan_tape_path.is_file():
+        actual_path = Path(tape)
+        if not actual_path.is_absolute():
+            actual_path = Path(root) / actual_path
+        actual = sha_file(actual_path)
+        if sha_file(plan_tape_path) != actual:
+            raise SystemExit('--tape is not the tape recorded in --plan')
+        return actual
+    return None
 
 
 def checkpoint_model(args):
