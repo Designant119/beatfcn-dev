@@ -1883,9 +1883,12 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     """Reject scoring a checkpoint with a plan that did not produce it.
 
     ``beatfcn.evolve-checkpoint.v1`` files do not store plan_sha256/progress and
-    surgery may change the model config, so only their vocabulary layout can be
-    checked against the plan; they still load with their own saved config.
+    surgery may change the model config, so their vocabulary layout is checked;
+    when they carry window_mode/halo_us/base_plan_sha256 metadata those must
+    agree with the plan (and the plan SHA for base_plan_sha256). Legacy evolve
+    files with no metadata keep the vocabulary-only check, with a warning.
     """
+    import warnings
     from dataclasses import asdict
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig
@@ -1904,6 +1907,18 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
         saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
         if saved_halo != halo_us:
             raise SystemExit('Checkpoint halo_us disagrees with the plan')
+    else:
+        from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
+            validate_evolve_checkpoint_metadata)
+        if evolve_checkpoint_has_metadata(saved):
+            try:
+                validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+        else:
+            warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
+                          'base_plan_sha256 metadata; only vocabulary layout is validated',
+                          RuntimeWarning, stacklevel=2)
 
 
 def validate_tape_binding(root, tape, plan):

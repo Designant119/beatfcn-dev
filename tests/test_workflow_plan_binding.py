@@ -43,6 +43,25 @@ class WorkflowCheckpointPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'halo_us disagrees'):
             validate_checkpoint_plan(saved, plan, 'plan-sha')
 
+    def test_evolve_metadata_is_checked_and_legacy_warns(self):
+        plan = dict(id='p', config={}, vocabulary={}, request_window=False, halo_us=4_000_000)
+        legacy = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
+                      vocabulary={}, updates=12)
+        import warnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            validate_checkpoint_plan(legacy, plan, 'plan-sha')
+        self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
+        saved = dict(legacy, window_mode='legacy', halo_us=4_000_000,
+                     base_plan_sha256='base-plan-sha')
+        validate_checkpoint_plan(saved, plan, 'base-plan-sha')
+        with self.assertRaisesRegex(SystemExit, 'window_mode'):
+            validate_checkpoint_plan(dict(saved, window_mode='request'), plan, 'base-plan-sha')
+        with self.assertRaisesRegex(SystemExit, 'halo_us'):
+            validate_checkpoint_plan(dict(saved, halo_us=0), plan, 'base-plan-sha')
+        with self.assertRaisesRegex(SystemExit, 'base_plan_sha256'):
+            validate_checkpoint_plan(saved, plan, 'other-plan-sha')
+
 
 if __name__ == '__main__':
     unittest.main()
