@@ -3,6 +3,7 @@ from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
+import warnings
 
 import torch
 
@@ -78,13 +79,38 @@ def validate_stage_parent(plan, parent):
             raise ValueError('Stage changes locked field: '+field)
 
 
+def evolve_checkpoint_has_metadata(saved):
+    """True when an evolve checkpoint records its window/halo/base-plan contract."""
+    return (saved.get('window_mode') is not None
+            or saved.get('halo_us') is not None
+            or saved.get('base_plan_sha256') is not None)
+
+
+def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
+    """Check an evolve checkpoint's saved window/halo/base-plan against the plan."""
+    if saved.get('window_mode') is not None:
+        expected = 'request' if plan.get('request_window') is True else 'legacy'
+        if saved['window_mode'] != expected:
+            raise ValueError('Checkpoint window_mode disagrees with the plan')
+    if saved.get('halo_us') is not None:
+        plan_halo = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+        if int(saved['halo_us']) != plan_halo:
+            raise ValueError('Checkpoint halo_us disagrees with the plan')
+    if saved.get('base_plan_sha256') is not None:
+        if saved['base_plan_sha256'] != plan_sha:
+            raise ValueError('Checkpoint base_plan_sha256 disagrees with the --plan file')
+
+
 def validate_checkpoint_plan(saved, plan, plan_sha):
     """Reject evaluating a checkpoint with a plan that did not produce it.
 
     Standard training checkpoints bind the exact plan SHA, model config, token
     vocabulary and evaluated halo. Evolve checkpoints have no plan SHA/progress
-    and surgery may change the model config, so only their vocabulary layout can
-    be checked against the plan; they still load with their own saved config.
+    and surgery may change the model config, so their vocabulary layout is
+    checked, and when they carry window_mode/halo_us/base_plan_sha256 metadata
+    those must agree with the plan (and the plan SHA for base_plan_sha256).
+    Only legacy evolve files with no metadata keep the vocabulary-only check,
+    with an explicit warning.
     """
     from dataclasses import asdict
     from beatfcn.model.full_event_model import FullEventConfig
@@ -104,6 +130,12 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
         saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
         if saved_halo != halo_us:
             raise ValueError('Checkpoint halo_us disagrees with the plan')
+    elif evolve_checkpoint_has_metadata(saved):
+        validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+    else:
+        warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
+                      'base_plan_sha256 metadata; only vocabulary layout is validated',
+                      RuntimeWarning, stacklevel=2)
 
 
 def file_sha(path):
