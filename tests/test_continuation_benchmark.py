@@ -135,6 +135,58 @@ class TeacherPanelTest(unittest.TestCase):
         finally:
             panel.records[w['index']]['split'] = 'val'
 
+    def test_protocol_validation_rejects_minimal_train_donor_and_bad_hashes(self):
+        import copy
+        panel = Panel()
+        for chart in panel.charts:
+            chart['target_sha256'] = 't' * 64
+        protocol = cb.freeze_continuation_panel(panel, windows=6, seed=2, tape_sha256='a' * 64)
+        cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+        # component is the only newly optional field; minimal protocols lacking core fields fail.
+        without_component = copy.deepcopy(protocol)
+        for window in without_component['windows']:
+            window.pop('component')
+        cb.validate_panel(panel, without_component, tape_sha256='a' * 64)
+        for field in ('chart_id', 'audio_sha256', 'mode', 'request', 'target_sha256',
+                      'foreign_chart_id', 'foreign_audio_sha256', 'foreign_start_us'):
+            bad = copy.deepcopy(protocol)
+            bad['windows'][0].pop(field)
+            with self.assertRaisesRegex(ValueError, 'missing field'):
+                cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['tape_sha256'] = None
+        with self.assertRaisesRegex(ValueError, 'tape_sha256'):
+            cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['target_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, bad)
+        w = protocol['windows'][0]
+        donor = panel.records[w['foreign_index']]
+        donor['split'] = 'train'
+        try:
+            with self.assertRaisesRegex(ValueError, 'held-out'):
+                cb.validate_panel(panel, protocol)
+        finally:
+            donor['split'] = 'val'
+        bad = copy.deepcopy(protocol)
+        same_chart = next(i for i, row in enumerate(panel.records)
+                          if row['chart_index'] == panel.records[w['index']]['chart_index']
+                          and row['request']['start_us'] > cb.MIN_START_US)
+        bad['windows'][0].update(foreign_index=same_chart,
+            foreign_chart_id=panel.records[same_chart]['chart_id'],
+            foreign_audio_sha256=panel.records[same_chart]['audio_sha256'],
+            foreign_start_us=panel.records[same_chart]['request']['start_us'])
+        with self.assertRaisesRegex(ValueError, 'another held-out chart'):
+            cb.validate_panel(panel, bad)
+        original_component = donor['component']
+        donor['component'] = panel.records[w['index']]['component']
+        try:
+            with self.assertRaisesRegex(ValueError, 'another held-out chart'):
+                cb.validate_panel(panel, protocol)
+        finally:
+            donor['component'] = original_component
+
     def test_teacher_run_and_none_equals_blank_reference(self):
         from beatfcn.train.audio_dependence import base_inputs
         panel = Panel()
