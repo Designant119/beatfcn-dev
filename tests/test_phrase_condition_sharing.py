@@ -24,10 +24,64 @@ def slots_by_epoch(exposure):
 class PhraseConditionSharingTests(unittest.TestCase):
     def test_dense_phrase_split_keeps_one_phrase_identity(self):
         events = [Event(f't{i}', i * 1_000, i * 1_000, 'tap', LaneLoc(0)) for i in range(5_000)]
-        rows, _, _ = requests_for_chart(events, 'mania_4k', 5_100_000, 'train')
-        self.assertGreater(len(rows), 1)
-        self.assertEqual({(r['phrase_index'], r['phrase_start_us'], r['phrase_end_us']) for r in rows},
-                         {(0, 0, 5_100_000)})
+        rows, _, _ = requests_for_chart(events, 'mania_4k', 5_200_000, 'train',
+                                        bounds=[5_150_000])
+        dense = [r for r in rows if r['event_count']]
+        self.assertGreater(len(dense), 1)
+        self.assertEqual({(r['phrase_index'], r['phrase_start_us'], r['phrase_end_us'])
+                          for r in dense},
+                         {(0, 0, 5_150_000)})
+
+    def test_fixed_windows_have_no_phrase_identity_and_do_not_merge(self):
+        import os
+        from unittest.mock import patch
+        events = [Event('a', 2_000_000, 2_000_000, 'tap', LaneLoc(0)),
+                  Event('b', 10_000_000, 10_000_000, 'tap', LaneLoc(1)),
+                  Event('c', 18_000_000, 18_000_000, 'tap', LaneLoc(2))]
+        with patch.dict(os.environ, {'BEATFCN_CORE_US': '8000000'}):
+            rows, _, _ = requests_for_chart(events, 'mania_4k', 24_000_000, 'train')
+        self.assertEqual(len(rows), 3)
+        for field in ('phrase_start_us', 'phrase_end_us', 'phrase_index'):
+            self.assertTrue(all(field not in r for r in rows), field)
+        panel = SiblingPanel()
+        # A rebuilt fixed-window tape records phrase_mode='none' with empty bounds.
+        panel.charts[0].update(phrase_mode='none', phrase_bounds=[])
+        records = [dict(chart_id='osu:dense', chart_index=0, split='train',
+                        mode='mania_4k', **row) for row in rows]
+        keys = phrase_key_map(records, range(len(records)), panel.charts)
+        self.assertEqual(len(set(keys.values())), len(records))
+
+    def test_phrase_bounds_keep_sharing_subrequests(self):
+        import os
+        from unittest.mock import patch
+        events = [Event('a', 2_000_000, 2_000_000, 'tap', LaneLoc(0)),
+                  Event('b', 9_000_000, 9_000_000, 'tap', LaneLoc(1)),
+                  Event('c', 20_000_000, 20_000_000, 'tap', LaneLoc(2))]
+        with patch.dict(os.environ, {'BEATFCN_CORE_US': '8000000'}):
+            rows, _, _ = requests_for_chart(events, 'mania_4k', 24_000_000, 'train',
+                                            bounds=[12_000_000])
+        first = [r for r in rows if r['phrase_index'] == 0]
+        self.assertEqual(len(first), 2)
+        self.assertTrue(all((r['phrase_start_us'], r['phrase_end_us']) == (0, 12_000_000)
+                            for r in first))
+        records = [dict(chart_id='osu:dense', chart_index=0, split='train',
+                        mode='mania_4k', **row) for row in rows]
+        keys = phrase_key_map(records, range(len(records)))
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
+
+    def test_missing_chart_id_falls_back_to_request_key(self):
+        from beatfcn.train.counterfactual_exposure import phrase_condition_key
+        rows = [dict(phrase_start_us=0, phrase_end_us=32_000_000,
+                     request=dict(start_us=i * 8_000_000, duration_us=32_000_000))
+                for i in range(3)]
+        self.assertIsNone(phrase_condition_key(rows[0]))
+        keys = phrase_key_map(rows, range(3))
+        self.assertEqual(keys, {0: 0, 1: 1, 2: 2})
+        charts = [dict(chart_id=f'song:{i}', phrase_bounds=[]) for i in range(3)]
+        records = [dict(row, chart_index=i) for i, row in enumerate(rows)]
+        keys = phrase_key_map(records, range(3), charts)
+        self.assertEqual(len(set(keys.values())), 3)
 
     def test_subrequests_of_one_phrase_share_treatment_edit_and_dropout(self):
         phrase_of = {0: 42, 1: 42, 2: 7, 3: 9}

@@ -153,12 +153,16 @@ def phrase_condition_key(row, chart=None):
 
     New tapes record phrase_start_us/phrase_end_us on every request; older phrase
     tapes only carry chart['phrase_bounds'], so the owning phrase is derived from
-    those edges. Returns None when neither identity is available.
+    those edges. Fixed-grid requests (no phrase fields, and chart phrase_mode
+    'none') and rows without a chart id return None so callers fall back to the
+    request-level unique key instead of merging unrelated windows or songs.
     """
     request = row.get('request') or {}
     if 'phrase_start_us' in row and 'phrase_end_us' in row:
         start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
-    elif chart is not None and chart.get('phrase_bounds') is not None:
+    elif (chart is not None and chart.get('phrase_bounds') is not None
+          and chart.get('phrase_mode') != 'none'
+          and (chart.get('phrase_bounds') or chart.get('phrase_mode') == 'mert')):
         duration = int(request.get('duration_us') or chart.get('duration_us') or 0)
         if duration <= 0:
             return None
@@ -169,7 +173,12 @@ def phrase_condition_key(row, chart=None):
         start, end = edges[index], edges[index + 1]
     else:
         return None
-    identity = f"{row.get('chart_id', '')}:{start}:{end}"
+    chart_id = row.get('chart_id')
+    if not chart_id and chart is not None:
+        chart_id = chart.get('chart_id')
+    if not chart_id:
+        return None
+    identity = f"{chart_id}:{start}:{end}"
     return int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16) & 0x7fffffff
 
 
