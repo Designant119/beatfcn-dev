@@ -54,6 +54,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -264,14 +265,29 @@ def validate_plan_identity(identity, plan_path, plan):
     return plan_sha
 
 
-def reconcile_plan_identity(identity, plan_path, plan):
-    """Bind an old evolve checkpoint's missing window metadata to the supplied plan."""
+def reconcile_plan_identity(identity, plan_path, plan, *, allow_legacy_plan_window=False):
+    """Bind an old evolve checkpoint's missing window metadata to the supplied plan.
+
+    Old evolve checkpoints do not record their window/halo contract, so silently
+    copying the supplied plan's values would make validation always pass. Such
+    checkpoints are rejected unless the caller explicitly passes
+    ``--allow-legacy-plan-window`` (or sets ``allow_legacy_plan_window``), in
+    which case the adopted assumption is warned about and recorded in identity.
+    """
     if (identity.get('schema') == 'beatfcn.evolve-checkpoint.v1'
             and not identity.get('evolve_metadata')):
         plan_sha = wb.sha_file(Path(plan_path))
+        if not allow_legacy_plan_window:
+            raise SystemExit(
+                'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 metadata; '
+                'cannot verify --plan against it. Use a checkpoint with metadata or pass '
+                '--allow-legacy-plan-window to explicitly adopt --plan window/halo values')
+        warnings.warn('Legacy evolve checkpoint lacks window/halo metadata; adopting --plan '
+                      'window_mode/halo_us because --allow-legacy-plan-window was passed',
+                      RuntimeWarning, stacklevel=2)
         identity = dict(identity, plan_sha256=plan_sha,
             window_mode='request' if plan.get('request_window') is True else 'legacy',
-            halo_us=runtime_halo_us(plan, {}))
+            halo_us=runtime_halo_us(plan, {}), legacy_plan_window_assumed=True)
     return validate_plan_identity(identity, plan_path, plan), identity
 
 
@@ -846,6 +862,9 @@ def parse_args(argv=None):
                    help="each core sees the model's own previous core (history_context-trained models only)")
     p.add_argument('--weights', choices=('auto', 'ema', 'raw'), default='auto', help='training checkpoints')
     p.add_argument('--plan', type=Path, help='training plan of a checkpoint (mel_normalization, counterfactual_cell_us)')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window_mode/halo_us for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--mel-stats', type=Path, help='train-only mel statistics file (sha256 checked when declared)')
     p.add_argument('--features-dir', type=Path, help='persistent feature dir (reused when it holds this audio); '
                    'default: a temporary dir removed afterwards')
@@ -940,7 +959,8 @@ def run(args, *, extractor=None, decoder=None):
                              '(timing-only extraction); use --consensus 1 (the editor default)')
         plan = json.loads(Path(args.plan).read_text()) if args.plan else {}
         if plan:
-            plan_sha, model_identity = reconcile_plan_identity(model_identity, args.plan, plan)
+            plan_sha, model_identity = reconcile_plan_identity(model_identity, args.plan, plan,
+                allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
             if declared is not None and plan.get('mel_normalization') not in (None, declared):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')

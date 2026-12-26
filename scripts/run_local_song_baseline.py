@@ -1379,7 +1379,9 @@ def run(plan_path, resume=False, yield_after=None):
         gen.update(complete=generated['complete'], wall_s=generated['wall_s'],
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},
-            history_reference=False, human_review_complete=False)
+            history_reference=bool(generated.get('history_reference', history_reference)),
+            history_reference_requested=bool(plan.get('history_context')),
+            human_review_complete=False)
         write_json(target, gen)
         report['generation'].append(dict(step=report['updates'], report=plan['generation_output'],
             complete_songs=gen['completed_songs'], expected_songs=20, human_review_complete=False))

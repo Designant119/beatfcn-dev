@@ -46,10 +46,28 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
         plan = dict(id='p', config={}, vocabulary={}, halo_us=0)
         saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
                      vocabulary={}, updates=12)
-        validate_checkpoint_plan(saved, plan, 'any-plan-sha')
+        with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
+            validate_checkpoint_plan(saved, plan, 'any-plan-sha')
         saved['vocabulary'] = dict(relative_blocks=True, tail_query=True)
         with self.assertRaisesRegex(ValueError, 'vocabulary disagrees'):
             validate_checkpoint_plan(saved, plan, 'any-plan-sha')
+
+    def test_evolve_checkpoint_metadata_must_match_plan(self):
+        plan = dict(id='p', config={}, vocabulary={}, request_window=False, halo_us=4_000_000)
+        saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
+                     vocabulary={}, updates=12, window_mode='legacy',
+                     halo_us=4_000_000, base_plan_sha256='base-plan-sha')
+        validate_checkpoint_plan(saved, plan, 'base-plan-sha')
+        with self.assertRaisesRegex(ValueError, 'window_mode'):
+            validate_checkpoint_plan(dict(saved, window_mode='request'), plan, 'base-plan-sha')
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
+        with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+            validate_checkpoint_plan(saved, plan, 'other-plan-sha')
+        with self.assertRaisesRegex(ValueError, 'window_mode'):
+            validate_checkpoint_plan(saved, dict(plan, request_window=True), 'base-plan-sha')
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_checkpoint_plan(saved, dict(plan, halo_us=0), 'base-plan-sha')
 
     def test_benchmark_v2_checkpoint_run_records_weights_and_plan_root(self):
         from unittest.mock import patch
@@ -137,6 +155,33 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             args_cb = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
                                       device='cpu', weights='raw')
             with self.assertRaisesRegex(SystemExit, 'exact --plan'):
+                cb.checkpoint_setup(args_cb)
+
+    def test_both_benchmark_entry_points_reject_evolve_window_halo_mismatch(self):
+        from scripts import run_benchmark_v2 as b2
+        from scripts import run_continuation_benchmark as cb
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint = root/'step-000008.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', config={},
+                vocabulary={}, window_mode='legacy', halo_us=4_000_000,
+                base_plan_sha256='base', updates=8), checkpoint)
+            plan = root/'plan.json'
+            plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={},
+                request_window=True, halo_us=0, tape='tape.json',
+                mel_normalization='none', accum_steps=4)))
+            teacher = root/'teacher.json'; teacher.write_text('{}')
+            generation = root/'generation.json'; generation.write_text('{}')
+            args_b2 = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
+                device='cpu', max_wall_s=10., teacher_protocol=teacher,
+                generation_protocol=generation, out_dir=root/'runs',
+                max_batch_rows=4, seeds=1, field_temperature=None,
+                charter_timing=None, onset_fusion=None, guidance=None, weights='raw')
+            with self.assertRaisesRegex(SystemExit, 'window_mode'):
+                b2.checkpoint_run(args_b2)
+            args_cb = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
+                                      device='cpu', weights='raw')
+            with self.assertRaisesRegex(SystemExit, 'window_mode'):
                 cb.checkpoint_setup(args_cb)
 
 

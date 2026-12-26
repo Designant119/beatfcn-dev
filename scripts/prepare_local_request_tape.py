@@ -100,7 +100,8 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
         else:
             from beatfcn.model import features as FE
             core_us = FE.MAX_CORE_US
-    edges = [0, *sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us}), duration_us]
+    phrase_bounds = sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us})
+    edges = [0, *phrase_bounds, duration_us]
     for phrase_index, (phrase_start, phrase_end) in enumerate(zip(edges, edges[1:])):
         if core_us and phrase_end - phrase_start > core_us:
             # Never emit a request longer than the model's core.
@@ -122,17 +123,22 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             bands, actual = training_labels(mode, events, (start, end))
             controls = encode_controls(mode, {}, (start, end), origin_us=start,
                 values=actual if split == 'train' else None)
-            rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
+            row = dict(request=asdict(request), target_start=lo, target_stop=hi,
                 token_start=token_offset, token_stop=token_offset+len(encoded),
                 tokens=len(encoded), event_count=hi-lo,
-                phrase_index=phrase_index, phrase_start_us=int(phrase_start),
-                phrase_end_us=int(phrase_end),
                 types=dict(Counter(e.type for e in events[lo:hi])), incoming_holds=len(carry),
                 crossing_outgoing_holds=sum(e.is_hold and e.end_us > end for e in events[lo:hi]),
                 controls=controls.tolist(), bands=bands if split == 'train' else None,
                 condition_source='training target scope' if split == 'train' else 'unspecified; no hidden target attributes',
                 reference='unknown_region',
-                scope_role='training_or_teacher_forced_diagnostic; whole-song generation builds its own carries'))
+                scope_role='training_or_teacher_forced_diagnostic; whole-song generation builds its own carries')
+            if phrase_bounds:
+                # Only explicit phrase cuts own a phrase identity. Fixed-grid windows
+                # (no bounds, e.g. plan A) must not collapse one whole song into a
+                # single shared phrase key.
+                row.update(phrase_index=phrase_index, phrase_start_us=int(phrase_start),
+                           phrase_end_us=int(phrase_end))
+            rows.append(row)
             tokens.extend(encoded)
             token_offset += len(encoded)
     if sum(r['event_count'] for r in rows) != len(events):
