@@ -161,6 +161,7 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
     import beatfcn.model.full_event_generate as G
     code = {Path(p).name: file_sha(p) for p in (L.__file__, A.__file__, RD.__file__, G.__file__, __file__)}
     from dataclasses import asdict
+    base_seed = int(settings.get('base_seed', 20261101))
     result = dict(schema='benchmark-v2-periodic', status='running', optimizer_updates=update, checkpoint=identity,
         protocol_sha256=settings['generation_protocol_sha256'],
         teacher_protocol_sha256=settings['teacher_protocol_sha256'],
@@ -168,7 +169,7 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
         decoding=dict(readouts=readouts, primary=next((r['name'] for r in readouts if r.get('temperature') is not None),
             'greedy'), token_budget_factor=float(settings.get('token_budget_factor', 2.)),
             max_batch_rows=int(settings.get('max_batch_rows', 32)), watchdog_wall_s=budget,
-            postprocessing='none', kv_cache=True),
+            postprocessing='none', kv_cache=True, base_seed=base_seed),
         meanings=L.MEANINGS, checkpoints=[])
     if timing is not None:
         result['charter_timing_input'] = timing.identity()
@@ -189,7 +190,7 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
                 **({} if timing is None else dict(charter_timing=timing)))
             records, benchmark = L.evaluate_model(model, panel, generation_protocol, device=device, deadline=deadline,
                 readouts=readouts, token_budget_factor=float(settings.get('token_budget_factor', 2.)),
-                max_batch_rows=int(settings.get('max_batch_rows', 32)), log=log,
+                max_batch_rows=int(settings.get('max_batch_rows', 32)), log=log, base_seed=base_seed,
                 **({} if timing is None else dict(charter_timing=timing)))
     finally:
         for module, training in flags:
@@ -289,8 +290,11 @@ def periodic_benchmark_step(model, panel, plan, report, *, root, device, ema=Non
         if weights not in ('ema', 'raw'):
             raise ValueError(f'Unknown benchmark_v2.weights {weights!r}')
         swap = ema.swapped() if weights == 'ema' else nullcontext()
+        screen_plan = dict(plan)
+        if report.get('plan_sha256') and not screen_plan.get('plan_sha256'):
+            screen_plan['plan_sha256'] = report['plan_sha256']
         with guard, swap:
-            result = screen(model, panel, plan, root=root, device=device, update=update, checkpoint=checkpoint)
+            result = screen(model, panel, screen_plan, root=root, device=device, update=update, checkpoint=checkpoint)
         entry.update(status='skipped' if result.get('skipped') else 'done', **result)
     except Exception as exc:  # recorded, never raised into training
         entry.update(status='failed', error=f'{type(exc).__name__}: {exc}',

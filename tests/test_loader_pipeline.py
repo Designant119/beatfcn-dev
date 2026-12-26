@@ -9,6 +9,7 @@ import unittest
 import numpy as np
 import torch
 
+from beatfcn.audio.mert2 import REVISION
 from beatfcn.events.canonical import Event, LaneLoc
 from beatfcn.model.full_event_codec import EventVocabulary
 from beatfcn.train.exposure_loader import build_exposure_loader
@@ -28,9 +29,17 @@ def make_panel(root):
     for name in ('L12', 'L23'):
         np.save(features/f'{name}.npy', rng.normal(size=(450, 1024)).astype(np.float16))
     np.save(features/'times_s.npy', np.arange(450)*.04+.02)
+    np.save(features/'intervals_s.npy', np.stack(
+        (np.arange(450)*.04, (np.arange(450)+1)*.04), axis=-1))
     np.save(features/'mel10_complete.npy', rng.normal(size=(1800, 128)).astype(np.float16))
-    (features/'receipt.json').write_text(json.dumps(dict(complete=True,
-        metadata=dict(real_samples=18*24000))))
+    import hashlib
+    files = {name: dict(bytes=(features / name).stat().st_size,
+                        sha256=hashlib.sha256((features / name).read_bytes()).hexdigest())
+             for name in ('L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy')}
+    samples = 18*24000
+    (features/'receipt.json').write_text(json.dumps(dict(complete=True, audio_sha256='a'*64,
+        decoded_samples=samples, frames=450,
+        metadata=dict(real_samples=samples, revision=REVISION), files=files)))
     events = [Event('tap', 8_100_000, 8_100_000, 'tap', LaneLoc(0)),
               Event('hold', 7_000_000, 9_000_000, 'hold', LaneLoc(1))]
     rows, tokens, targets = requests_for_chart(events, 'mania_4k', 18_000_000, 'train')

@@ -84,7 +84,26 @@ def validate_receipt_for_tape(folder, receipt, document):
     if duration_us > max_vocab_us:
         return ('audio duration %.3fs exceeds event vocabulary %.1fs'
                 % (float(audio_sec), max_vocab_us / 1_000_000))
-    target = Path(folder) / 'filtered.npy'
+    from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
+    if receipt.get('rule') != RULE:
+        rule_id = receipt.get('rule')
+        if isinstance(rule_id, dict):
+            rule_id = rule_id.get('id')
+        return ('target receipt was built with filtering rule %r, expected %r'
+                % (rule_id, RULE['id']))
+    folder = Path(folder)
+    files = receipt.get('files')
+    expected_files = {'native.npy', 'filtered.npy', 'removed.npy'}
+    if not isinstance(files, dict) or set(files) != expected_files:
+        return 'target receipt file closure differs from %s' % sorted(expected_files)
+    for name in sorted(expected_files):
+        info = files.get(name)
+        path = folder / name
+        if (not isinstance(info, dict) or not path.is_file()
+                or path.stat().st_size != info.get('bytes')
+                or hashlib.sha256(path.read_bytes()).hexdigest() != info.get('sha256')):
+            return 'target receipt file hash/closure mismatch: ' + name
+    target = folder / 'filtered.npy'
     if not target.is_file():
         return 'filtered target missing'
     try:
@@ -94,6 +113,14 @@ def validate_receipt_for_tape(folder, receipt, document):
     if values.ndim != 2 or values.shape[1] != 4:
         return 'filtered target shape %r != [N,4]' % (list(values.shape),)
     if len(values):
+        try:
+            removed, overflow = cap_same_onset_mask(values[:, 0], values[:, 2],
+                max_events=RULE['max_events_per_onset'])
+        except ValueError as exc:
+            return 'same-onset keep4 contract error: %s' % exc
+        if removed.any():
+            return ('target violates same-onset keep4 rule: %d objects removed at %d overfull onsets'
+                    % (int(removed.sum()), len(overflow)))
         if values[:, 0].min() < 0 or values[:, 0].max() >= duration_us or values[:, 1].max() > duration_us:
             return ('target event outside audio clock (duration_us=%d, max_onset=%d, max_end=%d)'
                     % (duration_us, int(values[:, 0].max()), int(values[:, 1].max())))

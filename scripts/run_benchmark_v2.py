@@ -79,6 +79,8 @@ def local_smoke(args):
     teacher, generation = freeze(ROOT, TAPE, windows=args.windows, per_mode_positive=3, per_mode_silence=1,
                                  anchors_per_mode=1, audios=audios)
     out = Path(args.out_dir)
+    if not out.is_absolute():
+        out = args.root / out
     out.mkdir(parents=True, exist_ok=True)
     for name, value in (('teacher-panel.json', teacher), ('generation-panel.json', generation)):
         (out/name).write_text(json.dumps(value, indent=1)+'\n')
@@ -160,8 +162,8 @@ def checkpoint_run(args):
         # charter_timing_input readout. Absent = the screen default ('with'), settings unchanged.
         settings['charter_timing'] = args.charter_timing
     meta = run_periodic_screen(model, panel, dict(plan, benchmark_v2=settings, plan_sha256=plan_sha),
-        root='/', device=args.device, update=updates,
-        checkpoint=dict(path=str(args.checkpoint), sha256=file_sha(args.checkpoint)))
+        root=args.root, device=args.device, update=updates,
+        checkpoint=dict(path=str(args.checkpoint), sha256=file_sha(args.checkpoint), weights=weights))
     print(json.dumps(meta, indent=1))
 
 

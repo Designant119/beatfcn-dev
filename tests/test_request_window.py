@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from beatfcn.model import features as FE
+from beatfcn.audio.mert2 import REVISION
 from beatfcn.model.full_event_codec import EventVocabulary
 from beatfcn.events.canonical import Event, LineLoc
 from beatfcn.train.mert_features import MertFeatureStore
@@ -21,12 +22,20 @@ def make_features(root, seconds=120, *, center_s=0.02):
     folder.mkdir(parents=True)
     frames = seconds * 25
     rng = np.random.default_rng(7)
+    import hashlib
     for name in ('L12', 'L23'):
         np.save(folder / f'{name}.npy', rng.normal(size=(frames, 1024)).astype(np.float16))
-    np.save(folder / 'times_s.npy', (np.arange(frames) * 0.04 + center_s).astype(np.float32))
+    np.save(folder / 'times_s.npy', (np.arange(frames) * 0.04 + center_s).astype(np.float64))
+    np.save(folder / 'intervals_s.npy', np.stack(
+        (np.arange(frames) * 0.04, (np.arange(frames) + 1) * 0.04), axis=-1).astype(np.float64))
     np.save(folder / 'mel10_complete.npy', rng.normal(size=(frames * 4, 128)).astype(np.float16))
-    (folder / 'receipt.json').write_text(json.dumps(dict(complete=True,
-        metadata=dict(real_samples=seconds * 24000))))
+    samples = seconds * 24000
+    files = {name: dict(bytes=(folder / name).stat().st_size,
+                        sha256=hashlib.sha256((folder / name).read_bytes()).hexdigest())
+             for name in ('L12.npy', 'L23.npy', 'times_s.npy', 'intervals_s.npy', 'mel10_complete.npy')}
+    (folder / 'receipt.json').write_text(json.dumps(dict(complete=True, audio_sha256=audio,
+        decoded_samples=samples, frames=frames,
+        metadata=dict(real_samples=samples, revision=REVISION), files=files)))
     return audio
 
 
@@ -66,6 +75,32 @@ class RequestWindowTests(unittest.TestCase):
         self.assertEqual(short['local'].shape, (2, 250, 1, 1024))
         self.assertEqual(len(short['mel']), 1000)
         self.assertEqual(wide['local'].shape[1], 1500)  # legacy read to end of 60 s song
+
+    def test_mert_store_rejects_weak_or_mismatched_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = make_features(root, seconds=10)
+            receipt_path = root / 'features' / audio / 'receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            for field, value, match in (
+                    ('complete', False, 'incomplete'),
+                    ('audio_sha256', 'b' * 64, 'audio identity'),
+                    ('metadata', dict(receipt['metadata'], revision='0' * 40), 'revision'),
+                    ('files', dict(receipt['files'], **{'L12.npy': {'bytes': 1, 'sha256': '0' * 64}}),
+                     'hash/closure')):
+                broken = dict(receipt, **{field: value})
+                receipt_path.write_text(json.dumps(broken))
+                store = MertFeatureStore(root, root / 'features', request_window=True)
+                with self.assertRaisesRegex(ValueError, match):
+                    store.window(audio, 1_000_000, 2_000_000)
+            receipt_path.write_text(json.dumps(receipt))
+            l12 = root / 'features' / audio / 'L12.npy'
+            values = np.load(l12)
+            values[0, 0] += 1
+            np.save(l12, values)
+            with self.assertRaisesRegex(ValueError, 'hash/closure mismatch'):
+                MertFeatureStore(root, root / 'features', request_window=True).window(
+                    audio, 1_000_000, 2_000_000)
 
     def test_unaligned_mert_phrase_boundary_keeps_the_request_tail(self):
         # Real MERT2 frame centres are 15 ms after the 40 ms grid, so a phrase

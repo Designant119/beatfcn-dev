@@ -1906,6 +1906,34 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
             raise SystemExit('Checkpoint halo_us disagrees with the plan')
 
 
+def validate_tape_binding(root, tape, plan):
+    """A checkpoint benchmark must score the synthetic tape its plan trained on."""
+    plan_tape = plan.get('tape')
+    expected = (plan.get('inputs_sha256') or {}).get(plan_tape) if plan_tape else None
+    if expected:
+        tape_path = Path(tape)
+        if not tape_path.is_absolute():
+            tape_path = Path(root) / tape_path
+        actual = sha_file(tape_path)
+        if actual != expected:
+            raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
+        return actual
+    if not plan_tape:
+        raise SystemExit('--plan has no tape to bind --tape against')
+    plan_tape_path = Path(plan_tape)
+    if not plan_tape_path.is_absolute():
+        plan_tape_path = Path(root) / plan_tape_path
+    if plan_tape_path.is_file():
+        actual_path = Path(tape)
+        if not actual_path.is_absolute():
+            actual_path = Path(root) / actual_path
+        actual = sha_file(actual_path)
+        if sha_file(plan_tape_path) != actual:
+            raise SystemExit('--tape is not the tape recorded in --plan')
+        return actual
+    return None
+
+
 def checkpoint_model(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
@@ -1913,6 +1941,7 @@ def checkpoint_model(args):
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
     plan_sha = sha_file(args.plan)
+    validate_tape_binding(getattr(args, 'root', ROOT), getattr(args, 'tape', TAPE), plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     validate_checkpoint_plan(saved, plan, plan_sha)
     config = FullEventConfig(**saved['config'])
@@ -1928,7 +1957,7 @@ def checkpoint_model(args):
     del saved
     panel = build_training_panel(args.root, plan)
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
-                    plan_sha256=plan_sha)
+                    plan_sha256=plan_sha, weights=getattr(args, 'weights', 'raw'))
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
@@ -2696,6 +2725,13 @@ def run_main():
         a.progress.close()
 
 
+def resume_identity_matches(previous, identity, sample_decoding):
+    """Previous run metadata must bind decoding settings, checkpoint bytes and weights."""
+    return (previous.get('decoding') == sample_decoding
+            and previous.get('checkpoint', {}).get('sha256') == identity.get('sha256')
+            and previous.get('checkpoint', {}).get('weights') == identity.get('weights'))
+
+
 def decode_samples(a, out, panel, model, features, identity, intensity_dim, cell_us, condition_provider, pool_n):
     """Decode the sample pool with incremental results; a --resume keeps what is already finished."""
     a.decode_stats = {}
@@ -2708,7 +2744,7 @@ def decode_samples(a, out, panel, model, features, identity, intensity_dim, cell
     a.completed = {}
     if a.resume and (out/'samples.jsonl').exists():
         previous = json.loads((out/'run-meta.json').read_text())
-        if previous['decoding'] != sample_decoding or previous['checkpoint'].get('sha256') != identity.get('sha256'):
+        if not resume_identity_matches(previous, identity, sample_decoding):
             raise SystemExit(f'--resume: decoding or checkpoint differs from the run in {out}; samples would not compare')
         from beatfcn.train.rollout_resume import resume_deadline_prefix
         for key, state in load_samples(out/'samples.jsonl', repair=True).items():

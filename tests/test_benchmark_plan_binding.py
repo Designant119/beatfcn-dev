@@ -51,6 +51,67 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'vocabulary disagrees'):
             validate_checkpoint_plan(saved, plan, 'any-plan-sha')
 
+    def test_benchmark_v2_checkpoint_run_records_weights_and_plan_root(self):
+        from unittest.mock import patch
+        from scripts import run_benchmark_v2 as b2
+        from beatfcn.model.full_event_codec import EventVocabulary
+        from beatfcn.model.full_event_model import FullEventModel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            torch.manual_seed(0)
+            cfg = asdict(FullEventConfig(d=8, heads=2, kv_heads=1, ffn=16,
+                encoder_layers=1, decoder_layers=1, tap_dim=4, taps=2, bands=1,
+                band_slots=1, dropout=0.))
+            model = FullEventModel(FullEventConfig(**cfg), EventVocabulary())
+            checkpoint = root / 'step-000008.pt'
+            plan_path = root / 'plan.json'
+            plan_path.write_text(json.dumps(dict(id='p', config=cfg, vocabulary={},
+                halo_us=4_000_000, tape='tape.json', mel_normalization='none',
+                accum_steps=4, inputs_sha256={}), indent=1))
+            plan_sha = __import__('hashlib').sha256(plan_path.read_bytes()).hexdigest()
+            torch.save(dict(plan_sha256=plan_sha, config=cfg, vocabulary={},
+                model=model.state_dict(), ema=dict(decay=.999, model=model.state_dict()),
+                progress=dict(halo_us=4_000_000), updates=8), checkpoint)
+            teacher = root/'teacher.json'; teacher.write_text('{}')
+            generation = root/'generation.json'; generation.write_text('{}')
+            args = SimpleNamespace(plan=plan_path, checkpoint=checkpoint, root=root,
+                device='cpu', max_wall_s=10., teacher_protocol=teacher,
+                generation_protocol=generation, out_dir=root/'runs',
+                max_batch_rows=4, seeds=1, field_temperature=None,
+                charter_timing=None, onset_fusion=None, guidance=None, weights='ema')
+            seen = {}
+            def fake_screen(model, panel, plan, *, root, device, update, checkpoint):
+                seen.update(root=root, checkpoint=checkpoint, plan_sha256=plan.get('plan_sha256'))
+                return dict(path='x.json', complete=True)
+            class FakePanel:
+                features = SimpleNamespace(records={})
+            with patch('beatfcn.train.training_panel.build_training_panel', return_value=FakePanel()), \
+                 patch('beatfcn.train.periodic_requirements.run_periodic_screen', fake_screen):
+                b2.checkpoint_run(args)
+            self.assertEqual(seen['root'], root)
+            self.assertEqual(seen['checkpoint']['weights'], 'ema')
+            self.assertEqual(seen['plan_sha256'], plan_sha)
+
+    def test_workflow_benchmark_binds_tape_to_plan_tape(self):
+        from scripts.run_workflow_benchmark import validate_tape_binding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root / 'tape.json'; tape.write_text('{"tape": 1}')
+            digest = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            plan = dict(tape='tape.json', inputs_sha256={'tape.json': digest})
+            self.assertEqual(validate_tape_binding(root, 'tape.json', plan), digest)
+            other = root / 'other.json'; other.write_text('{"tape": 2}')
+            with self.assertRaises(SystemExit):
+                validate_tape_binding(root, 'other.json', plan)
+
+    def test_workflow_resume_identity_includes_weights(self):
+        from scripts.run_workflow_benchmark import resume_identity_matches
+        identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='ema')
+        decoding = dict(rule='greedy_argmax_legal')
+        previous = dict(decoding=decoding, checkpoint=dict(sha256='s', weights='ema'))
+        self.assertTrue(resume_identity_matches(previous, identity, decoding))
+        self.assertFalse(resume_identity_matches(previous, dict(identity, weights='raw'), decoding))
+
     def test_both_benchmark_entry_points_reject_unrelated_plan(self):
         from scripts import run_benchmark_v2 as b2
         from scripts import run_continuation_benchmark as cb

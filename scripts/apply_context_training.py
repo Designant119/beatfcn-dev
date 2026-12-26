@@ -51,10 +51,12 @@ def tape_records(root, tape):
 
 def rebuild(original, records, *, mode_weights=None):
     train = [i for i, row in enumerate(records) if row['split'] == 'train']
+    from beatfcn.train.counterfactual_exposure import phrase_key_map
     kwargs = dict(steps=len(original['steps']), seed=original['seed'], mix=original['treatment_mix'],
                   dropout=original['condition_dropout'], pool_identity=original['pool_identity'],
                   song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
-                  unconditional_native=original.get('unconditional_native', False))
+                  unconditional_native=original.get('unconditional_native', False),
+                  phrase_of=phrase_key_map(records, train))
     if mode_weights is not None:
         kwargs.update(mode_weights=mode_weights, mode_of={i: records[i]['mode'] for i in train})
     return build_exposure(train, **kwargs)
