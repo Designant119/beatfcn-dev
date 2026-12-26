@@ -91,6 +91,12 @@ def validation_enrichment(panel, plan, root=None):
 
     Matches the training input contract for charter_timing/history_context/
     alternative_context without dropout draws; returns None when off.
+
+    Validation deliberately evaluates the context-enabled branch: history and
+    alternative contexts are drawn deterministically with ``applied=True`` and
+    charter timing is always present (``dropped=False``). Training still applies
+    the plan's stochastic p/dropout, so validation CE measures context-on
+    behaviour rather than the training mixture.
     """
     config = plan.get('config') or {}
     timing = None
@@ -114,6 +120,10 @@ def validation_enrichment(panel, plan, root=None):
     def enrich(index, row, inputs):
         record = panel.records[index]
         request = event_request(record['request'])
+        mel_times = inputs.get('mel_times')
+        batched = torch.is_tensor(mel_times) and mel_times.ndim == 2
+        if batched and int(mel_times.shape[0]) != 1:
+            raise ValueError('validation_enrichment expects a single-request batch')
         history_sources = ()
         if history is not None:
             from beatfcn.train.history_context import (chart_arrays, draw_history,
@@ -137,16 +147,31 @@ def validation_enrichment(panel, plan, root=None):
             reference, _ = reference_inputs_with_alternative(request, record, history_sources,
                 alternative_sources, max_rows=max_rows)
             for key, value in reference.items():
+                if batched:
+                    value = np.asarray(value)[None]
                 if device is not None:
                     dtype = torch.bool if key.endswith('_valid') else torch.float32
                     value = torch.as_tensor(value, device=device, dtype=dtype)
                 inputs[key] = value
         if timing is not None:
             from beatfcn.train.charter_timing import attach_window_beat
-            cpu = {'mel_times': np.asarray(inputs['mel_times'].detach().cpu()),
-                   'mel_valid': np.asarray(inputs['mel_valid'].detach().cpu())}
-            attach_window_beat(cpu, timing, record.get('chart_id'), request.start_us, dropped=False)
-            value = torch.as_tensor(cpu['beat'], device=device, dtype=torch.float32)
+            mel_times_np = np.asarray(inputs['mel_times'].detach().cpu())
+            mel_valid_np = (np.asarray(inputs['mel_valid'].detach().cpu())
+                            if 'mel_valid' in inputs else None)
+            if batched:
+                cpu = {'mel_times': mel_times_np[0]}
+                if mel_valid_np is not None:
+                    cpu['mel_valid'] = mel_valid_np[0]
+                attach_window_beat(cpu, timing, record.get('chart_id'),
+                    request.start_us, dropped=False)
+                value = torch.as_tensor(cpu['beat'][None], device=device, dtype=torch.float32)
+            else:
+                cpu = {'mel_times': mel_times_np}
+                if mel_valid_np is not None:
+                    cpu['mel_valid'] = mel_valid_np
+                attach_window_beat(cpu, timing, record.get('chart_id'),
+                    request.start_us, dropped=False)
+                value = torch.as_tensor(cpu['beat'], device=device, dtype=torch.float32)
             inputs['beat'] = value
         return inputs
     return enrich
