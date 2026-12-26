@@ -88,10 +88,15 @@ def checkpoint_setup(args):
     updates = saved.get('updates')
     del saved
     panel = build_training_panel(args.root, plan)
+    tape_path = Path(plan['tape'])
+    if not tape_path.is_absolute():
+        tape_path = Path(args.root) / tape_path
+    tape_sha256 = (sha_file(tape_path) if tape_path.is_file()
+                   else (plan.get('inputs_sha256') or {}).get(plan.get('tape')))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
                     updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
                     plan_history_context=plan.get('history_context'), tape=plan['tape'],
-                    tape_sha256=(plan.get('inputs_sha256') or {}).get(plan.get('tape')))
+                    tape_sha256=tape_sha256)
     return model, panel, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
