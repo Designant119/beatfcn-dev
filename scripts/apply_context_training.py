@@ -43,43 +43,52 @@ def key(path):
         return str(path)
 
 
+def tape_panel(root, tape):
+    """TapePanel (records + charts) in LocalRequestPanel/MertRequestPanel order."""
+    from scripts.freeze_benchmark_v2 import TapePanel
+    return TapePanel(root, tape)
+
+
 def tape_records(root, tape):
     """Records in LocalRequestPanel/MertRequestPanel order (identity = pool hash)."""
-    from scripts.freeze_benchmark_v2 import TapePanel
-    return TapePanel(root, tape).records
+    return tape_panel(root, tape).records
 
 
-def rebuild(original, records, *, mode_weights=None):
+def rebuild(original, records, *, mode_weights=None, charts=()):
     train = [i for i, row in enumerate(records) if row['split'] == 'train']
     from beatfcn.train.counterfactual_exposure import phrase_key_map
     kwargs = dict(steps=len(original['steps']), seed=original['seed'], mix=original['treatment_mix'],
                   dropout=original['condition_dropout'], pool_identity=original['pool_identity'],
                   song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
                   unconditional_native=original.get('unconditional_native', False),
-                  phrase_of=phrase_key_map(records, train))
+                  phrase_of=phrase_key_map(records, train, charts))
     if mode_weights is not None:
         kwargs.update(mode_weights=mode_weights, mode_of={i: records[i]['mode'] for i in train})
     return build_exposure(train, **kwargs)
 
 
 def apply(plan, *, root=ROOT, mode_weights=None, history_context=None, records=None,
-          allow_legacy_unconditional=False):
+          charts=None, allow_legacy_unconditional=False):
     """Return (new plan, new exposure or None when the exposure is unchanged)."""
     original = json.loads((Path(root)/plan['exposure']).read_text())
     if original.get('unconditional_native') is not True and not allow_legacy_unconditional:
         raise ValueError('Legacy exposure lacks unconditional_native=True; rebuild the exposure and plan '
                          'with the current prepare_native_counterfactual_training before adding context, '
                          'or pass --allow-legacy-unconditional to replay the old exposure exactly')
-    records = tape_records(root, plan['tape']) if records is None else records
+    if records is None:
+        panel = tape_panel(root, plan['tape'])
+        records, charts = panel.records, (panel.charts if charts is None else charts)
+    elif charts is None:
+        charts = ()
     pool = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if pool != original['pool_identity']:
         raise ValueError('Tape records differ from the exposure pool identity')
-    if rebuild(original, records) != original:
+    if rebuild(original, records, charts=charts) != original:
         raise ValueError('The original exposure does not reproduce from its recorded settings')
     plan = json.loads(json.dumps(plan))
     exposure = None
     if mode_weights is not None:
-        exposure = rebuild(original, records, mode_weights=mode_weights)
+        exposure = rebuild(original, records, mode_weights=mode_weights, charts=charts)
         plan['mode_weights'] = exposure['mode_weights']
         counterfactual = plan.setdefault('counterfactual', {})
         counterfactual.update(epochs=exposure['epochs'], complete_epochs=exposure['complete_epochs'],

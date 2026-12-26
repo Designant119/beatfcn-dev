@@ -85,14 +85,15 @@ def main():
                    help='replay an old exposure whose unconditional rows use edited targets (unsafe for new training)')
     args = a.parse_args()
     from beatfcn.train.counterfactual_exposure import build_exposure
-    from scripts.apply_context_training import tape_records
+    from scripts.apply_context_training import tape_panel
     plan = json.loads(args.plan.read_text())
     original = json.loads(Path(plan['exposure']).read_text())
     if original.get('unconditional_native') is not True and not args.allow_legacy_unconditional:
         raise SystemExit('legacy exposure lacks unconditional_native=True; rebuild the exposure and plan '
                          'with the current prepare_native_counterfactual_training first, or pass '
                          '--allow-legacy-unconditional to replay the old exposure exactly')
-    records = tape_records(Path('/'), plan['tape'])
+    panel = tape_panel(Path('/'), plan['tape'])
+    records, charts = panel.records, panel.charts
     pool = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if pool != original['pool_identity']:
         raise SystemExit('tape records differ from the round-3 exposure pool identity')
@@ -107,7 +108,7 @@ def main():
                               song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
                               unconditional_native=original.get('unconditional_native', False),
                               mode_weights=WEIGHTS, mode_of=tags,
-                              phrase_of=phrase_key_map(records, train))
+                              phrase_of=phrase_key_map(records, train, charts))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     exposure_path = args.out_dir / 'exposure.json'
     exposure_path.write_text(json.dumps(exposure, ensure_ascii=False, separators=(',', ':')) + '\n')
