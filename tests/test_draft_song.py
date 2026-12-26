@@ -400,9 +400,14 @@ class EvolveCheckpointLoadTests(unittest.TestCase):
                             ema=dict(decay=.9, updates=3), updates=3, init={}), legacy)
             _, old_identity, _ = ds.load_model(legacy, 'cpu')
             self.assertFalse(old_identity['evolve_metadata'])
-            digest, resolved = ds.reconcile_plan_identity(old_identity, plan, json.loads(plan.read_text()))
+            with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+                ds.reconcile_plan_identity(old_identity, plan, json.loads(plan.read_text()))
+            with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                digest, resolved = ds.reconcile_plan_identity(old_identity, plan,
+                    json.loads(plan.read_text()), allow_legacy_plan_window=True)
             self.assertEqual(digest, sha(plan))
             self.assertEqual((resolved['window_mode'], resolved['halo_us']), ('request', 2_000_000))
+            self.assertTrue(resolved['legacy_plan_window_assumed'])
 
     def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
         config = tiny_config()
