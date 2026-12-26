@@ -136,6 +136,95 @@ class PhraseConditionSharingTests(unittest.TestCase):
         np.testing.assert_array_equal(first['inputs']['controls'], second['inputs']['controls'])
         np.testing.assert_allclose(first['inputs']['intensity'], second['inputs']['intensity'])
 
+    def _legacy_b_tape(self, root):
+        import json
+        from scripts.freeze_benchmark_v2 import TapePanel
+        chart = dict(chart_id='phira:b', audio_sha256='a' * 64, component='c:b', split='train',
+                     mode='phira', stratum='x', duration_us=32_000_000,
+                     phrase_bounds=[10_000_000],
+                     requests=[dict(mode='phira', start_us=start, end_us=start + 8_000_000,
+                                    duration_us=32_000_000)
+                               for start in range(0, 32_000_000, 8_000_000)])
+        (root / 'tape.json').write_text(json.dumps(dict(complete=True, failures=[], charts=[chart])))
+        panel = TapePanel(root, 'tape.json')
+        return panel.records, panel.charts
+
+    def test_apply_context_training_uses_legacy_phrase_bounds_charts(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from scripts.apply_context_training import apply
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records, charts = self._legacy_b_tape(root)
+            train = list(range(len(records)))
+            pool = hashlib.sha256(json.dumps(records, sort_keys=True,
+                separators=(',', ':')).encode()).hexdigest()
+            phrase_of = phrase_key_map(records, train, charts)
+            self.assertEqual(phrase_of[0], phrase_of[1])
+            original = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                                      unconditional_native=True, phrase_of=phrase_of)
+            (root / 'exposure.json').write_text(json.dumps(original))
+            plan = dict(exposure='exposure.json', tape='tape.json', inputs_sha256={})
+            new, exposure = apply(plan, root=root, mode_weights={'phira': 1.0})
+            expected = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                unconditional_native=True, phrase_of=phrase_of,
+                mode_weights={'phira': 1.0}, mode_of={i: 'phira' for i in train})
+            self.assertEqual(exposure, expected)
+            self.assertEqual(new['mode_weights'], expected['mode_weights'])
+
+    def test_build_round4_plan_uses_legacy_phrase_bounds_charts(self):
+        import contextlib
+        import hashlib
+        import io
+        import json
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from scripts.build_round4_plan import WEIGHTS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records, charts = self._legacy_b_tape(root)
+            train = list(range(len(records)))
+            pool = hashlib.sha256(json.dumps(records, sort_keys=True,
+                separators=(',', ':')).encode()).hexdigest()
+            phrase_of = phrase_key_map(records, train, charts)
+            original = build_exposure(train, steps=4, seed=2, pool_identity=pool,
+                                      unconditional_native=True, phrase_of=phrase_of)
+            exposure_path = root / 'r3-exposure.json'
+            exposure_path.write_text(json.dumps(original))
+            tags = {str(i): 'phira:plain' for i in train}
+            tags_path = root / 'tags.json'
+            tags_path.write_text(json.dumps(dict(tags=tags)))
+            init_path = root / 'init.pt'
+            init_path.write_bytes(b'weights')
+            base = dict(id='r3', accum_steps=16, exposure=str(exposure_path),
+                        tape=str(root / 'tape.json'), checkpoint_every=16000,
+                        inputs_sha256={str(exposure_path): 'old', str(root / 'tape.json'): 't'},
+                        alternative_context=dict(p=.7),
+                        learning_rate_schedule=dict(warmup_updates=300, total_updates=12000,
+                                                    minimum_lr=5e-6),
+                        benchmark_v2=dict(every_optimizer_updates=4000, history_dir='x'), relaunch={})
+            plan_path = root / 'r3-plan.json'
+            plan_path.write_text(json.dumps(base))
+            out_dir = root / 'r4'
+            argv = ['build_round4_plan', '--plan', str(plan_path), '--tags', str(tags_path),
+                    '--init', str(init_path), '--out-dir', str(out_dir),
+                    '--updates', '2', '--seed', '5']
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
+                from scripts import build_round4_plan
+                build_round4_plan.main()
+            expected = build_exposure(train, steps=2 * 16, seed=5,
+                mix=original['treatment_mix'], dropout=original['condition_dropout'],
+                pool_identity=pool, song_chunk=original['song_chunk'],
+                unconditional_native=True, mode_weights=WEIGHTS,
+                mode_of={i: 'phira:plain' for i in train},
+                phrase_of=phrase_of)
+            self.assertEqual(json.loads((out_dir / 'exposure.json').read_text()), expected)
+            self.assertTrue((out_dir / 'plan.json').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()
