@@ -16,6 +16,7 @@ from beatfcn.model.full_event_codec import EventRequest, EventVocabulary, encode
 from beatfcn.train.data import chart_from_canon, model_shift_us
 from beatfcn.train.event_conditions import encode_controls, training_labels
 from beatfcn.train.local_canonical_audit import rhythm_fingerprint
+from beatfcn.train.same_onset_filter import RULE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,6 +71,15 @@ def _fit_dense_span(events, heads, start, end):
     return spans
 
 
+def keep4_events(events):
+    """Apply the current same-onset keep4 rule in canonical input order."""
+    from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
+    events = tuple(events)
+    removed, _ = cap_same_onset_mask([e.onset_us for e in events],
+        [TYPES.index(e.type) for e in events], max_events=RULE['max_events_per_onset'])
+    return tuple(event for event, drop in zip(events, removed) if not drop)
+
+
 def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None):
     events = sorted(events, key=lambda e: (e.onset_us, e.event_id))
     if any(e.onset_us < 0 or e.onset_us >= duration_us or e.end_us > duration_us for e in events):
@@ -91,13 +101,13 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             from beatfcn.model import features as FE
             core_us = FE.MAX_CORE_US
     edges = [0, *sorted({int(b) for b in (bounds or ()) if 0 < int(b) < duration_us}), duration_us]
-    for start, end in zip(edges, edges[1:]):
-        if core_us and end - start > core_us:
+    for phrase_index, (phrase_start, phrase_end) in enumerate(zip(edges, edges[1:])):
+        if core_us and phrase_end - phrase_start > core_us:
             # Never emit a request longer than the model's core.
-            cuts = list(range(start, end, core_us)) + [end]
+            cuts = list(range(phrase_start, phrase_end, core_us)) + [phrase_end]
             spans = list(zip(cuts, cuts[1:]))
         else:
-            spans = [(start, end)]
+            spans = [(phrase_start, phrase_end)]
         dense_fitted = []
         for span_start, span_end in spans:
             dense_fitted.extend(_fit_dense_span(events, heads, span_start, span_end))
@@ -115,6 +125,8 @@ def requests_for_chart(events, mode, duration_us, split, bounds=(), core_us=None
             rows.append(dict(request=asdict(request), target_start=lo, target_stop=hi,
                 token_start=token_offset, token_stop=token_offset+len(encoded),
                 tokens=len(encoded), event_count=hi-lo,
+                phrase_index=phrase_index, phrase_start_us=int(phrase_start),
+                phrase_end_us=int(phrase_end),
                 types=dict(Counter(e.type for e in events[lo:hi])), incoming_holds=len(carry),
                 crossing_outgoing_holds=sum(e.is_hold and e.end_us > end for e in events[lo:hi]),
                 controls=controls.tolist(), bands=bands if split == 'train' else None,
@@ -143,6 +155,7 @@ def run(plan_path):
         'beatfcn/train/event_conditions.py', 'beatfcn/events/controls.py', 'beatfcn/train/data.py']}
     result = json.loads(output.read_text()) if output.exists() else dict(id=plan['id'],
         plan_sha256=sha(plan_path), code_sha256=code,
+        clock_contract='native-v1', drag_policy_id=RULE['id'],
         vocabulary=asdict(EventVocabulary()),  # tape 词表指纹：panel 加载时不一致即拒绝
         charts=[], failures=[], attempts=[], complete=False,
         training_ready=False, optimizer_updates=0, cloud_compute_calls=0)
@@ -210,9 +223,10 @@ def run(plan_path):
             if sha(path) != receipt['sha256']:
                 raise ValueError('Canonical cache changed')
             source = chart_from_canon(json.loads(path.read_text()), model_shift_us(row, True))
-            view = build_model_view(row['mode'], (), source.events)
+            retained = keep4_events(source.events)
+            view = build_model_view(row['mode'], (), retained)
             events = tuple(e for group in view.target_groups for e in group.events)
-            if view.quarantine or len(events) != len(source.events) or rhythm_fingerprint(row['mode'], events) != chart['model_rhythm_sha256']:
+            if view.quarantine or len(events) != len(retained) or rhythm_fingerprint(row['mode'], events) != chart['model_rhythm_sha256']:
                 raise ValueError('Model target differs from source gate')
             duration = clock[chart['audio_sha256']]['decoded_samples']*1_000_000//24000
             requests, tokens, targets = requests_for_chart(events, row['mode'], duration, chart['split'])

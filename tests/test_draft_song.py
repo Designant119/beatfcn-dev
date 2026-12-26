@@ -375,6 +375,35 @@ class TableTests(unittest.TestCase):
 
 
 class EvolveCheckpointLoadTests(unittest.TestCase):
+    def test_evolve_checkpoint_metadata_window_halo_and_old_plan_fallback(self):
+        config = tiny_config()
+        torch.manual_seed(1)
+        raw, ema = FullEventModel(config), FullEventModel(config)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'step-000003.pt'
+            plan = Path(tmp)/'plan.json'
+            plan.write_text(json.dumps(dict(request_window=True, halo_us=2_000_000)))
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='t', config=asdict(config), vocabulary={},
+                            weights='ema', model=ema.state_dict(), raw=raw.state_dict(),
+                            ema=dict(decay=.9, updates=3), updates=3, init={},
+                            window_mode='request', halo_us=2_000_000,
+                            base_plan_sha256=sha(plan)), path)
+            _, identity, _ = ds.load_model(path, 'cpu')
+            self.assertTrue(identity['evolve_metadata'])
+            self.assertEqual((identity['window_mode'], identity['halo_us']), ('request', 2_000_000))
+            self.assertEqual(identity['plan_sha256'], sha(plan))
+            self.assertEqual(ds.validate_plan_identity(identity, plan, json.loads(plan.read_text())), sha(plan))
+            # Older evolve files lack metadata: the supplied plan supplies window/halo.
+            legacy = Path(tmp)/'legacy.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='t', config=asdict(config), vocabulary={},
+                            weights='ema', model=ema.state_dict(), raw=raw.state_dict(),
+                            ema=dict(decay=.9, updates=3), updates=3, init={}), legacy)
+            _, old_identity, _ = ds.load_model(legacy, 'cpu')
+            self.assertFalse(old_identity['evolve_metadata'])
+            digest, resolved = ds.reconcile_plan_identity(old_identity, plan, json.loads(plan.read_text()))
+            self.assertEqual(digest, sha(plan))
+            self.assertEqual((resolved['window_mode'], resolved['halo_us']), ('request', 2_000_000))
+
     def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
         config = tiny_config()
         torch.manual_seed(1)

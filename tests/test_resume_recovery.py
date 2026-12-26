@@ -1,6 +1,11 @@
 """Crash after an eval/benchmark report save must resume from the last full checkpoint."""
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from scripts import run_local_song_baseline as baseline
 from scripts.run_local_song_baseline import (restore_resume_report,
     resume_loader_start)
 
@@ -59,6 +64,43 @@ class ResumeReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'counts differ'):
             restore_resume_report(report, self.saved(),
                 checkpoint=report['checkpoint'], checkpoint_sha=report['checkpoint_sha256'])
+
+    def test_resume_report_without_checkpoint_pointer_is_rejected_cleanly(self):
+        # A hard kill/preemption after the first preflight save but before the
+        # first full checkpoint leaves checkpoint=null and no "error" field.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root/'training.json'
+            (root/'health.json').write_text(json.dumps({'passed': True}))
+            (root/'features.json').write_text(json.dumps({'complete': True}))
+            (root/'exposure.json').write_text(json.dumps(dict(
+                steps=[dict(effective_update=1, indices=[0, 1, 2, 3])],
+                pool_identity=__import__('hashlib').sha256(b'[]').hexdigest())))
+            plan = dict(id='x', output=str(output), inputs_sha256={}, code_sha256={},
+                health=str(root/'health.json'), features=str(root/'features.json'),
+                seed=1, cpu_threads=1, steps=1, accum_steps=1, learning_rate=1e-3,
+                data_contract_version=2, config=dict(d=8, heads=2, kv_heads=1, ffn=16,
+                    encoder_layers=1, decoder_layers=1, tap_dim=4, taps=2, bands=1, band_slots=1),
+                exposure=str(root/'exposure.json'), physical_microbatch_requests=4,
+                device='cpu', max_train_wall_s=10, tape='tape.json', vocabulary={})
+            plan_path = root/'plan.json'
+            plan_path.write_text(json.dumps(plan))
+            plan_sha = baseline.sha(plan_path)
+            output.write_text(json.dumps(dict(plan_sha256=plan_sha, complete=False,
+                updates=0, checkpoint=None, checkpoint_sha256=None)))
+
+            class FakeFeatures:
+                records = {}
+
+            class FakePanel:
+                records = []
+                charts = []
+                features = FakeFeatures()
+
+            with patch('beatfcn.train.training_panel.build_training_panel',
+                       return_value=FakePanel()):
+                with self.assertRaisesRegex(ValueError, 'no complete checkpoint'):
+                    baseline.run(plan_path, resume=True)
 
 
 if __name__ == '__main__':

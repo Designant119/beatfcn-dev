@@ -25,7 +25,8 @@ from types import SimpleNamespace
 
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.model import features as FE
-from beatfcn.train.counterfactual_exposure import FORMAT, condition_inputs, sample_conditions, target_conditions
+from beatfcn.train.counterfactual_exposure import (FORMAT, condition_inputs, sample_conditions,
+    target_conditions, phrase_key_map)
 from beatfcn.train.charter_timing import (ChartTimingTable, attach_window_beat, normalize_charter_timing,
                                           timing_dropped)
 LEVEL_CURVE_TAG = 909
@@ -68,6 +69,11 @@ from beatfcn.train.history_context import (chart_arrays, draw_history, history_s
                                            normalize_history_context, reference_inputs)
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request, request_inputs
 from beatfcn.train.local_panel import collate
+
+
+def _request_condition_key(dataset, request_index):
+    fn = getattr(dataset, 'condition_key', None)
+    return fn(request_index) if fn is not None else int(request_index)
 
 
 class ExposureDataset(Dataset):
@@ -333,9 +339,15 @@ class CounterfactualExposureDataset(ExposureDataset):
         self.song_style = None if not song_style else float(song_style['p'])
         self._song_bands_cache = {}
         self._song_rate = {}
+        self.phrase_keys = phrase_key_map(panel.records, range(len(panel.records)),
+                                          getattr(panel, 'charts', ()))
 
-    def draw_halo(self, request_index, edit_seed):
-        """Deterministic per-request training halo (None keeps the plan's fixed nominal halo)."""
+    def condition_key(self, request_index):
+        keys = getattr(self, 'phrase_keys', None)
+        return keys.get(int(request_index), int(request_index)) if keys is not None else int(request_index)
+
+    def draw_halo(self, condition_key, edit_seed):
+        """Deterministic per-phrase training halo (None keeps the plan's fixed nominal halo)."""
         if self.halo_range is None:
             return None
         lo, hi = self.halo_range
@@ -343,7 +355,7 @@ class CounterfactualExposureDataset(ExposureDataset):
             return lo
         steps = (hi - lo) // FE.CELL_US
         draw = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, HALO_RANGE_TAG,
-            int(request_index) & 0xFFFFFFFF, int(edit_seed) & 0xFFFFFFFF]).integers(0, steps + 1)
+            int(condition_key) & 0xFFFFFFFF, int(edit_seed) & 0xFFFFFFFF]).integers(0, steps + 1)
         return int(lo + int(draw) * FE.CELL_US)
 
     def sample(self, request_index, rate, *, edit_seed, curve_specified, specified_fields,
@@ -360,8 +372,9 @@ class CounterfactualExposureDataset(ExposureDataset):
         record = self.panel.records[request_index]
         if record['split'] != 'train':
             raise ValueError('Training exposure touches validation')
+        condition_key = _request_condition_key(self, request_index)
         if halo_us is None:
-            halo_us = self.draw_halo(request_index, edit_seed)
+            halo_us = self.draw_halo(condition_key, edit_seed)
         request = event_request(record['request'])
         native = self.panel.targets(request_index)
         events = native
@@ -415,7 +428,8 @@ class CounterfactualExposureDataset(ExposureDataset):
         return dict(inputs=inputs, sequence=sequence), audit
 
     def _song_style_shown(self, request_index, record, request, edit_seed, audit):
-        u = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, SONG_STYLE_TAG, int(request_index) & 0xFFFFFFFF,
+        condition_key = _request_condition_key(self, request_index)
+        u = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, SONG_STYLE_TAG, int(condition_key) & 0xFFFFFFFF,
                                    int(edit_seed) & 0xFFFFFFFF]).random()
         if u >= self.song_style or not audit['shown_fields']:
             return None
@@ -435,7 +449,8 @@ class CounterfactualExposureDataset(ExposureDataset):
         return shown or None
 
     def _level_request(self, request_index, record, request, rate, edit_seed):
-        u = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, LEVEL_CURVE_TAG, int(request_index) & 0xFFFFFFFF,
+        condition_key = _request_condition_key(self, request_index)
+        u = np.random.default_rng([int(self.history_seed) & 0xFFFFFFFF, LEVEL_CURVE_TAG, int(condition_key) & 0xFFFFFFFF,
                                    int(edit_seed) & 0xFFFFFFFF]).random()
         if u >= self.level_curve['p']:
             return None
@@ -454,7 +469,8 @@ class CounterfactualExposureDataset(ExposureDataset):
     def _attach_timing(self, inputs, request_index, record, request, rate, timing_key):
         if timing_key is None:
             raise ValueError('charter_timing needs the slot draw key (exposure epoch/occurrence)')
-        dropped = timing_dropped(self.history_seed, request_index, timing_key, self.timing['dropout'])
+        dropped = timing_dropped(self.history_seed, _request_condition_key(self, request_index), timing_key,
+                                 self.timing['dropout'])
         info = attach_window_beat(inputs, self.timing_table, record['chart_id'], request.start_us, dropped=dropped)
         info.update(dropped=bool(dropped), dropout=self.timing['dropout'], key=timing_key,
                     edited_target=rate is not None)
@@ -469,13 +485,13 @@ class CounterfactualExposureDataset(ExposureDataset):
         if self.history is not None:
             if history_key is None:
                 raise ValueError('history_context needs the slot draw key (exposure epoch/occurrence)')
-            draw = draw_history(self.history, self.history_seed, request_index, history_key)
+            draw = draw_history(self.history, self.history_seed, _request_condition_key(self, request_index), history_key)
             history_sources_, history_info = history_sources(chart_arrays(self.panel, record['chart_index']), request,
                 draw, self.history, chart_id=record.get('chart_id', str(record['chart_index'])),
                 audio_sha256=record['audio_sha256'])
         if alternative_key is None:
             raise ValueError('alternative_context needs the slot draw key (exposure epoch/occurrence)')
-        draw = draw_alternative(self.alternative, self.history_seed, request_index, alternative_key)
+        draw = draw_alternative(self.alternative, self.history_seed, _request_condition_key(self, request_index), alternative_key)
         source, alternative_info = alternative_source(self.siblings, request, record, draw, self.alternative)
         alternative_sources = (source,) if source is not None else ()
         if history_sources_ or alternative_sources:
@@ -494,7 +510,7 @@ class CounterfactualExposureDataset(ExposureDataset):
             return dict(applied=False, reason='edited_target_native_only')
         if history_key is None:
             raise ValueError('history_context needs the slot draw key (exposure epoch/occurrence)')
-        draw = draw_history(self.history, self.history_seed, request_index, history_key)
+        draw = draw_history(self.history, self.history_seed, _request_condition_key(self, request_index), history_key)
         sources, info = history_sources(chart_arrays(self.panel, record['chart_index']), request, draw,
             self.history, chart_id=record.get('chart_id', str(record['chart_index'])),
             audio_sha256=record['audio_sha256'])

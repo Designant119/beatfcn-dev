@@ -17,12 +17,14 @@ import numpy as np
 import torch
 
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
+from beatfcn.model.full_event_codec import FIELDS
 from beatfcn.model.local_song_rollout import generate_complete_songs
 from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
 from beatfcn.train.density_curve import grid_density_curve
 from beatfcn.train.local_panel import collate
-from beatfcn.train.training_objective import training_loss, exposure_group_loss, update_learning_rate, gradient_norms
+from beatfcn.train.training_objective import (training_loss, exposure_group_loss, update_learning_rate,
+    gradient_norms, onset_pos_weight_from_counts)
 from beatfcn.train.exposure_loader import (make_vocabulary, is_default_vocabulary, request_sequence, onset_supervision,
     plan_loader_settings)
 from beatfcn.train.counterfactual_exposure import FORMAT as COUNTERFACTUAL_FORMAT
@@ -46,6 +48,61 @@ def write_json(path, value):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)+'\n')
     tmp.replace(path)
+
+
+def microbatch_group_context(prepared, plan, onset_settings):
+    """Normalization context for a microbatch smaller than its 4-request group.
+
+    The runner processes all microbatches of one 4-request exposure group in
+    one update iteration; the group's active-kind request count and onset
+    positive/negative mass are computed here once and passed to each micro
+    loss so sparse auxiliary terms stay independent of physical microbatch
+    size.
+    """
+    loss = plan.get('loss') or {}
+    if not loss:
+        return None, None
+    kind_index = FIELDS.index('kind')
+    total_kind_requests = 0
+    want_onset = (onset_settings is not None and float(loss.get('onset_weight', 0.)) > 0
+                  and loss.get('onset_pos_weight') is None)
+    positive = negative = None
+    for ids, cpu_inputs, cpu_sequence in prepared:
+        fields = cpu_sequence.get('fields') if cpu_sequence is not None else None
+        if fields is not None:
+            valid = cpu_sequence['valid'].bool()
+            total_kind_requests += int(((fields == kind_index) & valid).sum(-1).gt(0).sum())
+        if want_onset and 'onset_targets' in cpu_sequence and 'onset_valid' in cpu_sequence:
+            targets = cpu_sequence['onset_targets'].float()
+            if targets.ndim == 2:
+                targets = targets[..., None]
+            weight = cpu_sequence['onset_valid'].bool().unsqueeze(-1).float()
+            p = (targets * weight).sum((0, 1))
+            n = ((1 - targets) * weight).sum((0, 1))
+            positive = p if positive is None else positive + p
+            negative = n if negative is None else negative + n
+    pos_weight = (onset_pos_weight_from_counts(positive, negative)
+                  if want_onset and positive is not None else None)
+    return max(total_kind_requests, 1), pos_weight
+
+
+def set_optimizer_learning_rate(optimizer, learning_rate):
+    """Apply the plan's base LR after loading a parent optimizer state."""
+    for group in optimizer.param_groups:
+        group['lr'] = float(learning_rate)
+
+
+def canonical_state_dict(state):
+    """Strip torch.compile's OptimizedModule '_orig_mod.' key prefix."""
+    prefix = '_orig_mod.'
+    return {key[len(prefix):] if key.startswith(prefix) else key: value
+            for key, value in state.items()}
+
+
+def load_model_state(model, state, strict=True):
+    """Load a checkpoint into the model (underlying module when compiled)."""
+    target = getattr(model, '_orig_mod', model)
+    target.load_state_dict(canonical_state_dict(state), strict=strict)
 
 
 def portable_path(path):
@@ -368,16 +425,17 @@ def run(plan_path, resume=False, yield_after=None):
         raise ValueError('torch.compile and manual CUDA graph capture are mutually exclusive')
     if plan.get('compile') and device == 'cuda':
         model = torch.compile(model)
+    base_model = getattr(model, '_orig_mod', model)
     opt_settings = plan.get('optimizer', {})
     decay, no_decay = [], []
-    for name, parameter in model.named_parameters():
+    for name, parameter in base_model.named_parameters():
         (decay if parameter.ndim >= 2 and 'input_scale' not in name else no_decay).append(parameter)
     optimizer = torch.optim.AdamW([
         dict(params=decay, weight_decay=float(opt_settings.get('weight_decay', 0.))),
         dict(params=no_decay, weight_decay=0.)], lr=plan['learning_rate'],
         betas=tuple(opt_settings.get('betas', (.9, .999))))
     if plan['data_contract_version'] == 1:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=plan['learning_rate'], weight_decay=0.)
+        optimizer = torch.optim.AdamW(base_model.parameters(), lr=plan['learning_rate'], weight_decay=0.)
     # Optional EMA of the weights (created after every weight load below); when
     # absent the optimizer path is untouched.
     ema = None
@@ -386,7 +444,8 @@ def run(plan_path, resume=False, yield_after=None):
     if plan.get('cuda_graph') and device == 'cuda':
         from beatfcn.train.cuda_graph import GraphStep
         graph_step = GraphStep(model, optimizer, autocast_dtype=autocast_dtype,
-            warmup=int(plan.get('cuda_graph_warmup', 3)), loss_settings=plan.get('loss'))
+            warmup=int(plan.get('cuda_graph_warmup', 3)), loss_settings=plan.get('loss'),
+            type_ce_group=microbatch < 4 and bool(plan.get('loss')))
     accum_steps = int(plan.get('accum_steps', 1))
     if accum_steps < 1 or len(exposure['steps']) % accum_steps:
         raise ValueError('Training exposure must end at a complete optimizer update')
@@ -418,7 +477,7 @@ def run(plan_path, resume=False, yield_after=None):
     report = dict(id=plan['id'], plan_sha256=sha(plan_path), complete=False, updates=0,
         optimizer_updates=0, curve=[],
         generation=[], new_cloud_spend_usd=0, quality_winner=None, quality_passed=False,
-        parameters=sum(p.numel() for p in model.parameters()), valid_tokens=0, requests=0,
+        parameters=sum(p.numel() for p in base_model.parameters()), valid_tokens=0, requests=0,
         physical_microbatch_requests=microbatch, effective_batch_requests=4*accum_steps,
         train_s=0., preparation_s=0., evaluation_s=0., gpu_work_s=0., song_exposure={}, mode_exposure={},
         software=dict(python=platform.python_version(), torch=torch.__version__,
@@ -433,7 +492,7 @@ def run(plan_path, resume=False, yield_after=None):
         remaining_quality_gates=['20-song review', 'all applicable conditions', 'authorized human reference continuation',
                                  'multiple checkpoints and convergence', 'second converged candidate'])
     if continuation is not None:
-        model.load_state_dict(continuation['model'], strict=True)
+        load_model_state(model, continuation['model'], strict=True)
         optimizer.load_state_dict(continuation['optimizer'])
         ema_state, ema_strict = continuation.get('ema'), True
         if scaler is not None:
@@ -458,8 +517,9 @@ def run(plan_path, resume=False, yield_after=None):
         print(json.dumps(dict(phase='checkpoint_restored', **report['continuation'])), flush=True)
         del continuation
     if stage_state is not None:
-        model.load_state_dict(stage_state['model'], strict=True)
+        load_model_state(model, stage_state['model'], strict=True)
         optimizer.load_state_dict(stage_state['optimizer'])
+        set_optimizer_learning_rate(optimizer, plan['learning_rate'])
         if plan.get('ema'):
             if not stage_state.get('ema'):
                 raise ValueError('Stage plan enables EMA but source checkpoint has no EMA state')
@@ -508,7 +568,8 @@ def run(plan_path, resume=False, yield_after=None):
                 or prior_plan['inputs_sha256'] != {k: plan['inputs_sha256'][k] for k in prior_plan['inputs_sha256']}):
             raise ValueError('Initial state does not match the verified driver probe and data contract')
         validate_weights_vocabulary(saved, vocab)
-        model.load_state_dict(saved['model']); optimizer.load_state_dict(saved['optimizer'])
+        load_model_state(model, saved['model']); optimizer.load_state_dict(saved['optimizer'])
+        set_optimizer_learning_rate(optimizer, plan['learning_rate'])
         ema_state, ema_strict = saved.get('ema'), False
         torch.set_rng_state(saved['cpu_rng'])
         if device == 'mps' and saved.get('mps_rng') is not None:
@@ -543,6 +604,8 @@ def run(plan_path, resume=False, yield_after=None):
                 raise ValueError('Failed run has no complete checkpoint to resume from')
             report['previous_error'] = report.pop('error')
             report['resumed_after_error_at_unix'] = time.time()
+        if not report.get('checkpoint') or int(report.get('updates', 0)) <= 0:
+            raise ValueError('Run has no complete checkpoint to resume from')
         checkpoint = ROOT/report['checkpoint']
         if sha(checkpoint) != report['checkpoint_sha256']:
             raise ValueError('Resume checkpoint changed')
@@ -559,7 +622,7 @@ def run(plan_path, resume=False, yield_after=None):
             report['previous_error'] = previous_error
         if resumed_after_error is not None:
             report['resumed_after_error_at_unix'] = resumed_after_error
-        model.load_state_dict(saved['model'])
+        load_model_state(model, saved['model'])
         optimizer.load_state_dict(saved['optimizer'])
         ema_state, ema_strict = saved.get('ema'), True
         if saved['updates'] % accum_steps:
@@ -577,19 +640,20 @@ def run(plan_path, resume=False, yield_after=None):
     init_weights = plan.get('init_weights')
     if init_weights and not resume:
         saved = torch.load(ROOT/init_weights, map_location='cpu', weights_only=False)
-        current = model.state_dict()
-        if set(saved['model']) != set(current):
+        current = base_model.state_dict()
+        incoming = canonical_state_dict(saved['model'])
+        if set(incoming) != set(current):
             raise ValueError('init_weights does not match the model parameter names')
         validate_weights_vocabulary(saved, vocab)
-        model.load_state_dict({key: value.to(current[key].dtype)
-                               for key, value in saved['model'].items()})
+        load_model_state(model, {key: value.to(current[key].dtype)
+                                 for key, value in incoming.items()})
         report['initialized_weights'] = dict(path=init_weights,
             source_updates=saved.get('updates'))
         del saved
     if plan.get('ema'):
-        ema = ParameterEMA(model, float(plan['ema'].get('decay', .999)))
+        ema = ParameterEMA(base_model, float(plan['ema'].get('decay', .999)))
         if ema_state is not None:
-            ema.load_state_dict(ema_state, model)
+            ema.load_state_dict(ema_state, base_model)
         elif ema_strict and report['optimizer_updates']:
             raise ValueError('Plan enables EMA but the resumed checkpoint has no EMA state')
         report['ema'] = dict(decay=ema.decay, bias_corrected=True, restored_updates=ema.updates)
@@ -691,9 +755,10 @@ def run(plan_path, resume=False, yield_after=None):
             report.update(checkpoint=portable_path(path), checkpoint_sha256=sha(path))
         else:
             temporary = path.with_suffix('.partial')
-            torch.save(dict(model={k: v.detach().cpu() for k, v in model.state_dict().items()},
-                optimizer=optimizer.state_dict(), config=asdict(model.c), vocabulary=asdict(vocab),
-                ema=ema.state_dict(model) if ema is not None else None, updates=report['updates'],
+            torch.save(dict(model={k: v.detach().cpu() for k, v in canonical_state_dict(
+                    model.state_dict()).items()},
+                optimizer=optimizer.state_dict(), config=asdict(base_model.c), vocabulary=asdict(vocab),
+                ema=ema.state_dict(base_model) if ema is not None else None, updates=report['updates'],
                 progress=report.copy(),
                 scaler=scaler.state_dict() if scaler is not None else None,
                 plan_sha256=report['plan_sha256'], cpu_rng=torch.get_rng_state(),
@@ -726,9 +791,10 @@ def run(plan_path, resume=False, yield_after=None):
         light_ema = None
         if ema is not None:
             light_ema = dict(decay=ema.decay, updates=ema.updates, bias_corrected=True,
-                model={k: v.half() for k, v in ema.model_state_dict(model).items()})
-        torch.save(dict(model={k: v.detach().cpu().half() for k, v in model.state_dict().items()},
-            config=asdict(model.c), vocabulary=asdict(vocab), ema=light_ema, updates=report['updates'],
+                model={k: v.half() for k, v in ema.model_state_dict(base_model).items()})
+        torch.save(dict(model={k: v.detach().cpu().half() for k, v in canonical_state_dict(
+                model.state_dict()).items()},
+            config=asdict(base_model.c), vocabulary=asdict(vocab), ema=light_ema, updates=report['updates'],
             plan_sha256=report['plan_sha256']), temporary)
         temporary.replace(path)
         report['light_checkpoint'] = portable_path(path)
@@ -741,7 +807,7 @@ def run(plan_path, resume=False, yield_after=None):
 
     def evaluate():
         tick = time.monotonic()
-        point = evaluate_validation(model, panel, plan, device=device, batch=batch, ema=ema)
+        point = evaluate_validation(model, panel, plan, device=device, batch=batch, ema=ema, root=ROOT)
         sync(device)
         report['evaluation_s'] += time.monotonic()-tick
         report['curve'].append(dict(step=report['updates'], valid_tokens=report['valid_tokens'],
@@ -809,17 +875,21 @@ def run(plan_path, resume=False, yield_after=None):
                 prepared.append((ids, inp, sequence))
             return prepared
 
-        def objective(inp, sequence):
+        def objective(inp, sequence, *, type_ce_group_requests=None, onset_pos_weight=None):
             if onset_settings is not None:
                 logits, aux = model(inp, sequence, return_aux=True)
-                return exposure_group_loss(logits, sequence, plan.get('loss'), aux=aux)
-            return exposure_group_loss(model(inp, sequence), sequence, plan.get('loss'))
+                return exposure_group_loss(logits, sequence, plan.get('loss'), aux=aux,
+                    type_ce_group_requests=type_ce_group_requests,
+                    onset_pos_weight=onset_pos_weight)
+            return exposure_group_loss(model(inp, sequence), sequence, plan.get('loss'),
+                type_ce_group_requests=type_ce_group_requests,
+                onset_pos_weight=onset_pos_weight)
 
-        def forward_loss(inp, sequence):
+        def forward_loss(inp, sequence, **context):
             if autocast_dtype is not None and torch.device(device).type == 'cuda':
                 with torch.autocast('cuda', dtype=autocast_dtype):
-                    return objective(inp, sequence)
-            return objective(inp, sequence)
+                    return objective(inp, sequence, **context)
+            return objective(inp, sequence, **context)
 
         if plan.get('compile_loss'):
             if device != 'cuda' or graph_step is not None or plan.get('compile'):
@@ -883,6 +953,11 @@ def run(plan_path, resume=False, yield_after=None):
             for bucket in sorted(chosen):
                 update_index, update = chosen[bucket]
                 prepared = prepare_step(update)
+                group_type_requests = None
+                if microbatch < 4:
+                    group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+                if group_type_requests is not None:
+                    graph_step.set_type_group(group_type_requests)
                 for ids, cpu_inputs, cpu_sequence in prepared:
                     inp, sequence = to_device(cpu_inputs, cpu_sequence)
                     graph_step.capture(inp, sequence)
@@ -927,6 +1002,10 @@ def run(plan_path, resume=False, yield_after=None):
                 step = update['effective_update']
                 if step != report['updates']+exposure_stride:
                     raise ValueError('Exposure updates are discontinuous')
+                group_type_requests = group_onset_pos_weight = None
+                if microbatch < 4:
+                    group_type_requests, group_onset_pos_weight = microbatch_group_context(
+                        prepared, plan, onset_settings)
                 if accum_count == 0:
                     if schedule_settings:
                         report['learning_rate'] = update_learning_rate(optimizer,
@@ -976,6 +1055,8 @@ def run(plan_path, resume=False, yield_after=None):
                         event_start.record()
                     if graph_step is not None:
                         graph_step.set_scale(scale)
+                        if group_type_requests is not None:
+                            graph_step.set_type_group(group_type_requests)
                         graph_loss = graph_step.run(inp, sequence, weight,
                             allow_capture=False)
                         if graph_loss is not None:
@@ -988,7 +1069,9 @@ def run(plan_path, resume=False, yield_after=None):
                             torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
                         micro_profiler.start()
                     if graph_loss is None:
-                        main_loss = forward_loss(inp, sequence)
+                        main_loss = forward_loss(inp, sequence,
+                            type_ce_group_requests=group_type_requests,
+                            onset_pos_weight=group_onset_pos_weight)
                         if contrast_settings:
                             intensity = inp.get('intensity')
                             if intensity is None:
@@ -1000,7 +1083,9 @@ def run(plan_path, resume=False, yield_after=None):
                                 shuffled = intensity.flip(1)
                             contrast_inp = dict(inp)
                             contrast_inp['intensity'] = shuffled
-                            shuffled_loss = forward_loss(contrast_inp, sequence)
+                            shuffled_loss = forward_loss(contrast_inp, sequence,
+                                type_ce_group_requests=group_type_requests,
+                                onset_pos_weight=group_onset_pos_weight)
                             margin = float(contrast_settings.get('margin', 0.))
                             contrast = torch.relu(margin + main_loss - shuffled_loss)
                             main_loss = main_loss + float(contrast_settings.get('weight', 1.))*contrast
@@ -1251,10 +1336,46 @@ def run(plan_path, resume=False, yield_after=None):
                 intensity_provider = lambda audio, start, end: audio_intensity_curve(
                     panel.features, audio, start, end, cell_us=settings.get('cell_us', 500_000),
                     scale=settings.get('scale', 16.), mode=plan['generation_intensity'])
+        timing_provider = None
+        if plan.get('charter_timing') and plan['config'].get('beat_features'):
+            from beatfcn.train.charter_timing import ChartTimingTable, normalize_charter_timing
+            timing_table = ChartTimingTable.from_settings(
+                normalize_charter_timing(plan['charter_timing']), root=ROOT)
+            timing_provider = lambda state, request: timing_table.segments(state['chart_id'])
+        alternative_provider = None
+        if plan.get('alternative_context'):
+            from beatfcn.train.alternative_context import (normalize_alternative_context,
+                sibling_provider)
+            from beatfcn.train.history_context import chart_arrays
+            alt_settings = normalize_alternative_context(plan['alternative_context'])
+            charts = getattr(panel, 'charts', ()) or ()
+            by_song = {}
+            for chart_index, chart in enumerate(charts):
+                by_song.setdefault((chart['audio_sha256'], chart['mode'], chart.get('split')), []).append(
+                    (chart_index, chart))
+            chart_by_id = {chart['chart_id']: (chart_index, chart)
+                           for chart_index, chart in enumerate(charts)}
+            sibling_map = {}
+            for record in evaluation:
+                target_ref = chart_by_id.get(record['chart_id'])
+                target_split = target_ref[1].get('split') if target_ref else record.get('split')
+                candidates = [item for item in by_song.get(
+                    (record['audio_sha256'], record['mode'], target_split), ())
+                    if item[1]['chart_id'] != record['chart_id']]
+                if not candidates:
+                    continue
+                sibling_index, sibling_chart = sorted(
+                    candidates, key=lambda item: item[1]['chart_id'])[0]
+                sibling_map[record['chart_id']] = (
+                    sibling_chart['chart_id'], chart_arrays(panel, sibling_index))
+            if sibling_map:
+                alternative_provider = sibling_provider(sibling_map, pad_s=alt_settings['pad_s'])
+        history_reference = bool(plan.get('history_context'))
         generated = generate_complete_songs(model, panel.features, songs, device=device,
             batch_size=plan['generation_batch_size'], token_cap=plan['generation_token_cap'],
-            max_wall_s=plan['max_generation_wall_s'], history_reference=False, on_progress=progress,
-            input_shapes=plan.get('input_shapes'), intensity_provider=intensity_provider)
+            max_wall_s=plan['max_generation_wall_s'], history_reference=history_reference, on_progress=progress,
+            input_shapes=plan.get('input_shapes'), intensity_provider=intensity_provider,
+            timing_provider=timing_provider, alternative_provider=alternative_provider)
         gen.update(complete=generated['complete'], wall_s=generated['wall_s'],
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},

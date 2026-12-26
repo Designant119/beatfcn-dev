@@ -102,6 +102,18 @@ class FineTuneRunTest(unittest.TestCase):
             torch.testing.assert_close(actual['model'][key], value, atol=1e-6, rtol=1e-5)
         self.assertEqual(actual['ema']['updates'], 4)
 
+    def test_checkpoint_persists_window_and_halo_metadata(self):
+        run = Run(self.tmp.name)
+        base = Path(run.spec['base_plan'])
+        payload = json.loads(base.read_text())
+        payload.update(request_window=True, halo_us=2_000_000)
+        base.write_text(json.dumps(payload))
+        run(1)
+        saved = torch.load(run.spec['out_dir'] + '/step-000001.pt', map_location='cpu', weights_only=False)
+        self.assertEqual(saved['window_mode'], 'request')
+        self.assertEqual(saved['halo_us'], 2_000_000)
+        self.assertEqual(saved['base_plan_sha256'], __import__('hashlib').sha256(base.read_bytes()).hexdigest())
+
     def test_resume_without_optimizer_rewarms_and_guards_overwrites(self):
         run = Run(self.tmp.name)
         run(2)

@@ -54,6 +54,20 @@ class ManifestBackfillTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def _write_arrays(self, values, *, folder=None):
+        import numpy as np
+        from beatfcn.train.same_onset_filter import RULE
+        folder = folder or (self.out / 'targets' / 'chart-folder')
+        folder.mkdir(parents=True, exist_ok=True)
+        arrays = {'native.npy': values, 'filtered.npy': values,
+                  'removed.npy': np.zeros(len(values), dtype=bool)}
+        for name, value in arrays.items():
+            np.save(folder / name, value)
+        files = {name: dict(bytes=(folder / name).stat().st_size,
+                            sha256=hashlib.sha256((folder / name).read_bytes()).hexdigest())
+                 for name in arrays}
+        return folder, files, RULE
+
     def write_fixture(self, chart_id='phira:123', canonical_sha=None):
         canonical = self.out / 'canon' / 'phira' / '123.json'
         canonical.parent.mkdir(parents=True, exist_ok=True)
@@ -62,14 +76,24 @@ class ManifestBackfillTests(unittest.TestCase):
                    codec='mp3', audio_ext='mp3')
         canonical.write_text(json.dumps(doc), encoding='utf-8')
         sha = canonical_sha or hashlib.sha256(canonical.read_bytes()).hexdigest()
-        folder = self.out / 'targets' / 'chart-folder'
-        folder.mkdir(parents=True, exist_ok=True)
         import numpy as np
-        np.save(folder / 'filtered.npy', np.array([[1_000_000, 1_000_000, 0, -1]], dtype=np.int64))
+        folder, files, rule = self._write_arrays(np.array([[1_000_000, 1_000_000, 0, -1]], dtype=np.int64))
         (folder / 'receipt.json').write_text(json.dumps(dict(
             chart_id=chart_id, audio_sha256='a' * 64, split='val',
-            canonical_sha256=sha, mode='phira', targets_prepared=True)), encoding='utf-8')
+            canonical_sha256=sha, mode='phira', targets_prepared=True,
+            rule=rule, files=files)), encoding='utf-8')
         return canonical
+
+    def _overwrite_filtered(self, values):
+        import numpy as np
+        folder = self.out / 'targets' / 'chart-folder'
+        receipt_path = folder / 'receipt.json'
+        receipt = json.loads(receipt_path.read_text())
+        np.save(folder / 'filtered.npy', values)
+        receipt['files']['filtered.npy'] = dict(
+            bytes=(folder / 'filtered.npy').stat().st_size,
+            sha256=hashlib.sha256((folder / 'filtered.npy').read_bytes()).hexdigest())
+        receipt_path.write_text(json.dumps(receipt))
 
     def test_writes_admitted_manifest_rows_from_existing_targets(self):
         from scripts.ingest_phira_dataset import write_manifest_from_db
@@ -92,18 +116,47 @@ class ManifestBackfillTests(unittest.TestCase):
         from scripts.ingest_phira_dataset import write_manifest_from_db
         import numpy as np
         self.write_fixture()
-        folder = self.out / 'targets' / 'chart-folder'
         # audio_sec=123.4 -> events past 123_400_000 us must not enter manifest
-        np.save(folder / 'filtered.npy', np.array([[123_500_000, 123_500_000, 0, -1]], dtype=np.int64))
+        self._overwrite_filtered(np.array([[123_500_000, 123_500_000, 0, -1]], dtype=np.int64))
         result = write_manifest_from_db(self.out)
         self.assertEqual(result['rows'], 0)
         self.assertIn('outside audio clock', result['skipped'][0]['why'])
         # Two identical tap onsets quantize to the same millisecond event.
-        np.save(folder / 'filtered.npy', np.array([
+        self._overwrite_filtered(np.array([
             [1_000_000, 1_000_000, 0, -1], [1_000_001, 1_000_001, 0, -1]], dtype=np.int64))
         result = write_manifest_from_db(self.out)
         self.assertEqual(result['rows'], 0)
         self.assertIn('model_view_quarantine', result['skipped'][0]['why'])
+
+    def test_rejects_old_rule_overfull_same_onset_and_missing_hash_receipts(self):
+        from scripts.ingest_phira_dataset import write_manifest_from_db
+        import numpy as np
+        self.write_fixture()
+        folder = self.out / 'targets' / 'chart-folder'
+        receipt_path = folder / 'receipt.json'
+        receipt = json.loads(receipt_path.read_text())
+        # old filtering rule is rejected even if the arrays look admissible
+        receipt['rule'] = {'id': 'all-events-1s-gt12-drag-only-v2'}
+        receipt_path.write_text(json.dumps(receipt))
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertIn('filtering rule', result['skipped'][0]['why'])
+        # current rule but incomplete hash closure is rejected
+        folder, files, rule = self._write_arrays(np.array([[1_000_000, 1_000_000, 0, -1]], dtype=np.int64))
+        incomplete = dict(files)
+        incomplete.pop('filtered.npy')
+        receipt.update(rule=rule, files=incomplete)
+        receipt_path.write_text(json.dumps(receipt))
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertIn('closure', result['skipped'][0]['why'])
+        # current rule + matching hashes but five objects at one exact onset is rejected
+        folder, files, rule = self._write_arrays(np.array([[1_000_000, 1_000_000, 0, -1]] * 5, dtype=np.int64))
+        receipt.update(rule=rule, files=files)
+        receipt_path.write_text(json.dumps(receipt))
+        result = write_manifest_from_db(self.out)
+        self.assertEqual(result['rows'], 0)
+        self.assertIn('same-onset keep4', result['skipped'][0]['why'])
 
     def test_skips_receipt_whose_canonical_digest_no_longer_matches(self):
         from scripts.ingest_phira_dataset import write_manifest_from_db

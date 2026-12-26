@@ -15,7 +15,7 @@ import threading
 import torch
 
 from beatfcn.model.full_event_model import event_loss
-from beatfcn.train.training_objective import training_loss
+from beatfcn.train.training_objective import exposure_group_loss
 
 
 # cudaHostAlloc (pin_memory) from a prefetch worker invalidates an in-flight
@@ -24,7 +24,8 @@ CAPTURE_LOCK = threading.RLock()
 
 
 class GraphStep:
-    def __init__(self, model, optimizer, *, autocast_dtype=None, warmup=3, loss_settings=None):
+    def __init__(self, model, optimizer, *, autocast_dtype=None, warmup=3, loss_settings=None,
+                 type_ce_group=False):
         if warmup < 1:
             raise ValueError('CUDA graph warmup must be at least one iteration')
         self.model = model
@@ -37,6 +38,8 @@ class GraphStep:
             raise ValueError('CUDA graph capture requires a CUDA model')
         self.weight_buf = torch.ones((), device=self.device)
         self.scale_buf = torch.ones((), device=self.device)
+        self.type_ce_group = bool(type_ce_group)
+        self.type_group_buf = torch.ones((), device=self.device)
         self.entries = {}
         self.captures = 0
         self.replays = 0
@@ -44,6 +47,9 @@ class GraphStep:
 
     def set_scale(self, scale):
         self.scale_buf.fill_(float(scale))
+
+    def set_type_group(self, requests):
+        self.type_group_buf.fill_(float(max(1, int(requests))))
 
     @staticmethod
     def signature(inputs, sequence):
@@ -56,7 +62,10 @@ class GraphStep:
                 logits = self.model(inputs, sequence)
         else:
             logits = self.model(inputs, sequence)
-        loss = training_loss(logits, sequence, self.loss_settings) * self.weight_buf * self.scale_buf
+        context = ({'type_ce_group_requests': self.type_group_buf}
+                   if self.type_ce_group and self.loss_settings else {})
+        loss = exposure_group_loss(logits, sequence, self.loss_settings, **context)
+        loss = loss * self.weight_buf * self.scale_buf
         loss.backward()
         return loss
 
