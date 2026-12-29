@@ -44,8 +44,14 @@ class MicrobatchGroupLossTests(unittest.TestCase):
             training_loss(self.logits[i:i+2], {k: v[i:i+2] for k, v in self.sequence.items()},
                           self.settings, type_ce_group_requests=3) * .5
             for i in (0, 2))
+        triple_and_single = (
+            training_loss(self.logits[:3], {k: v[:3] for k, v in self.sequence.items()},
+                          self.settings, type_ce_group_requests=3) * .75
+            + training_loss(self.logits[3:4], rows(self.sequence, 3),
+                            self.settings, type_ce_group_requests=3) * .25)
         torch.testing.assert_close(singles, full, atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(pairs, full, atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(triple_and_single, full, atol=1e-6, rtol=1e-6)
         # Without group context the sparse type denominator shrinks the term.
         ungrouped = sum(
             training_loss(self.logits[i:i+1], rows(self.sequence, i), self.settings) * .25

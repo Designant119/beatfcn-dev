@@ -23,6 +23,15 @@ class ResumeTests(unittest.TestCase):
     def test_execution_changes_preserve_exact_next_exposure(self):
         self.assertEqual(self.check(*self.fixture()), 1504)
 
+    def test_physical_microbatch_three_is_allowed(self):
+        plan, parent, saved = self.fixture()
+        plan['physical_microbatch_requests'] = parent['physical_microbatch_requests'] = 3
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+        plan, parent, saved = self.fixture()
+        plan['physical_microbatch_requests'] = parent['physical_microbatch_requests'] = 5
+        with self.assertRaisesRegex(ValueError, 'Unsupported physical microbatch'):
+            self.check(plan, parent, saved)
+
     def test_data_loss_and_optimizer_changes_are_rejected(self):
         for field in ['seed', 'loss', 'inputs_sha256', 'optimizer']:
             plan, parent, saved = self.fixture()

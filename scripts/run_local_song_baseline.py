@@ -335,8 +335,8 @@ def run(plan_path, resume=False, yield_after=None):
         if plan.get('cuda_graph'):
             raise ValueError('onset_head auxiliary loss is not wired into CUDA Graph capture')
     microbatch = plan.get('physical_microbatch_requests', 2)
-    if microbatch not in (1, 2, 4, 8, 16) or any(len(step['indices']) != 4 for step in exposure['steps']):
-        raise ValueError('Expected four effective requests and physical microbatch one or two')
+    if microbatch not in (1, 2, 3, 4, 8, 16) or any(len(step['indices']) != 4 for step in exposure['steps']):
+        raise ValueError('Expected four effective requests and physical microbatch 1, 2, 3, 4, 8, or 16')
     if microbatch > 4 and not plan.get('multiprocess_loader'):
         raise ValueError('Grouped physical microbatches require the exposure loader')
     exposure_stride = max(1, microbatch//4)

@@ -162,7 +162,7 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
-    if plan.get('physical_microbatch_requests', 4) not in (1, 2, 4, 8, 16):
+    if plan.get('physical_microbatch_requests', 4) not in (1, 2, 3, 4, 8, 16):
         raise ValueError('Unsupported physical microbatch')
     step = saved['updates']
     accum = int(plan.get('accum_steps', 1))

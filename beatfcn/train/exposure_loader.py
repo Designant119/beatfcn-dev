@@ -80,8 +80,8 @@ class ExposureDataset(Dataset):
     def __init__(self, panel, exposure, *, microbatch, input_shapes=None,
                  sequence_buckets=None, start_update=0, vocabulary=None,
                  onset=None, mel_bins=0):
-        if microbatch not in (1, 2, 4):
-            raise ValueError('microbatch must be one, two, or four')
+        if microbatch not in (1, 2, 3, 4):
+            raise ValueError('microbatch must be one, two, three, or four')
         self.panel = panel
         self.steps = exposure['steps']
         self.microbatch = int(microbatch)

@@ -68,6 +68,12 @@ class ExposureDatasetTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ExposureDataset(FakePanel(), exposure, microbatch=4)[0]
 
+    def test_microbatch_three_splits_group_three_plus_one(self):
+        dataset = ExposureDataset(FakePanel(), self.exposure(), microbatch=3)
+        item = dataset[0]
+        self.assertEqual([batch[0] for batch in item['batches']], [[0, 1, 2], [3]])
+        self.assertEqual([int(batch[2]['targets'].shape[0]) for batch in item['batches']], [3, 1])
+
     def test_controls_hiding_and_fixed_shapes(self):
         exposure = dict(steps=[dict(effective_update=1, indices=[0, 1, 2, 3],
             specified_condition_fields=[[0], [1], [2], [3]])])
