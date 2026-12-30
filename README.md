@@ -22,8 +22,6 @@
 | `SETUP.md` | 从零到出谱面的环境与全流程 |
 | `phira_analysis/` | Phira 全量数据集（9760 个 zip）的抓取、去重与统计留档 |
 | `phira_all_charts.jsonl` | Phira 谱面目录，`beatfcn/data_prep/ingest.py` 使用 |
-| `train_server.html` + `console_server.py` | 给同学用的一键操作台：网页看机器/环境/数据/开跑状态，后端只读探活、不 import torch |
-| `双击安装训练系统.bat` / `启动控制台.sh` | Windows 双击装 WSL 系统并起后端；Linux 侧起后端（tmux 会话 `console`） |
 
 ## r5 现状
 
@@ -49,7 +47,7 @@ python editor/infer.py --audio song.mp3 --raw --model ckpt.pt --out-dir out/
 
 ## 322M 生产配方（从0）
 
-训练页默认是 `plans/evolve/l322m-production.json`，不是简化脚本。它会在开跑前用生产入口
+默认配方是 `plans/evolve/l322m-production.json`，不是简化脚本。它会在开跑前用生产入口
 `scripts/build_l322m_production.py` 生成冻结 exposure/plan，再交给
 `scripts/run_local_song_baseline.py` 跑 native counterfactual、own-target 条件、EMA、
 held-out teacher 诊断和 checkpoint/light checkpoint。
