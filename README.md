@@ -14,7 +14,7 @@
 | `beatfcn/spatial/` | 空间侧：RPE 坐标、上下文 |
 | `beatfcn/data_prep/` | 本地数据准备：摄取 / MERT 特征 / tape / 单曲提取，普通 GPU 机器直跑 |
 | `scripts/` | 运行入口与运维：`evolve_finetune.py`（有界微调）、`evolve_surgery.py`（改深/改 FFN 的外科手术）、`draft_song.py`（出谱）、`benchmark_v3.py`（W/H/M 评分）、`ops_autodl/`（租卡无人值守，到点自动关机） |
-| `tests/` | 270 个测试文件、1521 个测试函数（219 个文件直接 import `beatfcn`），与 scripts 一一对应 |
+| `tests/` | 266 个测试文件、1506 个测试函数（216 个文件直接 import `beatfcn`），与 scripts 一一对应 |
 | `editor/` | 编辑器推理入口：`infer.py`（出谱 + 出口二选一）、`ms_to_beats.py`（毫秒 → 拍分数精确换算，纯标准库自测） |
 | `plans/evolve/` | 16 个预注册实验计划（C1–C11、C6j、peer RL R1，以及 322M 的 mainline / production / scratch） |
 | `bench/` | 评测口径与历史指标数据；`scripts/analyze_*.py` 等有引用 |
@@ -58,4 +58,4 @@ python -m scripts.run_local_song_baseline --plan /data/evolve/l322m-production-p
 ```
 
 
-仓库**不含**音频、特征 npz（约 95GB）和大部分权重；按产出线重新生成。
+仓库**不含**音频、语料、特征、训练 checkpoint 或 MERT 权重，所有数据路径通过 `/data` 挂载（默认 `/data/full-database-v1`）。训练数据与语料不随仓库分发。
