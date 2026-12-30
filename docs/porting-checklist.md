@@ -1,6 +1,6 @@
-# 从 Modal 移植到本地：检查清单
+# 模块移植到本地：检查清单
 
-2026-12 把 `beatfcn/cloud/` 整包迁到 `beatfcn/data_prep/` 时踩过的坑。以后移植别的模块，照这条单子过一遍，能省掉大部分“跑起来才知道”的问题。
+2026-12 把数据准备整包迁到 `beatfcn/data_prep/` 时踩过的坑。以后移植别的模块，照这条单子过一遍，能省掉大部分“跑起来才知道”的问题。
 
 ## 一、先机械 diff，再跑
 
@@ -13,19 +13,19 @@ diff -u /tmp/orig.py beatfcn/data_prep/xxx.py
 
 重点不是函数体，是**外层控制**：
 
-- [ ] 超时：Modal 的 `timeout=` 有没有对应的本地超时/杀进程组
+- [ ] 超时：原来的 `timeout=` 有没有对应的本地超时/杀进程组
 - [ ] 并发：`.map.aio` / `max_containers` 有没有被压成串行
 - [ ] 环境变量：`PYTHONPATH`、`OMP_NUM_THREADS`、`PYTHONUNBUFFERED`
 - [ ] 生命周期：`vol.reload()` / `data.commit()` 删掉后，本地读写是否仍然一致
 - [ ] 异常语义：`return_exceptions=True` 的地方，本地是否仍不中断整批
 
-## 二、本地没有、Modal 镜像里有的东西
+## 二、本地没有、镜像里有的东西
 
 - [ ] `ffmpeg`（`ingest` 解码、`draft` 提特征）
 - [ ] `requests`（`ingest` 下载）
 - [ ] `huggingface_hub` 的 API 版本（`snapshot_download` 参数会变）
 - [ ] CUDA / torch 版本
-- [ ] `/tmp` 空间（Modal 容器大，本地可能只有几 G）
+- [ ] `/tmp` 空间（容器里通常很大，本地可能只有几 G）
 
 ## 三、路径
 
@@ -36,7 +36,7 @@ diff -u /tmp/orig.py beatfcn/data_prep/xxx.py
 
 ## 四、合同与字段
 
-- [ ] Modal launcher 注入的字段（`source_sha256`、`dispatch_deadline_unix`）本地可能没有，改成可选
+- [ ] launcher 注入的字段（`source_sha256`、`dispatch_deadline_unix`）本地可能没有，改成可选
 - [ ] 返回的 dict 必须 JSON 可序列化（不能夹 `Path`）
 - [ ] `run_id` 从参数改成合同字段
 
@@ -44,7 +44,7 @@ diff -u /tmp/orig.py beatfcn/data_prep/xxx.py
 
 - [ ] 原容器 8 核写死 `CPU_WORKERS=8`，真机 32/64 核要自动
 - [ ] 线程数上限（32）防止打满文件句柄
-- [ ] 下载并发对齐原 `max_containers`，别把 2 并发压成 1
+- [ ] 下载并发对齐原并发上限，别把 2 并发压成 1
 
 ## 六、本次实际修过的 12 条
 
