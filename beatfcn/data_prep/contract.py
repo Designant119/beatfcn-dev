@@ -1,6 +1,6 @@
-"""Modal-free shared pieces for the full-database pipeline.
+"""Shared pieces for the local full-database pipeline.
 
-These live outside the Modal app modules on purpose: local audits and tests need
+These live in their own module on purpose: local audits and tests need
 the feature-folder contract and the legacy GPU monitor, and importing
 ``beatfcn.data_prep.extract`` would drag in the whole torch/MERT runtime.
 """

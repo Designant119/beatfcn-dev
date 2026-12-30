@@ -1,6 +1,6 @@
 """Freeze a rhythm-output training plan from read-only billing and preparation evidence.
 
-This writes local artifacts only. It neither imports Modal nor launches compute.
+This writes local artifacts only. It does not launch compute.
 """
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal

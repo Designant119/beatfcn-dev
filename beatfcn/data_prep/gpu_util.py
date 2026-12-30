@@ -1,4 +1,4 @@
-"""GPU utilisation sampler (nvidia-smi utilization.gpu, the figure Modal's dashboard shows).
+"""GPU utilisation sampler (nvidia-smi utilization.gpu).
 
   mon = GpuUtil(); ...; mon.take()  -> {'util_mean': 87.3, 'util_p10': 60.0, 'samples': 120} since last take
 """

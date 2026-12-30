@@ -56,7 +56,7 @@ def main():
             'New Owner120M authorization is distinct from declaring current datarecipe a qualitywinner'],
         successor_contract=dict(required_changes=['Retain strict1s v2 data rule and native support',
             'Next design directly addresses eventcontext/type/endpoint or deployment gap;capacity budget allocated by function,not unusedpadding',
-            'New120M independentreview and realprobes before Modal;explicit newfee cap and original GPU guards/250stepreview'],
+            'New120M independentreview and realprobes before any cloud run;explicit newfee cap and original GPU guards/250stepreview'],
             forbidden_repeats=['No unchanged longer640k training or equivalent count-only law',
             'No mixing1304and1389 own-cohort scores or scoring filteredpredictions',
             'No spending oldreservedmoney/old6USDprobe grant as new120Mbudget without explicit authorization']),
@@ -67,13 +67,13 @@ def main():
     p=ROOT/'reports/rhythm_v2_budget.json';budget=read(p);budget['local_cpu_diagnostics'][ID].update(status='completed_not_promoted_mechanism_closed',optimizer_updates=356,
         quality_updates=dict(raw=128,filtered=128),health_updates=100,free_completed=68,conditional_completed=340,wall_s=report['wall_s'],
         peak_physical_bytes=max(v['runtime']['peak_sampled_physical_bytes'] for v in report['stages'].values()),review=str(narrative.relative_to(ROOT)))
-    budget.setdefault('conditional_candidate_authorizations',{})['owner-modal120m-20261030']=dict(minimum_trainable_parameters=120000000,deadline_utc='2026-10-30T10:02:09Z',
+    budget.setdefault('conditional_candidate_authorizations',{})['owner-cloud120m-20261030']=dict(minimum_trainable_parameters=120000000,deadline_utc='2026-10-30T10:02:09Z',
         conditional_on_independent_review=True,new_usd_cap=None,cost_question_pending=True,paid_dispatched=False,old_reservations_reallocatable=False)
     write(p,budget)
     p=BASE/'state.json';s=read(p);s['local_data_experiment']=dict(id=ID,status='completed_not_promoted_mechanism_closed',review=str(narrative.relative_to(ROOT)),optimizer_updates=356,cloud_spend_usd=0)
     s['current_experiment'].update(status='data_pair_completed_while120m_design_active',review=str(narrative.relative_to(ROOT)),optimizer_updates=356)
     s.update(status='v2_data_closed_120m_design_implementation_active',training_process_running=False,terminal_receipt=str(path.relative_to(ROOT)),last_update_at=datetime.now(timezone.utc).isoformat(),
-        deadline_entry='reports/modal-120m-20261030/owner-deadline.json',next_entry='Complete138Mimplementation/data/realprobes→independentreview→Modalonlyafterpassandbudget')
+        deadline_entry='reports/cloud-120m-20261030/owner-deadline.json',next_entry='Complete138Mimplementation/data/realprobes→independentreview→cloudonlyafterpassandbudget')
     write(p,s);print(dict(status='recorded',candidate=ID,updates=356,cloud=0,new120M='separate design active;budget pending'))
 
 

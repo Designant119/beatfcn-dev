@@ -1,4 +1,4 @@
-"""Local data preparation entry point. Replaces every ``modal run`` command.
+"""Local data preparation entry point.
 
 Subcommands:
     ingest    download + parse the osu/phira corpus under --data-root
@@ -120,7 +120,7 @@ def _run_draft(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Local, Modal-free data preparation')
+    parser = argparse.ArgumentParser(description='Local data preparation')
     sub = parser.add_subparsers(dest='command', required=True)
 
     p = sub.add_parser('ingest', help='download and parse the corpus')

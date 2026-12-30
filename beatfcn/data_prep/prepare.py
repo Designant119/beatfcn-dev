@@ -1,4 +1,4 @@
-"""Full-database target/raw/mel preparation without Modal.
+"""Full-database target/raw/mel preparation.
 
 Runs the same batch markers, content receipts and checkpoint check on a local
 disk. Set the corpus root once with ``set_root(path)`` (default ``/data``).
@@ -19,7 +19,7 @@ import numpy as np
 ROOT = '/data'
 REMOTE_ROOT = 'full-database-v1'
 BATCH_SIZE = 256
-# Hashing/parsing saturates real cores; the Modal container had 8, a GPU box usually has more.
+# Hashing/parsing saturates real cores; eight workers is the floor, a GPU box usually has more.
 CPU_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
 AUDIO_SUFFIXES = {'.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.opus'}
 MAX_ARCHIVE_BYTES = 512 * 2**20
@@ -33,7 +33,7 @@ def set_root(path):
 
 
 def _commit():
-    """No-op stand-in for modal.Volume.commit; kept for call-site parity."""
+    """No-op stand-in for the volume commit; kept for call-site parity."""
 
 
 

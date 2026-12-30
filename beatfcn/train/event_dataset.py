@@ -17,7 +17,7 @@ import torch
 
 KINDS = ('tap', 'hold', 'flick', 'drag')
 TARGET_SLOTS = 512
-SCHEMA = 'beatfcn.modal-event-data.v1'
+SCHEMA = 'beatfcn.event-data.v1'
 
 
 def event_array(events):
@@ -127,14 +127,14 @@ class MertOnlyFeatureStore:
         return result
 
 
-class ModalEventDataset(torch.utils.data.Dataset):
+class EventDataset(torch.utils.data.Dataset):
     """Prepared rows; target arrays and references are immutable CPU artifacts."""
     def __init__(self, root, manifest, *, split=None, views=None, cache_songs=2):
         self.root = Path(root)
         self.manifest_path = self.root / manifest
         self.manifest = json.loads(self.manifest_path.read_text())
         if self.manifest.get('schema') != SCHEMA or not self.manifest.get('complete'):
-            raise ValueError('Complete frozen Modal dataset required')
+            raise ValueError('Complete frozen event dataset required')
         if self.manifest['target_slots'] != TARGET_SLOTS:
             raise ValueError('Fixed public 512-query contract changed')
         self.features = MertOnlyFeatureStore(self.root, self.manifest['audio_records'], cache_songs=cache_songs)
@@ -144,7 +144,7 @@ class ModalEventDataset(torch.utils.data.Dataset):
                         and (allowed_views is None or r['view'] in allowed_views)]
         self.arrays = {name: np.load(self.root / path, mmap_mode='r', allow_pickle=False)
                        for name, path in self.manifest['arrays'].items()}
-        # Frozen Modal rows can carry phrase-cut requests longer than the 8 s default;
+        # Frozen rows can carry phrase-cut requests longer than the 8 s default;
         # without adopting the longest one here window() refuses them outright.
         longest = max((int(r['request']['end_us']) - int(r['request']['start_us'])
                        for r in self.records), default=0)

@@ -86,7 +86,7 @@ def main():
             test=sum(job['split'] == 'test' for job in jobs)),
         manifest_sha256=digest(MANIFEST), mel_metadata_sha256=digest(MEL),
         limitations=['Catalogue/listing jobs only; raw content hashes are verified separately.',
-            'A job does not authorize a paid Modal dispatch or establish MERT throughput.',
+            'A job does not authorize a paid cloud dispatch or establish MERT throughput.',
             'All parseable charts are represented; kept counts remain admission metadata.'])
     report['complete'] = not missing and len(jobs) == 10898
     RECEIPT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')

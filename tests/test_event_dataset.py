@@ -12,15 +12,15 @@ import torch
 
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.model.full_event_codec import EventRequest
-from beatfcn.train.modal_event_dataset import (
-    MertOnlyFeatureStore, ModalEventDataset, PublicDurationBatchSampler,
+from beatfcn.train.event_dataset import (
+    MertOnlyFeatureStore, EventDataset, PublicDurationBatchSampler,
     collate_event_batch, event_array,
 )
-from scripts.prepare_modal_event_data import public_head_layout, validate_native_targets
+from scripts.prepare_event_data import public_head_layout, validate_native_targets
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PREPARED = ROOT / 'artifacts/modal120m-data-v1/prepared-v3/manifest.json'
+PREPARED = ROOT / 'artifacts/event-data-v1/prepared-v3/manifest.json'
 
 
 class SyntheticDataTest(unittest.TestCase):
@@ -120,7 +120,7 @@ class PreparedRealDataTest(unittest.TestCase):
         from beatfcn.train.event_density_drag_filter import EventDensityFilteredPanel, filtered_request_row
         from beatfcn.train.local_bundle import batch_rows
         torch.set_num_threads(1)
-        data=ModalEventDataset(ROOT,str(PREPARED.relative_to(ROOT)))
+        data=EventDataset(ROOT,str(PREPARED.relative_to(ROOT)))
         panel,old_row=load_data()
         filtered=EventDensityFilteredPanel(panel)
         selected=[]
@@ -160,7 +160,7 @@ class PreparedRealDataTest(unittest.TestCase):
 
     @unittest.skipUnless(PREPARED.exists(),'Run the explicitly bounded CPU preparation first')
     def test_prepared_coverage_support_no_runtime_filter_and_public_buckets(self):
-        data=ModalEventDataset(ROOT,str(PREPARED.relative_to(ROOT)),split='train',views=['draft'])
+        data=EventDataset(ROOT,str(PREPARED.relative_to(ROOT)),split='train',views=['draft'])
         self.assertEqual(len(data),6699)
         self.assertEqual(len({r['chart_id'] for r in data.records}),324)
         with patch('beatfcn.train.event_density_drag_filter.dense_event_drag_mask',side_effect=AssertionError('Runtime filtering')):

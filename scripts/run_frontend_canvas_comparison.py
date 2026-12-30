@@ -38,7 +38,7 @@ def save(report):
     b['local_cpu_diagnostics']['local-frontend-comparison-v1']={
         'status':report['status'],'updates':report['updates'],'health_updates':report['health_updates'],
         'wall_s':report.get('wall_s',{}),'new_cloud_spend_usd':0,'new_cloud_compute_calls':0,
-        'report':str(REPORT.relative_to(ROOT)),'resource_target':'Modal H100 ~0.25B trainable event model, not product release'}
+        'report':str(REPORT.relative_to(ROOT)),'resource_target':'H100 ~0.25B trainable event model, not product release'}
     write(path,b)
 
 
@@ -88,7 +88,7 @@ def prepare():
         mert_cache_report='reports/d96_local_mert_cache_workers_v2.json',
         new_val_indices=fresh_ids['indices'],empty_val_indices=fresh_ids['empty_indices'],
         health_steps=100,steps=900,effective_batch=2,health_wall_s=600,train_wall_s=2400,evaluation_wall_s=600,
-        cloud_compute_limit=0,resource_target='Modal H100 ~0.25B trainable event-model pilot',
+        cloud_compute_limit=0,resource_target='H100 ~0.25B trainable event-model pilot',
         purpose='Frontend-route evidence, not small-model release readiness or extrapolated proof of large-model ranking',
         common_changes='Cell-base-relative native-ms tail; fixed model-expected-count/tail-rank decode; no dynamic generated-prefix replay, all six human-reference views retained',
         screen=dict(mert_full_gain=.02,mert_onset10_gain=.03,minimum_components_improved=10,
