@@ -283,6 +283,88 @@ def finite_or_none(value):
     return value if np.isfinite(value) else None
 
 
+def weighted_mean(entries):
+    """Request-weighted mean of (value, weight) pairs; None when empty."""
+    total = sum(weight for _, weight in entries)
+    return sum(value*weight for value, weight in entries)/total if total else None
+
+
+def graph_signature_plan(exposure, panel, microbatch, exposure_stride, sequence_buckets,
+                         grouped_max_tokens):
+    """Map every (batch_rows, sequence_length) the loader will produce to a source."""
+    buckets = list(sequence_buckets or ())
+
+    def seq_length(raw):
+        if buckets:
+            return next((value for value in buckets if value >= raw), None)
+        return ((raw + 127)//128)*128
+
+    def step_length(update):
+        return seq_length(max(panel.records[i]['tokens'] for i in update['indices']))
+
+    needed = {}
+    if microbatch <= 4:
+        for index, update in enumerate(exposure['steps']):
+            for offset in range(0, 4, microbatch):
+                ids = update['indices'][offset:offset+microbatch]
+                if not ids:
+                    continue
+                length = seq_length(max(panel.records[i]['tokens'] for i in ids))
+                if length is not None:
+                    needed.setdefault((len(ids), length), ('step', index))
+    else:
+        for start in range(0, len(exposure['steps']), exposure_stride):
+            group = exposure['steps'][start:start+exposure_stride]
+            if len(group) != exposure_stride:
+                continue
+            lengths = [step_length(update) for update in group]
+            if any(length is None for length in lengths):
+                continue
+            if grouped_max_tokens and max(lengths) > grouped_max_tokens:
+                for step_index, length in zip(range(start, start+exposure_stride), lengths):
+                    needed.setdefault((4, length), ('step', step_index))
+            else:
+                merged = ((max(lengths) + 127)//128)*128
+                needed.setdefault((4*exposure_stride, merged), ('group', start))
+    return needed
+
+
+def precapture_graph(graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                     prepare_step, to_device, onset_settings):
+    """Capture every microbatch/grouped signature the training loop can need."""
+    needed = graph_signature_plan(exposure, panel, microbatch, exposure_stride,
+                                  plan.get('sequence_buckets'), plan.get('grouped_max_tokens'))
+    descriptors = sorted(set(needed.values()), key=lambda item: (item[0], item[1]))
+    captured = set()
+    for kind, index in descriptors:
+        if kind == 'step':
+            prepared = prepare_step(exposure['steps'][index])
+        else:
+            base_batches = []
+            for step in exposure['steps'][index:index+exposure_stride]:
+                base_batches.extend(prepare_step(step))
+            rows = []
+            for ids, cpu_inputs, cpu_sequence in base_batches:
+                for row in range(len(ids)):
+                    rows.append({section: {key: value[row].numpy() for key, value in tensors.items()}
+                                 for section, tensors in [('inputs', cpu_inputs),
+                                                          ('sequence', cpu_sequence)]})
+            inputs, sequence = collate(rows)
+            ids = [i for batch in base_batches for i in batch[0]]
+            prepared = [(ids, inputs, sequence)]
+        group_type_requests = None
+        if microbatch < 4:
+            group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+        if group_type_requests is not None:
+            graph_step.set_type_group(group_type_requests)
+        for ids, cpu_inputs, cpu_sequence in prepared:
+            inp, sequence = to_device(cpu_inputs, cpu_sequence)
+            captured.add(int(sequence['targets'].shape[1]))
+            graph_step.capture(inp, sequence)
+            del inp, sequence
+    return sorted(captured)
+
+
 def run(plan_path, resume=False, yield_after=None):
     plan = json.loads(plan_path.read_text())
     continuation_modes = [key for key in ('resume_checkpoint', 'initialize_from', 'stage_from')
@@ -942,32 +1024,14 @@ def run(plan_path, resume=False, yield_after=None):
             # This keeps cudaHostAlloc/pin_memory out of capture, and removes
             # warmup/capture stalls from the measured training window.
             capture_tick = time.monotonic()
-            chosen = {}
-            for update_index, update in enumerate(exposure['steps']):
-                tokens = max(panel.records[i]['tokens'] for i in update['indices'])
-                bucket = next((value for value in plan['sequence_buckets'] if value >= tokens), None)
-                if bucket is None or bucket in chosen:
-                    continue
-                chosen[bucket] = (update_index, update)
-                if len(chosen) == len(plan['sequence_buckets']):
-                    break
             graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
-            for bucket in sorted(chosen):
-                update_index, update = chosen[bucket]
-                prepared = prepare_step(update)
-                group_type_requests = None
-                if microbatch < 4:
-                    group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
-                if group_type_requests is not None:
-                    graph_step.set_type_group(group_type_requests)
-                for ids, cpu_inputs, cpu_sequence in prepared:
-                    inp, sequence = to_device(cpu_inputs, cpu_sequence)
-                    graph_step.capture(inp, sequence)
-                    del inp, sequence
+            captured_buckets = precapture_graph(
+                graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                prepare_step, to_device, onset_settings)
             optimizer.zero_grad(set_to_none=False)
             sync(device)
             report['graph_precapture_s'] = time.monotonic()-capture_tick
-            report['graph_precapture_buckets'] = sorted(chosen)
+            report['graph_precapture_buckets'] = captured_buckets
             report['cuda_graph'] = graph_step.summary()
         if device == 'cuda':
             threading.Thread(target=gpu_sampler, daemon=True).start()
@@ -1019,12 +1083,14 @@ def run(plan_path, resume=False, yield_after=None):
                         graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
                     loss_sum_gpu = torch.zeros((), device=device)
                     unscaled_sum_gpu = torch.zeros((), device=device)
-                    loss_batches = 0
+                    unscaled_requests = 0
                     replay_events = []
                 step_tokens = 0
                 step_frames = 0
                 step_tok_ce = 0.
+                step_tok_ce_requests = 0
                 step_tok_ce_weight = 0
+                now_loss_entries = []
                 batch_composition = []
                 for ids, cpu_inputs, cpu_sequence in prepared:
                     tick = time.monotonic()
@@ -1063,8 +1129,6 @@ def run(plan_path, resume=False, yield_after=None):
                             allow_capture=False)
                         if graph_loss is not None:
                             loss_sum_gpu.add_(graph_loss.detach() / scale)
-                            unscaled_sum_gpu.add_(graph_loss.detach() / (scale*weight))
-                            loss_batches += 1
                     micro_profiler = None
                     if graph_loss is None and profile_next_micro:
                         micro_profiler = torch.profiler.profile(activities=[
@@ -1097,8 +1161,6 @@ def run(plan_path, resume=False, yield_after=None):
                         else:
                             loss.backward()
                         loss_sum_gpu.add_(loss.detach())
-                        unscaled_sum_gpu.add_(loss.detach() / weight)
-                        loss_batches += 1
                     if micro_profiler is not None:
                         micro_profiler.stop()
                         operators = [event.key for event in micro_profiler.key_averages()
@@ -1114,16 +1176,21 @@ def run(plan_path, resume=False, yield_after=None):
                         replay_events.append((event_start, event_end))
                     micro = (graph_loss.detach()/scale) if graph_loss is not None else loss
                     if micro is not None and weight:
-                        micro_loss = float(micro.detach())/float(weight)
+                        main_loss_value = micro.detach()/float(weight)
+                        micro_loss = float(main_loss_value)
                         if micro_loss == micro_loss and abs(micro_loss) != float('inf'):
-                            loss_window.append(micro_loss)
+                            loss_window.append((micro_loss, len(ids)))
                             del loss_window[:-25]
+                            now_loss_entries.append((micro_loss, len(ids)))
+                            unscaled_sum_gpu.add_(main_loss_value * len(ids))
+                            unscaled_requests += len(ids)
                             try:
                                 micro_tokens = int(sequence['valid'].sum())
                             except (KeyError, TypeError):
                                 micro_tokens = 0
                             if micro_tokens:
-                                step_tok_ce += micro_loss*micro_tokens
+                                step_tok_ce += micro_loss*len(ids)
+                                step_tok_ce_requests += len(ids)
                                 step_tok_ce_weight += micro_tokens
                     report['train_s'] += time.monotonic()-tick
                     # Actual (possibly edited) target tokens, not the native tape count.
@@ -1161,11 +1228,11 @@ def run(plan_path, resume=False, yield_after=None):
                     record_optimizer_update_health(report, step, finite)
                     accum_count = 0
                     report['optimizer_updates'] = report.get('optimizer_updates', 0)+1
-                    count = max(loss_batches, 1)
                     report['latest_train_objective'] = finite_or_none(loss_sum_gpu)
                     report['latest_train_ce'] = finite_or_none(loss_sum_gpu) if not plan.get('loss') else None
-                    report['latest_train_ce_unscaled'] = (finite_or_none(float(unscaled_sum_gpu)/count)
-                        if not plan.get('loss') else None)
+                    report['latest_train_ce_unscaled'] = (
+                        finite_or_none(float(unscaled_sum_gpu)/unscaled_requests)
+                        if not plan.get('loss') and unscaled_requests else None)
                     if (device == 'cuda' and plan.get('empty_cache_every', 5)
                             and step % int(plan.get('empty_cache_every', 5)) == 0):
                         # Reserved memory crept across changing sequence shapes
@@ -1209,15 +1276,15 @@ def run(plan_path, resume=False, yield_after=None):
                     sample = gpu_samples[-1] if gpu_samples else (0, None, None)
                     print(json.dumps(dict(phase='train', step=step,
                         updates=report.get('optimizer_updates'),
-                        tok_ce=(round(step_tok_ce/step_tok_ce_weight, 5)
-                                if step_tok_ce_weight else None),
+                        tok_ce=(round(step_tok_ce/step_tok_ce_requests, 5)
+                                if step_tok_ce_requests else None),
                         loss_scope='composite objective; tok_ce is legacy naming, not pure CE',
                         composition=batch_composition,
                         source_exposures=[dict(step=source['effective_update'],rates=source.get('rates'))
                             for source in exposure['steps'][step-exposure_stride:step]],
                         tokens=step_tok_ce_weight,
-                        loss=(round(sum(loss_window)/len(loss_window), 5) if loss_window else None),
-                        loss_now=(round(loss_window[-1], 5) if loss_window else None),
+                        loss=(round(weighted_mean(loss_window), 5) if loss_window else None),
+                        loss_now=(round(weighted_mean(now_loss_entries), 5) if now_loss_entries else None),
                         objective=report.get('latest_train_objective'),
                         ce=report.get('latest_train_ce_unscaled'),
                         grad=report.get('gradient_norm'),
@@ -1345,7 +1412,7 @@ def run(plan_path, resume=False, yield_after=None):
                 normalize_charter_timing(plan['charter_timing']), root=ROOT)
             timing_provider = lambda state, request: timing_table.segments(state['chart_id'])
         alternative_provider = None
-        if plan.get('alternative_context'):
+        if plan.get('alternative_context') is not None and plan.get('alternative_context') is not False:
             from beatfcn.train.alternative_context import (normalize_alternative_context,
                 sibling_provider)
             from beatfcn.train.history_context import chart_arrays
@@ -1372,7 +1439,8 @@ def run(plan_path, resume=False, yield_after=None):
                     sibling_chart['chart_id'], chart_arrays(panel, sibling_index))
             if sibling_map:
                 alternative_provider = sibling_provider(sibling_map, pad_s=alt_settings['pad_s'])
-        history_reference = bool(plan.get('history_context'))
+        history_reference = (plan.get('history_context') is not None
+                             and plan.get('history_context') is not False)
         generated = generate_complete_songs(model, panel.features, songs, device=device,
             batch_size=plan['generation_batch_size'], token_cap=plan['generation_token_cap'],
             max_wall_s=plan['max_generation_wall_s'], history_reference=history_reference, on_progress=progress,
@@ -1382,7 +1450,7 @@ def run(plan_path, resume=False, yield_after=None):
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},
             history_reference=bool(generated.get('history_reference', history_reference)),
-            history_reference_requested=bool(plan.get('history_context')),
+            history_reference_requested=bool(history_reference),
             human_review_complete=False)
         write_json(target, gen)
         report['generation'].append(dict(step=report['updates'], report=plan['generation_output'],

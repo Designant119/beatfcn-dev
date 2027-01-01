@@ -27,22 +27,36 @@ def validate_plan_binding(saved, plan, plan_sha):
     """Reject exporting a checkpoint with a plan that did not produce it.
 
     ``beatfcn.evolve-checkpoint.v1`` files have no plan_sha256/progress and surgery
-    may change the model config, so only their vocabulary layout can be checked
-    against the plan; they still export with their own saved config.
+    may change the model config, so their vocabulary layout and saved
+    window/halo/base-plan metadata (when present) are checked against the plan;
+    legacy metadata-less evolve files keep the vocabulary-only check with a warning.
     """
-    from dataclasses import asdict
+    import warnings
     from beatfcn.model.full_event_codec import EventVocabulary
-    from beatfcn.model.full_event_model import FullEventConfig
+    from beatfcn.train.checkpoint_resume import (config_matches, evolve_checkpoint_has_metadata,
+        validate_evolve_checkpoint_metadata)
 
     evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
     if not evolved:
         if saved.get('plan_sha256') != plan_sha:
             raise SystemExit('Checkpoint was not produced by the exact --plan file')
-        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        if not config_matches(saved.get('config'), plan.get('config')):
             raise SystemExit('Checkpoint model config disagrees with the plan')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise SystemExit('Checkpoint vocabulary disagrees with the plan')
+    if evolved:
+        if evolve_checkpoint_has_metadata(saved):
+            try:
+                validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+        else:
+            warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
+                          'base_plan_sha256 metadata; only vocabulary layout is validated',
+                          RuntimeWarning, stacklevel=2)
+        if saved.get('halo_us') is not None:
+            return int(saved['halo_us'])
     halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
     if not evolved:
         saved_halo = (saved.get('progress') or {}).get('halo_us')
@@ -77,6 +91,14 @@ def main():
     plan = json.loads(a.plan.read_text())
     plan_sha = sha(a.plan)
     halo_us = validate_plan_binding(saved, plan, plan_sha)
+    window_mode = saved.get('window_mode') or ('request' if plan.get('request_window') else 'legacy')
+    accum = int(plan.get('accum_steps', 1))
+    if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1':
+        optimizer_updates = int(saved.get('updates', 0))
+        exposure_steps = optimizer_updates * accum
+    else:
+        exposure_steps = saved.get('updates')
+        optimizer_updates = saved.get('updates', 0) // accum
 
     def tape_longest_us():
         """Longest request in the plan's training tape, or 0 when it is unreadable."""
@@ -105,12 +127,12 @@ def main():
         parameters=sum(t.numel() for t in model.parameters()),
         provenance=dict(source_checkpoint=str(a.checkpoint), source_sha256=sha(a.checkpoint),
                         plan=str(a.plan), plan_sha256=plan_sha, plan_id=plan.get('id'),
-                        exposure_steps=saved.get('updates'),
-                        optimizer_updates=saved.get('updates', 0) // int(plan.get('accum_steps', 1)),
+                        exposure_steps=exposure_steps,
+                        optimizer_updates=optimizer_updates,
                         ema=dict(decay=saved['ema'].get('decay'), updates=saved['ema'].get('updates'))
                         if saved.get('ema') else None,
                         tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),
-                        window_mode='request' if plan.get('request_window') else 'legacy',
+                        window_mode=window_mode,
                         halo_us=halo_us,
                         # The core length the weights actually saw. Without it a decoder cannot
                         # tell an 8 s checkpoint from one trained on whole phrases, and widening

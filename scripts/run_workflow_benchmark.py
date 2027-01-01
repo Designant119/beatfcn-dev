@@ -819,6 +819,9 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
     import inspect
     import torch
     options = dict(decode_options or {})
+    # kind_bias is a ContinuousDecoder-only option; never forward it to the
+    # generic generate_batch closure (legacy/grouped and preset_shaped's first pass).
+    kind_bias = options.pop('kind_bias', None)
     if onset_fusion:
         options['onset_fusion'] = dict(weight=float(onset_fusion))
 
@@ -855,7 +858,10 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
         return out
     generator.row_generators = row_generators
     if options.get('fast', True):
-        generator.continuous = dict({k: v for k, v in options.items() if k != 'fast'},
+        continuous = {k: v for k, v in options.items() if k != 'fast'}
+        if kind_bias is not None:
+            continuous['kind_bias'] = kind_bias
+        generator.continuous = dict(continuous,
                                     temperature=None if temperature is None else float(temperature), top_p=top_p,
                                     field_temperature=field_temperature, guidance=guidance, stats=stats,
                                     on_step=on_step)
@@ -894,7 +900,8 @@ def onset_probe(model):
 
     @torch.no_grad()
     def probe(model, inputs, requests, states):
-        memory = model.encode(inputs)
+        from beatfcn.model.full_event_generate import _encode
+        memory = _encode(model, inputs)
         logits = memory['onset_logits'].float()
         if logits.ndim == 3:
             logits = logits[..., 0]
@@ -1889,14 +1896,13 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     files with no metadata keep the vocabulary-only check, with a warning.
     """
     import warnings
-    from dataclasses import asdict
     from beatfcn.model.full_event_codec import EventVocabulary
-    from beatfcn.model.full_event_model import FullEventConfig
+    from beatfcn.train.checkpoint_resume import config_matches
     evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
     if not evolved:
         if saved.get('plan_sha256') != plan_sha:
             raise SystemExit('Checkpoint was not produced by the exact --plan file')
-        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        if not config_matches(saved.get('config'), plan.get('config')):
             raise SystemExit('Checkpoint model config disagrees with the plan')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
@@ -1923,26 +1929,28 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
 
 def validate_tape_binding(root, tape, plan):
     """A checkpoint benchmark must score the synthetic tape its plan trained on."""
+    from beatfcn.train.checkpoint_resume import (plan_tape_expected_sha, plan_tape_path)
     plan_tape = plan.get('tape')
-    expected = (plan.get('inputs_sha256') or {}).get(plan_tape) if plan_tape else None
-    if expected:
-        tape_path = Path(tape)
-        if not tape_path.is_absolute():
-            tape_path = Path(root) / tape_path
-        actual = sha_file(tape_path)
-        if actual != expected:
-            raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
-        return actual
     if not plan_tape:
         raise SystemExit('--plan has no tape to bind --tape against')
-    plan_tape_path = Path(plan_tape)
-    if not plan_tape_path.is_absolute():
-        plan_tape_path = Path(root) / plan_tape_path
+    plan_tape_path = plan_tape_path(root, plan)
+    expected = plan_tape_expected_sha(root, plan)
+    tape_path = Path(tape)
+    if not tape_path.is_absolute():
+        tape_path = Path(root) / tape_path
+    if expected:
+        if not plan_tape_path.is_file():
+            raise SystemExit('--plan tape file is missing')
+        plan_actual = sha_file(plan_tape_path)
+        if plan_actual != expected:
+            raise SystemExit('--plan tape digest disagrees with inputs_sha256; refusing to score a modified tape')
+        if not tape_path.is_file() or sha_file(tape_path) != plan_actual:
+            raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
+        return plan_actual
     if plan_tape_path.is_file():
-        actual_path = Path(tape)
-        if not actual_path.is_absolute():
-            actual_path = Path(root) / actual_path
-        actual = sha_file(actual_path)
+        if not tape_path.is_file():
+            raise SystemExit('--tape file is missing')
+        actual = sha_file(tape_path)
         if sha_file(plan_tape_path) != actual:
             raise SystemExit('--tape is not the tape recorded in --plan')
         return actual
@@ -2367,6 +2375,8 @@ def run_main():
         p.error('--no-score, --resume and --scheduler need model drafts (--checkpoint or --local-smoke)')
     if a.scheduler == 'continuous' and a.reference_decode:
         p.error('--scheduler continuous is built on the fast decoder; drop --reference-decode')
+    if a.kind_bias is not None and a.scheduler != 'continuous':
+        p.error('--kind-bias needs --scheduler continuous')
     if a.consensus_votes is not None and not (a.consensus and 1 <= a.consensus_votes <= a.consensus):
         p.error('--consensus-votes needs --consensus N and 1 <= votes <= N')
     if a.field_temperature is not None and (set(a.field_temperature) - set(FIELD_TEMPERATURE_KEYS)

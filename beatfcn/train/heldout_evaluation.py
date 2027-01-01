@@ -104,12 +104,12 @@ def validation_enrichment(panel, plan, root=None):
         from beatfcn.train.charter_timing import ChartTimingTable, normalize_charter_timing
         timing = ChartTimingTable.from_settings(normalize_charter_timing(plan['charter_timing']), root=root)
     history = None
-    if plan.get('history_context'):
+    if plan.get('history_context') is not None and plan.get('history_context') is not False:
         from beatfcn.train.history_context import normalize_history_context
         history = normalize_history_context(plan['history_context'])
     alternative = None
     siblings = None
-    if plan.get('alternative_context'):
+    if plan.get('alternative_context') is not None and plan.get('alternative_context') is not False:
         from beatfcn.train.alternative_context import SiblingIndex, normalize_alternative_context
         alternative = normalize_alternative_context(plan['alternative_context'])
         siblings = SiblingIndex(panel, split='val')

@@ -187,6 +187,28 @@ class TeacherPanelTest(unittest.TestCase):
         finally:
             donor['component'] = original_component
 
+    def test_protocol_validation_rejects_same_audio_foreign_donor(self):
+        request = dict(mode='phira', start_us=40_000_000, end_us=48_000_000, duration_us=64_000_000)
+        records = [
+            dict(split='val', chart_id='phira:a', component='c:a', audio_sha256='a'*64,
+                 mode='phira', chart_index=0, request=request),
+            dict(split='val', chart_id='phira:a2', component='c:a2', audio_sha256='a'*64,
+                 mode='phira', chart_index=1, request=dict(request)),
+        ]
+        charts = [dict(chart_id='phira:a', target_sha256='t1'),
+                  dict(chart_id='phira:a2', target_sha256='t2')]
+        panel = type('P', (), dict(records=records, charts=charts))()
+        protocol = dict(schema=cb.SCHEMA, tape_sha256='f'*64, windows=[dict(
+            index=0, chart_id='phira:a', audio_sha256='a'*64, component='c:a',
+            mode='phira', request=request, target_sha256='t1', foreign_index=1,
+            foreign_chart_id='phira:a2', foreign_audio_sha256='a'*64,
+            foreign_start_us=40_000_000)])
+        with self.assertRaisesRegex(ValueError, 'another held-out song'):
+            cb.validate_panel(panel, protocol, tape_sha256='f'*64)
+        records[1]['audio_sha256'] = 'b'*64
+        protocol['windows'][0]['foreign_audio_sha256'] = 'b'*64
+        cb.validate_panel(panel, protocol, tape_sha256='f'*64)
+
     def test_teacher_run_and_none_equals_blank_reference(self):
         from beatfcn.train.audio_dependence import base_inputs
         panel = Panel()
@@ -203,6 +225,13 @@ class TeacherPanelTest(unittest.TestCase):
         gaps = summary['by_mode']['phira']['gaps']
         self.assertIn('song_specific_prefix16', gaps)
         self.assertIsNotNone(gaps['prefix16_vs_none']['joint']['paired_mean_nats'])
+
+    def test_summary_uses_protocol_comparisons(self):
+        panel = Panel()
+        protocol = cb.freeze_continuation_panel(panel, windows=2, seed=2)
+        protocol['comparisons'] = [['prefix8_vs_none', 'none', 'prefix8']]
+        result = cb.run_continuation_teacher(tiny_model(), panel, protocol, device='cpu', batch_size=2)
+        self.assertEqual(set(result['summary']['gaps']), {'prefix8_vs_none'})
 
 
 class GenerationTest(unittest.TestCase):

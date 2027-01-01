@@ -85,3 +85,33 @@ class ResumeTests(unittest.TestCase):
         saved['plan_sha256'] = 'other'
         with self.assertRaisesRegex(ValueError, 'parent plan'):
             self.check(plan, parent, saved)
+
+    def test_legacy_config_missing_new_default_fields_is_accepted(self):
+        plan, parent, saved = self.fixture()
+        saved['config'] = asdict(FullEventConfig())
+        for key in ('beat_features', 'onset_head', 'timed_intensity'):
+            saved['config'].pop(key, None)
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+        saved['config']['dropout'] = .5
+        with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+            self.check(plan, parent, saved)
+
+    def test_light_checkpoint_without_progress_has_a_clear_error(self):
+        plan, parent, saved = self.fixture()
+        saved.pop('progress')
+        with self.assertRaisesRegex(ValueError, 'progress'):
+            self.check(plan, parent, saved)
+
+    def test_stage_legacy_config_missing_new_default_fields_is_accepted(self):
+        from beatfcn.train.checkpoint_resume import validate_stage
+        parent = dict(config={}, steps=8, accum_steps=4, device='cpu', seed=1,
+                      inputs_sha256={'a': 'b'}, loss={'type_weight': .1})
+        plan = dict(parent, stage_from=dict(checkpoint='c.pt', parent_plan='p.json',
+                                            sha256='ckpt', parent_plan_sha256='parent', updates=4))
+        saved = dict(model={'w': 1}, plan_sha256='parent', config=asdict(FullEventConfig()),
+                     progress=dict(updates=4, optimizer_updates=1, halo_us=4_000_000),
+                     optimizer={'state': {}}, cpu_rng='x', updates=4)
+        for key in ('beat_features', 'onset_head', 'timed_intensity'):
+            saved['config'].pop(key, None)
+        self.assertEqual(validate_stage(plan, parent, saved, parent_sha='parent',
+                                        checkpoint_sha='ckpt'), 4)

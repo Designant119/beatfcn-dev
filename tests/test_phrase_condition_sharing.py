@@ -51,6 +51,18 @@ class PhraseConditionSharingTests(unittest.TestCase):
         keys = phrase_key_map(records, range(len(records)), panel.charts)
         self.assertEqual(len(set(keys.values())), len(records))
 
+    def test_stale_fixed_window_rows_ignore_whole_song_phrase_fields(self):
+        from beatfcn.train.counterfactual_exposure import phrase_condition_key
+        rows = [dict(chart_id='phira:stale', chart_index=0, split='train', mode='phira',
+                     phrase_index=0, phrase_start_us=0, phrase_end_us=32_000_000,
+                     request=dict(start_us=start, end_us=start + 8_000_000, duration_us=32_000_000))
+                for start in range(0, 32_000_000, 8_000_000)]
+        for chart in (dict(chart_id='phira:stale', phrase_mode='none', phrase_bounds=[]),
+                      dict(chart_id='phira:stale', phrase_mode='none')):
+            self.assertIsNone(phrase_condition_key(rows[0], chart))
+            keys = phrase_key_map(rows, range(len(rows)), [chart])
+            self.assertEqual(len(set(keys.values())), len(rows))
+
     def test_phrase_bounds_keep_sharing_subrequests(self):
         import os
         from unittest.mock import patch

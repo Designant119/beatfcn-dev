@@ -158,6 +158,8 @@ def phrase_condition_key(row, chart=None):
     request-level unique key instead of merging unrelated windows or songs.
     """
     request = row.get('request') or {}
+    if chart is not None and chart.get('phrase_mode') == 'none':
+        return None
     if 'phrase_start_us' in row and 'phrase_end_us' in row:
         start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
     elif (chart is not None and chart.get('phrase_bounds') is not None

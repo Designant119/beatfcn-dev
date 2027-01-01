@@ -21,7 +21,8 @@ from beatfcn.train.local_shapes import pad_input_shapes
 
 def canonical(events, mode):
     return [Event(str(i), e.onset_us, e.end_us, e.type,
-                  LaneLoc(e.lane) if mode == 'mania_4k' else LineLoc('rhythm', 'above', 0.))
+                  (LaneLoc(e.lane if e.lane >= 0 else 0) if mode == 'mania_4k'
+                   else LineLoc('rhythm', 'above', 0.)))
             for i, e in enumerate(events)]
 
 
@@ -36,11 +37,11 @@ def independent_legality(events, mode, duration_us):
             issues.append(dict(code='duration', index=i))
     if mode == 'mania_4k':
         # mania drafts carry no lane decision to conflict on; placement is downstream's
-        # job. Anything else (human events) must be lane-consistent.
-        if all(e.lane == -1 for e in events):
-            pass
-        else:
-            issues += [dict(code=code, first=a, second=b) for code, a, b in lane_conflicts(canonical(events, mode))]
+        # job. Events that do carry a real lane (human events) must be lane-consistent;
+        # generated -1 sentinels do not participate in placement conflicts.
+        placed = [e for e in events if e.lane >= 0]
+        if placed:
+            issues += [dict(code=code, first=a, second=b) for code, a, b in lane_conflicts(canonical(placed, mode))]
     return issues
 
 
@@ -294,7 +295,9 @@ def _record_core(state, request, prediction, built, probe, wall_s, on_progress):
         core['alternative'] = built['alternative']
     state['cores'].append(core)
     if not prediction['complete']:
-        state['failure'] = 'generation_deadline' if prediction.get('deadline_reached') else 'core_token_limit'
+        state['failure'] = (prediction.get('failure')
+                            or ('generation_deadline' if prediction.get('deadline_reached')
+                                else 'core_token_limit'))
     else:
         state['next_start_us'] = request.end_us
         state['complete'] = request.end_us == state['duration_us']

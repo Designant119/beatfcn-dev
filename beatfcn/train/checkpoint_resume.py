@@ -9,6 +9,8 @@ import torch
 
 from beatfcn.model.full_event_model import FullEventConfig
 
+ROOT = Path(__file__).resolve().parents[2]
+
 SCIENTIFIC_FIELDS = (
     'data_contract_version', 'seed', 'config', 'tape', 'mert_features', 'features',
     'exposure', 'steps', 'accum_steps', 'autocast',
@@ -39,8 +41,25 @@ _STAGE_COUNTERFACTUAL_FIELDS = (
 )
 
 
+def normalized_config(config):
+    """Full config dict with later-added defaults filled in (old checkpoints lack them)."""
+    return asdict(FullEventConfig(**(config or {})))
+
+
+def config_matches(saved_config, plan_config):
+    """Compare normalized configs; an unloadable saved config is simply a mismatch."""
+    plan = normalized_config(plan_config)
+    try:
+        saved = normalized_config(saved_config)
+    except (TypeError, ValueError):
+        return False
+    return saved == plan
+
+
 def _scientific(plan, field):
     value = plan.get(field)
+    if field == 'config':
+        return normalized_config(value)
     if field == 'vocabulary':
         from beatfcn.train.exposure_loader import make_vocabulary
         return asdict(make_vocabulary(value or None))
@@ -55,7 +74,7 @@ def _scientific(plan, field):
 
 def _stage_value(plan, field):
     if field == 'config':
-        return asdict(FullEventConfig(**(plan.get('config') or {})))
+        return normalized_config(plan.get('config'))
     if field == 'ema':
         ema = plan.get('ema')
         return None if not ema else float(ema.get('decay', .999))
@@ -120,7 +139,7 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     if not evolved:
         if saved.get('plan_sha256') != plan_sha:
             raise ValueError('Checkpoint was not produced by the exact --plan file')
-        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        if not config_matches(saved.get('config'), plan.get('config')):
             raise ValueError('Checkpoint model config disagrees with the plan')
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise ValueError('Checkpoint vocabulary disagrees with the plan')
@@ -146,6 +165,67 @@ def file_sha(path):
     return h.hexdigest()
 
 
+def plan_tape_path(root, plan):
+    tape = plan.get('tape')
+    if not tape:
+        raise ValueError('Plan has no tape')
+    path = Path(tape)
+    return path if path.is_absolute() else Path(root)/path
+
+
+def _plan_input_keys(root, path, original):
+    """All plausible inputs_sha256 key spellings for one plan input path."""
+    keys = []
+
+    def add(value):
+        if value and value not in keys:
+            keys.append(value)
+
+    candidates = [Path(path)]
+    if not Path(original).is_absolute():
+        candidates += [Path(root)/original, ROOT/original]
+    for candidate in candidates:
+        add(str(candidate))
+        resolved = candidate.resolve()
+        add(str(resolved))
+        for base in (Path(root), ROOT):
+            try:
+                add(str(resolved.relative_to(Path(base).resolve())))
+            except (ValueError, OSError):
+                pass
+    return keys
+
+
+def plan_tape_expected_sha(root, plan):
+    """Recorded digest for plan['tape'], accepting relative/absolute key spellings."""
+    tape = plan.get('tape')
+    if not tape:
+        return None
+    path = plan_tape_path(root, plan)
+    inputs = plan.get('inputs_sha256') or {}
+    for key in _plan_input_keys(root, path, tape):
+        if key in inputs and inputs[key]:
+            return inputs[key]
+    return None
+
+
+def plan_tape_digest(root, plan):
+    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest."""
+    tape = plan.get('tape')
+    if not tape:
+        raise ValueError('Plan has no tape')
+    expected = plan_tape_expected_sha(root, plan)
+    if not expected:
+        raise ValueError('Plan has no inputs_sha256 digest for its tape')
+    path = plan_tape_path(root, plan)
+    if not path.is_file():
+        raise ValueError('Plan tape file is missing')
+    actual = file_sha(path)
+    if actual != expected:
+        raise ValueError('Plan tape digest disagrees with inputs_sha256')
+    return actual
+
+
 def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
     source = plan['resume_checkpoint']
     if source['sha256'] != checkpoint_sha or source['parent_plan_sha256'] != parent_sha:
@@ -155,7 +235,7 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
     for field in SCIENTIFIC_FIELDS:
         if _scientific(plan, field) != _scientific(parent, field):
             raise ValueError('Resume changes scientific field: '+field)
-    if saved['config'] != asdict(FullEventConfig(**plan['config'])):
+    if not config_matches(saved.get('config'), plan.get('config')):
         raise ValueError('Checkpoint model configuration mismatch')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
@@ -164,14 +244,17 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
     if plan.get('physical_microbatch_requests', 4) not in (1, 2, 3, 4, 8, 16):
         raise ValueError('Unsupported physical microbatch')
+    progress = saved.get('progress')
+    if not isinstance(progress, dict):
+        raise ValueError('Resume checkpoint lacks progress state')
     step = saved['updates']
     accum = int(plan.get('accum_steps', 1))
     if (not isinstance(step, int) or step < 0 or step % accum
             or step >= plan['steps'] or source.get('updates', step) != step
-            or saved['progress']['updates'] != step
-            or saved['progress']['optimizer_updates'] != step//accum):
+            or progress.get('updates') != step
+            or progress.get('optimizer_updates') != step//accum):
         raise ValueError('Resume requires an exact complete optimizer boundary')
-    if int(saved['progress'].get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
+    if int(progress.get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
         raise ValueError('Resume checkpoint halo_us disagrees with the plan')
     if not saved.get('optimizer') or 'cpu_rng' not in saved:
         raise ValueError('Resume requires optimizer and RNG state, not weights only')
@@ -217,7 +300,7 @@ def validate_stage(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Stage source must be a full checkpoint with model weights')
     if saved.get('plan_sha256') != parent_sha:
         raise ValueError('Stage checkpoint does not belong to the parent plan')
-    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+    if not config_matches(saved.get('config'), plan.get('config')):
         raise ValueError('Stage checkpoint model configuration mismatch')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):

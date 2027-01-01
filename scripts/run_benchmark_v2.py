@@ -145,7 +145,9 @@ def checkpoint_run(args):
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     model.load_state_dict(state, strict=True)
-    updates = saved['updates']//int(plan.get('accum_steps', 1))
+    accum = int(plan.get('accum_steps', 1))
+    updates = (int(saved['updates']) if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
+               else saved['updates']//accum)
     del saved
     panel = build_training_panel(args.root, plan)
     settings = dict(max_wall_s=args.max_wall_s, teacher_protocol=str(args.teacher_protocol.resolve()),

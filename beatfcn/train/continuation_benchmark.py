@@ -170,6 +170,8 @@ def validate_panel(panel, protocol, *, tape_sha256=None):
         if (donor.get('chart_id') == row.get('chart_id')
                 or donor.get('component') == row.get('component')):
             raise ValueError('Frozen foreign donor must be another held-out chart/component')
+        if donor.get('audio_sha256') == row.get('audio_sha256'):
+            raise ValueError('Frozen foreign donor must be another held-out song')
         if donor.get('audio_sha256') != window['foreign_audio_sha256']:
             raise ValueError('Frozen foreign donor audio changed')
         if donor['request']['start_us'] != window['foreign_start_us']:
@@ -271,7 +273,7 @@ def _paired(values):
                 fraction_windows_positive=float((values > 0).mean()) if len(values) else None)
 
 
-def _block(rows, conditions):
+def _block(rows, conditions, comparisons=COMPARISONS):
     field_ce = {}
     for condition in conditions:
         field_ce[condition] = {}
@@ -285,7 +287,7 @@ def _block(rows, conditions):
         joint = [r['conditions'][condition]['joint_ce'] for r in rows if r['conditions'][condition]['joint_ce'] is not None]
         field_ce[condition]['joint'] = dict(mean=float(np.mean(joint)) if joint else None, tokens=len(joint))
     gaps = {}
-    for name, control, treatment in COMPARISONS:
+    for name, control, treatment in comparisons:
         if control not in conditions or treatment not in conditions:
             continue
         gaps[name] = {}
@@ -309,6 +311,9 @@ def _block(rows, conditions):
 
 def summarize_continuation_teacher(records, protocol):
     conditions = protocol.get('conditions', CONDITIONS)
+    comparisons = protocol.get('comparisons')
+    if comparisons is None:
+        comparisons = COMPARISONS
     complete = [r for r in records if all(c in r['conditions'] for c in conditions)]
     out = dict(meaning=MEANING, expected_windows=len(protocol['windows']), measured_windows=len(complete),
                complete=len(complete) == len(protocol['windows']),
@@ -316,9 +321,9 @@ def summarize_continuation_teacher(records, protocol):
                positive_windows=sum(r['event_count'] > 0 for r in complete), by_mode={})
     if not complete:
         return out
-    out['field_ce'], out['gaps'] = _block(complete, conditions)
+    out['field_ce'], out['gaps'] = _block(complete, conditions, comparisons)
     for mode in sorted({r['mode'] for r in complete}):
-        ce, gaps = _block([r for r in complete if r['mode'] == mode], conditions)
+        ce, gaps = _block([r for r in complete if r['mode'] == mode], conditions, comparisons)
         out['by_mode'][mode] = dict(field_ce=ce, gaps=gaps,
             headline={name: {f: gaps[name][f]['paired_mean_nats'] for f in HEADLINE_FIELDS if f in gaps[name]}
                       for name in gaps})

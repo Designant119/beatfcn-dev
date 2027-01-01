@@ -130,6 +130,23 @@ class FineTuneRunTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(13)
 
+    def test_resume_rejects_changed_base_plan_window_or_halo_metadata(self):
+        run = Run(self.tmp.name)
+        run(1)
+        base = Path(run.spec['base_plan'])
+        payload = json.loads(base.read_text())
+        payload.update(request_window=True, halo_us=0)
+        base.write_text(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, 'window_mode|halo_us|base_plan_sha256'):
+            run(2, resume=True)
+
+    def test_resume_rejects_changed_halo_override(self):
+        run = Run(self.tmp.name)
+        run(1)
+        run.spec['halo_us'] = 2_000_000
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            run(2, resume=True)
+
     def test_deadline_stops_cleanly(self):
         run = Run(self.tmp.name)
         self.assertEqual(run(3, deadline_unix=time.time()-1), 'deadline')
