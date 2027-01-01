@@ -28,6 +28,7 @@ from collections import Counter
 import hashlib
 import math
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -139,6 +140,7 @@ def validate_panel(panel, protocol, *, tape_sha256=None):
             raise ValueError('Frozen continuation panel lacks tape_sha256 for the current tape')
         if protocol['tape_sha256'] != tape_sha256:
             raise ValueError('Frozen continuation panel belongs to a different tape')
+    missing_targets = 0
     for window in protocol['windows']:
         for key in ('index', 'chart_id', 'audio_sha256', 'mode', 'request',
                     'target_sha256', 'foreign_index', 'foreign_chart_id',
@@ -157,7 +159,9 @@ def validate_panel(panel, protocol, *, tape_sha256=None):
         if 'component' in window and row.get('component') != window['component']:
             raise ValueError('Frozen continuation window changed: component')
         chart = panel.charts[row['chart_index']]
-        if chart.get('target_sha256') != window['target_sha256']:
+        if chart.get('target_sha256') is None and window['target_sha256'] is None:
+            missing_targets += 1
+        elif chart.get('target_sha256') != window['target_sha256']:
             raise ValueError('Frozen continuation target identity changed')
         foreign_index = window['foreign_index']
         if type(foreign_index) is not int or not 0 <= foreign_index < len(panel.records):
@@ -176,6 +180,11 @@ def validate_panel(panel, protocol, *, tape_sha256=None):
             raise ValueError('Frozen foreign donor audio changed')
         if donor['request']['start_us'] != window['foreign_start_us']:
             raise ValueError('Frozen foreign donor clock changed')
+    if missing_targets:
+        warnings.warn(
+            f'Frozen continuation panel has {missing_targets} window(s) without target_sha256; '
+            'legacy tape target identity cannot be verified',
+            RuntimeWarning, stacklevel=2)
 
 
 # ------------------------------------------------------------- teacher forced

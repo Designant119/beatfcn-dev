@@ -146,3 +146,15 @@ class RequirementRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate_training_checkpoint(None,None,dict(requirement_eval={},accum_steps=16),
                 dict(updates=251,optimizer_updates=15),root='.',device='cpu',remaining_wall_s=150)
+
+    def test_requirement_panel_warns_for_legacy_missing_target_sha256(self):
+        from beatfcn.train.requirement_screen import validate_panel
+        _, panel, protocol = fixture()
+        for sample in protocol['samples']:
+            sample['target_sha256'] = None
+            panel.charts[panel.records[sample['index']]['chart_index']]['target_sha256'] = None
+        with self.assertWarnsRegex(RuntimeWarning, 'target_sha256'):
+            validate_panel(panel, protocol)
+        protocol['samples'][0]['target_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'frozen held-out targets'):
+            validate_panel(panel, protocol)
