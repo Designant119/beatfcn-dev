@@ -74,7 +74,9 @@ def checkpoint_setup(args):
     plan_sha = sha_file(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     try:
-        validate_checkpoint_plan(saved, plan, plan_sha)
+        validate_checkpoint_plan(
+            saved, plan, plan_sha,
+            allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     try:
@@ -183,6 +185,9 @@ def main():
     p.add_argument('--max-charts-per-mode', type=int, default=None)
     p.add_argument('--skip-teacher', action='store_true')
     p.add_argument('--skip-generation', action='store_true')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     a = p.parse_args()
     if not a.local_smoke:
         missing = [k for k in ('plan', 'checkpoint') if getattr(a, k) is None]

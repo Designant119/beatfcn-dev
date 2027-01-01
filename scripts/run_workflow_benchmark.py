@@ -1901,50 +1901,25 @@ def local_smoke_model(args, panel):
     return model, store, keep, dict(path=None, sha256=None, note='RANDOM-INIT smoke model; plumbing only'), 3, 100_000
 
 
-def validate_checkpoint_plan(saved, plan, plan_sha):
+def validate_checkpoint_plan(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
     """Reject scoring a checkpoint with a plan that did not produce it.
 
-    ``beatfcn.evolve-checkpoint.v1`` files do not store plan_sha256/progress and
-    surgery may change the model config, so their vocabulary layout is checked;
-    when they carry window_mode/halo_us/base_plan_sha256 metadata those must
-    agree with the plan (and the plan SHA for base_plan_sha256). Legacy evolve
-    files with no metadata keep the vocabulary-only check, with a warning.
+    Delegates to checkpoint_resume.validate_checkpoint_plan so workflow,
+    continuation and benchmark v2 share the exact metadata, base-plan override
+    and legacy opt-in policy; ValueError is surfaced as SystemExit for this CLI.
     """
-    import warnings
-    from beatfcn.model.full_event_codec import EventVocabulary
-    from beatfcn.train.checkpoint_resume import config_matches
-    evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
-    if not evolved:
-        if saved.get('plan_sha256') != plan_sha:
-            raise SystemExit('Checkpoint was not produced by the exact --plan file')
-        if not config_matches(saved.get('config'), plan.get('config')):
-            raise SystemExit('Checkpoint model config disagrees with the plan')
-    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
-    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
-        raise SystemExit('Checkpoint vocabulary disagrees with the plan')
-    if not evolved:
-        halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
-        saved_halo = (saved.get('progress') or {}).get('halo_us')
-        saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
-        if saved_halo != halo_us:
-            raise SystemExit('Checkpoint halo_us disagrees with the plan')
-    else:
-        from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
-            validate_evolve_checkpoint_metadata)
-        if evolve_checkpoint_has_metadata(saved):
-            try:
-                validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
-            except ValueError as exc:
-                raise SystemExit(str(exc)) from None
-        else:
-            warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                          'base_plan_sha256 metadata; only vocabulary layout is validated',
-                          RuntimeWarning, stacklevel=2)
+    from beatfcn.train.checkpoint_resume import validate_checkpoint_plan as validate
+    try:
+        validate(saved, plan, plan_sha,
+                 allow_legacy_plan_window=allow_legacy_plan_window)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def validate_tape_binding(root, tape, plan):
     """A checkpoint benchmark must score the synthetic tape its plan trained on."""
-    from beatfcn.train.checkpoint_resume import (plan_tape_expected_sha, plan_tape_path)
+    from beatfcn.train.checkpoint_resume import (plan_tape_digest, plan_tape_expected_sha,
+                                                 plan_tape_path)
     plan_tape = plan.get('tape')
     if not plan_tape:
         raise SystemExit('--plan has no tape to bind --tape against')
@@ -1969,7 +1944,11 @@ def validate_tape_binding(root, tape, plan):
         if sha_file(plan_tape_path) != actual:
             raise SystemExit('--tape is not the tape recorded in --plan')
         return actual
-    return None
+    try:
+        plan_tape_digest(root, plan)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    raise SystemExit('--plan tape file is missing')
 
 
 def checkpoint_model(args):
@@ -1981,7 +1960,9 @@ def checkpoint_model(args):
     plan_sha = sha_file(args.plan)
     validate_tape_binding(getattr(args, 'root', ROOT), getattr(args, 'tape', TAPE), plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
-    validate_checkpoint_plan(saved, plan, plan_sha)
+    validate_checkpoint_plan(
+        saved, plan, plan_sha,
+        allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
     config = FullEventConfig(**saved['config'])
     model = FullEventModel(config, EventVocabulary(**saved.get('vocabulary', {}))).to(args.device)
     weights = getattr(args, 'weights', 'raw')
@@ -2289,6 +2270,9 @@ def run_main():
     p.add_argument('--human-splits', default='val,train', help='splits used by --human-as-draft')
     p.add_argument('--device', default='cpu')
     p.add_argument('--weights', choices=('raw', 'ema'), default='raw', help='checkpoint weights to evaluate')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--human-baseline', type=Path, help='reuse human_playability from a previous workflow-benchmark.json on the same tape')
     p.add_argument('--temperature', default='1', help="sampling temperature, or 'none' for greedy")
     p.add_argument('--field-temperature', type=json.loads, default=None, help='JSON per-grammar-field temperatures, e.g. {"kind": 0.3, "mania": 0.5}')

@@ -65,6 +65,46 @@ class PhraseConditionSharingTests(unittest.TestCase):
             keys = phrase_key_map(rows, range(len(rows)), [chart])
             self.assertEqual(len(set(keys.values())), len(rows))
 
+    def test_legacy_stale_replay_keeps_whole_song_key_even_with_phrase_mode_none(self):
+        from beatfcn.train.counterfactual_exposure import phrase_condition_key
+        rows = [dict(chart_id='phira:stale', chart_index=0, split='train', mode='phira',
+                     phrase_index=0, phrase_start_us=0, phrase_end_us=32_000_000,
+                     request=dict(start_us=start, end_us=start + 8_000_000, duration_us=32_000_000))
+                for start in range(0, 32_000_000, 8_000_000)]
+        for chart in (dict(chart_id='phira:stale', phrase_mode='none', phrase_bounds=[]),
+                      dict(chart_id='phira:stale', phrase_mode='none')):
+            self.assertIsNone(phrase_condition_key(rows[0], chart))
+            key = phrase_condition_key(rows[0], chart, legacy_stale=True)
+            self.assertIsNotNone(key)
+            keys = phrase_key_map(rows, range(len(rows)), [chart], legacy_stale=True)
+            self.assertEqual(set(keys.values()), {key})
+
+    def test_mert_mode_without_phrase_bounds_keeps_inline_phrase_fields(self):
+        from beatfcn.train.counterfactual_exposure import phrase_condition_key
+        rows = [
+            dict(chart_id='phira:mert', chart_index=0, split='train', mode='phira',
+                 phrase_index=0, phrase_start_us=0, phrase_end_us=16_000_000,
+                 request=dict(start_us=0, end_us=8_000_000, duration_us=32_000_000)),
+            dict(chart_id='phira:mert', chart_index=0, split='train', mode='phira',
+                 phrase_index=0, phrase_start_us=0, phrase_end_us=16_000_000,
+                 request=dict(start_us=8_000_000, end_us=16_000_000, duration_us=32_000_000)),
+            dict(chart_id='phira:mert', chart_index=0, split='train', mode='phira',
+                 phrase_index=1, phrase_start_us=16_000_000, phrase_end_us=32_000_000,
+                 request=dict(start_us=16_000_000, end_us=24_000_000, duration_us=32_000_000)),
+        ]
+        chart = dict(chart_id='phira:mert', phrase_mode='mert')
+        keys = phrase_key_map(rows, range(len(rows)), [chart])
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
+        self.assertIsNotNone(phrase_condition_key(rows[0], chart))
+        # Real chart phrase bounds still take priority over stale inline fields.
+        stale = [dict(row, phrase_start_us=0, phrase_end_us=32_000_000) for row in rows]
+        chart_with_bounds = dict(chart_id='phira:mert', phrase_mode='mert',
+                                 phrase_bounds=[16_000_000])
+        keys = phrase_key_map(stale, range(len(stale)), [chart_with_bounds])
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
+
     def test_old_b_tape_with_stale_whole_song_fields_uses_chart_bounds(self):
         from beatfcn.train.counterfactual_exposure import phrase_condition_key
         rows = [dict(chart_id='phira:b', chart_index=0, split='train', mode='phira',
@@ -238,6 +278,41 @@ class PhraseConditionSharingTests(unittest.TestCase):
                 mode_weights={'phira': 1.0}, mode_of={i: 'phira' for i in train})
             self.assertEqual(exposure, expected)
             self.assertEqual(new['mode_weights'], expected['mode_weights'])
+
+    def test_apply_context_training_replays_legacy_stale_keys_with_phrase_mode_none(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from scripts.apply_context_training import apply
+        from scripts.freeze_benchmark_v2 import TapePanel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart = dict(chart_id='phira:oldA', audio_sha256='a' * 64, component='c:a',
+                         split='train', mode='phira', stratum='x', duration_us=32_000_000,
+                         phrase_mode='none', phrase_bounds=[],
+                         requests=[dict(mode='phira', start_us=start,
+                                        end_us=start + 8_000_000, duration_us=32_000_000,
+                                        phrase_index=0, phrase_start_us=0,
+                                        phrase_end_us=32_000_000)
+                                   for start in range(0, 32_000_000, 8_000_000)])
+            (root / 'tape.json').write_text(json.dumps(dict(complete=True, failures=[], charts=[chart])))
+            panel = TapePanel(root, 'tape.json')
+            train = list(range(len(panel.records)))
+            pool = hashlib.sha256(json.dumps(panel.records, sort_keys=True,
+                separators=(',', ':')).encode()).hexdigest()
+            legacy_of = phrase_key_map(panel.records, train, panel.charts, legacy_stale=True)
+            self.assertEqual(len(set(legacy_of.values())), 1)
+            original = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                                      unconditional_native=True, phrase_of=legacy_of)
+            (root / 'exposure.json').write_text(json.dumps(original))
+            plan = dict(exposure='exposure.json', tape='tape.json', inputs_sha256={})
+            with self.assertWarnsRegex(RuntimeWarning, 'legacy phrase'):
+                new, exposure = apply(plan, root=root, mode_weights={'phira': 1.0})
+            expected = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                unconditional_native=True, phrase_of=legacy_of,
+                mode_weights={'phira': 1.0}, mode_of={i: 'phira' for i in train})
+            self.assertEqual(exposure, expected)
 
     def test_build_round4_plan_uses_legacy_phrase_bounds_charts(self):
         import contextlib

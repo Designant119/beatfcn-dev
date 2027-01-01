@@ -116,6 +116,19 @@ def validation_enrichment(panel, plan, root=None):
     if timing is None and history is None and alternative is None:
         return None
     seed = int(plan.get('seed', 0))
+    from beatfcn.train.counterfactual_exposure import phrase_condition_key
+    charts = list(getattr(panel, 'charts', ()) or ())
+    condition_keys = {}
+
+    def condition_key(index):
+        if index not in condition_keys:
+            record = panel.records[index]
+            chart_index = record.get('chart_index')
+            chart = (charts[chart_index] if isinstance(chart_index, int)
+                     and 0 <= chart_index < len(charts) else None)
+            key = phrase_condition_key(record, chart)
+            condition_keys[index] = index if key is None else int(key)
+        return condition_keys[index]
 
     def enrich(index, row, inputs):
         record = panel.records[index]
@@ -128,7 +141,7 @@ def validation_enrichment(panel, plan, root=None):
         if history is not None:
             from beatfcn.train.history_context import (chart_arrays, draw_history,
                 history_sources as build_history)
-            draw = draw_history(history, seed, index, 0)
+            draw = draw_history(history, seed, condition_key(index), 0)
             draw['applied'] = True
             history_sources, _ = build_history(chart_arrays(panel, record['chart_index']), request,
                 draw, history, chart_id=record.get('chart_id', str(record['chart_index'])),
@@ -136,7 +149,7 @@ def validation_enrichment(panel, plan, root=None):
         alternative_sources = ()
         if alternative is not None:
             from beatfcn.train.alternative_context import alternative_source, draw_alternative
-            draw = draw_alternative(alternative, seed, index, 0)
+            draw = draw_alternative(alternative, seed, condition_key(index), 0)
             draw['applied'] = True
             source, _ = alternative_source(siblings, request, record, draw, alternative)
             alternative_sources = (source,) if source is not None else ()

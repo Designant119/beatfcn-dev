@@ -133,7 +133,9 @@ def checkpoint_run(args):
     plan_sha = file_sha(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     try:
-        validate_checkpoint_plan(saved, plan, plan_sha)
+        validate_checkpoint_plan(
+            saved, plan, plan_sha,
+            allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
@@ -187,6 +189,9 @@ def main():
     p.add_argument('--windows', type=int, default=200)
     p.add_argument('--field-temperature', type=json.loads, default=None, help='extra readout with per-field temperatures')
     p.add_argument('--weights', choices=('raw', 'ema'), default='raw', help='checkpoint weights to evaluate')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--charter-timing', choices=('with', 'without'),
                    help="plans with charter_timing: 'without' = cold readout; default = the screen default ('with')")
     p.add_argument('--onset-fusion', type=float, help='extra readout onset_fusion (D3): T=1 + weight*log p_onset on '
