@@ -164,6 +164,23 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'modified tape'):
                 validate_tape_binding(root, 'copy.json', plan2)
 
+    def test_workflow_tape_binding_legacy_plan_requires_plan_tape_file(self):
+        from scripts.run_workflow_benchmark import validate_tape_binding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = root/'other.json'
+            other.write_text('{"tape": 2}')
+            plan = dict(tape='missing.json')
+            with self.assertRaisesRegex(SystemExit, 'tape'):
+                validate_tape_binding(root, 'other.json', plan)
+            tape = root/'tape.json'
+            tape.write_text('{"tape": 1}')
+            digest = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            plan = dict(tape='tape.json')
+            self.assertEqual(validate_tape_binding(root, 'tape.json', plan), digest)
+            with self.assertRaisesRegex(SystemExit, 'not the tape'):
+                validate_tape_binding(root, 'other.json', plan)
+
     def test_continuation_checkpoint_setup_rejects_modified_plan_tape(self):
         from unittest.mock import patch
         from scripts import run_continuation_benchmark as cb
@@ -306,6 +323,32 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'tape'):
                 run_periodic_screen(model, panel, plan, root=root, device='cpu',
                                     update=20, checkpoint=dict(path='x.pt', sha256='ab'*32))
+
+    def test_periodic_screen_requires_protocol_tape_sha256(self):
+        from beatfcn.train.checkpoint_resume import file_sha
+        from beatfcn.train.periodic_requirements import run_periodic_screen
+        from tests.test_benchmark_v2 import fixture
+        model, panel = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'tape.json'; tape.write_text('{"tape": 1}')
+            digest = file_sha(tape)
+            for missing in ('teacher.json', 'generation.json'):
+                teacher = dict(tape_sha256=digest)
+                generation = dict(tape_sha256=digest)
+                (teacher if missing == 'teacher.json' else generation).pop('tape_sha256')
+                (root/'teacher.json').write_text(json.dumps(teacher))
+                (root/'generation.json').write_text(json.dumps(generation))
+                plan = dict(tape='tape.json', benchmark_v2=dict(
+                    every_optimizer_updates=10, max_wall_s=120,
+                    teacher_protocol='teacher.json',
+                    teacher_protocol_sha256=file_sha(root/'teacher.json'),
+                    generation_protocol='generation.json',
+                    generation_protocol_sha256=file_sha(root/'generation.json'),
+                    history_dir='bench', latest_output='bench/latest.json'))
+                with self.assertRaisesRegex(ValueError, 'tape_sha256|different data'):
+                    run_periodic_screen(model, panel, plan, root=root, device='cpu',
+                                        update=20, checkpoint=dict(path='x.pt', sha256='ab'*32))
 
     def test_workflow_resume_identity_includes_weights(self):
         from scripts.run_workflow_benchmark import resume_identity_matches

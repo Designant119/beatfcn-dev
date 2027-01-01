@@ -1944,7 +1944,8 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
 
 def validate_tape_binding(root, tape, plan):
     """A checkpoint benchmark must score the synthetic tape its plan trained on."""
-    from beatfcn.train.checkpoint_resume import (plan_tape_expected_sha, plan_tape_path)
+    from beatfcn.train.checkpoint_resume import (plan_tape_digest, plan_tape_expected_sha,
+                                                 plan_tape_path)
     plan_tape = plan.get('tape')
     if not plan_tape:
         raise SystemExit('--plan has no tape to bind --tape against')
@@ -1969,7 +1970,11 @@ def validate_tape_binding(root, tape, plan):
         if sha_file(plan_tape_path) != actual:
             raise SystemExit('--tape is not the tape recorded in --plan')
         return actual
-    return None
+    try:
+        plan_tape_digest(root, plan)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    raise SystemExit('--plan tape file is missing')
 
 
 def checkpoint_model(args):
