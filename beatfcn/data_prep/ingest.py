@@ -1,4 +1,4 @@
-"""Corpus ingestion without Modal (CPU only). Rules: design/DATA_RULES.md.
+"""Corpus ingestion (CPU only). Rules: design/DATA_RULES.md.
 
 Layout under ``data_root`` follows DATA_RULES section 6. Every stage is
 idempotent: raw downloads, mel10 and per-item rows are skipped when present
@@ -37,7 +37,7 @@ def set_root(path):
 
 
 def _commit():
-    """No-op stand-in for modal.Volume.commit; kept for call-site parity."""
+    """No-op stand-in for the volume commit; kept for call-site parity."""
 
 
 def _p(*a):
@@ -408,7 +408,7 @@ def _acct(name, results):
 
 
 def run_all(cands: list, shards: list, workers: int = 4) -> dict:
-    """Same stage graph as the Modal orchestrator, bounded by local threads."""
+    """Same stage graph as the original orchestrator, bounded by local threads."""
     T0 = time.time()
     stages, errors = {}, []
     os.makedirs(_p('manifest'), exist_ok=True)
@@ -438,7 +438,7 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
         t = time.time()
         batches = [cands[k:k + 50] for k in range(0, len(cands), 50)]
         res = []
-        # Modal ran PHIRA_DL_CONTAINERS download batches at once; keep that bound locally.
+        # Run PHIRA_DL_CONTAINERS download batches at once; keep that bound locally.
         with ThreadPoolExecutor(max_workers=PHIRA_DL_CONTAINERS) as pool:
             futures = [pool.submit(phira_download, batch) for batch in batches]
             for fut in futures:
@@ -503,7 +503,7 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
     stats['recorded_cost_all_invocations'] = rec
     stats['total_container_hours'] = round(sum(s['container_hours'] for s in stages.values()), 3)
     stats['total_cost_usd_estimate'] = round(sum(s['cost_usd'] for s in stages.values()), 2)
-    stats['cost_note'] = ('legacy Modal price formula kept for comparison only; local runs cost no Modal credit')
+    stats['cost_note'] = ('legacy cloud price formula kept for comparison only; local runs cost no cloud credit')
     stats['errors'] = errors
     stats['wall_clock_s'] = round(time.time() - T0)
     with open(_p('manifest', 'stats.json'), 'w') as f:

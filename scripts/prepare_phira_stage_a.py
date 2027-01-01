@@ -1,4 +1,4 @@
-"""Local-only preparation. No Modal import, optimizer, cloud dispatch, or GPU work.
+"""Local-only preparation. No optimizer, cloud dispatch, or GPU work.
 
 Writes a versioned development benchmark, three arm configs, capacity audits and
 geometry/drag fixtures. Existing v1 results and manifests are never rewritten.

@@ -74,7 +74,7 @@ def main():
         prediction_sha256={str(path.relative_to(ROOT)):sha(path) for arm in ('pupu','mert') for path in (ART/arm).glob('*-final.json')},
         weights_sha256={arm:sha(ART/arm/'quality-0900.pt') for arm in ('pupu','mert')}))
     lines=['# MERT2-FullSong / Pupu本地路线比较','',
-        '投资目标：Modal H100上约0.25B可训模型的一次有界试训。本地不是产品出场验收，也不按小模型胜负否定模型族。',
+        '投资目标：H100上约0.25B可训模型的一次有界试训。本地不是产品出场验收，也不按小模型胜负否定模型族。',
         f"两臂各900更新，参数{r['parameters']}，共同参数新初始化精确相同、逐批监督相同，健康权重丢弃。训练{r['wall_s']['training']:.1f}s、评价{r['wall_s']['evaluation']:.1f}s，新增云调用0。",'',
         '| 16验证歌曲组件/32窗 | Pupu | MERT2-FullSong |','|---|---:|---:|']
     for label,key in [('完整音符F1@50ms','full_note_f1'),('起点F1@10ms','onset10'),('起点F1@50ms','onset50'),

@@ -1,7 +1,7 @@
 """Freeze new-song health cases, then join completed feature admission evidence.
 
 Selection uses source labels only, before any model predictions. No target is
-shortened to satisfy the health gate. This script never trains or uses Modal.
+shortened to satisfy the health gate. This script never trains or uses cloud compute.
 """
 import argparse
 from collections import Counter

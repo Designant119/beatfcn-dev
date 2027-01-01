@@ -39,7 +39,7 @@ class MertFeatureStore(WorkerCacheMixin):
         self.root = Path(root)
         features_root = Path(features_root)
         # Same rule as LocalFeatureStore: a relative root is relative to the repo root,
-        # not the process CWD (the Modal worker runs from /root).
+        # not the process CWD.
         self.features_root = features_root if features_root.is_absolute() else self.root / features_root
         self.request_window = bool(request_window)
         self.records = {}

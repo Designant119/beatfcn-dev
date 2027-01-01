@@ -1,6 +1,6 @@
 """CPU-only throughput benchmark for the multiprocessing exposure loader.
 
-Run inside the Modal training image (the MERT features live on the volume) or
+Run inside the training image (the MERT features live on the volume) or
 locally when the plan points at a local feature manifest.  No CUDA is touched.
 """
 import argparse

@@ -29,7 +29,7 @@ def save(report):
     b['local_cpu_diagnostics'][ID]={'status':report['status'],'updates':report['updates'],
         'new_health_updates':report['health_updates'],'borrowed_health_source':'reports/local_frontend_comparison_v1.json',
         'wall_s':report.get('wall_s',{}),'new_cloud_spend_usd':0,'new_cloud_compute_calls':0,
-        'report':str(REPORT.relative_to(ROOT)),'resource_target':'Modal H100 ~0.25B trainable event model'}
+        'report':str(REPORT.relative_to(ROOT)),'resource_target':'H100 ~0.25B trainable event model'}
     write(p,b)
 
 

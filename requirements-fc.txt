@@ -1,7 +1,6 @@
-# First-candidate main line (beatfcn/). Local CPU/MPS environment; GPU image pins live in beatfcn/modal_app.py.
+# First-candidate main line (beatfcn/). Local CPU/MPS environment.
 torch==2.6.0
 numpy==2.2.6
 safetensors==0.5.3
 jsonschema==4.26.0
 pyyaml==6.0.3
-# 云端训练才需要，本地 CPU/MPS 不装：modal[api-proxy-support]==1.6.2

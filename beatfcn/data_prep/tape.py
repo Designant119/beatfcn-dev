@@ -1,7 +1,6 @@
-"""Build the full-database native training tape without Modal.
+"""Build the full-database native training tape.
 
-The Modal app only wrapped ``scripts.build_full_native_tape`` in a CPU
-container. Locally there is nothing to wrap: call the CLI with absolute paths.
+This wraps ``scripts.build_full_native_tape``: call the CLI with absolute paths.
 """
 import hashlib
 import json

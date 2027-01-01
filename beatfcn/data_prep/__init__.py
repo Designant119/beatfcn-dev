@@ -1,1 +1,1 @@
-"""Local, Modal-free data preparation pipeline."""
+"""Local data preparation pipeline."""

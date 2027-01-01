@@ -16,5 +16,5 @@
     "prep": "7e19ad22afd46946"
   },
   "acceptance": "Same real inputs; default/1/default CPU threads; host-copy latency, resident versus staged forward/backward, finite/equal gradients. No parameter updates.",
-  "repair": "Modal does not expose cgroup cpu.max; record unavailable instead of failing optional telemetry."
+  "repair": "Some hosts do not expose cgroup cpu.max; record unavailable instead of failing optional telemetry."
 }

@@ -1,9 +1,8 @@
-"""Feature extraction for new songs without Modal.
+"""Feature extraction for new songs.
 
-The Modal app only wrapped ``scripts.draft_song --extract-only``. This module
-calls the same CLI locally, so extraction uses the same decoder/MERT build as
-the training database. The process group is killed on timeout, as the Modal
-function did, so one bad file cannot hang the run forever.
+This module wraps ``scripts.draft_song --extract-only``, so extraction uses the
+same decoder/MERT build as the training database. The process group is killed
+on timeout, so one bad file cannot hang the run forever.
 """
 import os
 import signal

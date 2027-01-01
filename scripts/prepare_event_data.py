@@ -16,7 +16,7 @@ from beatfcn.model.local_song_rollout import canonical
 from beatfcn.train.event_conditions import encode_controls, training_labels
 from beatfcn.train.event_density_drag_filter import EventDensityFilteredPanel, RULE, filtered_request_row
 from beatfcn.train.local_request_panel import event_request
-from beatfcn.train.modal_event_dataset import KINDS, SCHEMA, TARGET_SLOTS, MertOnlyFeatureStore, event_array
+from beatfcn.train.event_dataset import KINDS, SCHEMA, TARGET_SLOTS, MertOnlyFeatureStore, event_array
 from beatfcn.train.native_diagnostic_priors import DURATION_UPPER_US, duration_bucket
 from beatfcn.train.reference_completion import partition
 from beatfcn.train.typed_inventory import carry_reference_row
@@ -29,8 +29,8 @@ MERT = 'reports/d96_local_mert_cache_workers_v2.json'
 COHORT = 'bench/rhythm-v2/local-portfolio-cohort-v1.json'
 TRAIN_VIEWS = ('draft', 'single_condition', 'all_conditions', 'random_groups', 'middle', 'continuation')
 SOURCES = (
-    'beatfcn/train/modal_event_dataset.py', 'scripts/prepare_modal_event_data.py',
-    'tests/test_modal_event_dataset.py', 'beatfcn/train/event_density_drag_filter.py',
+    'beatfcn/train/event_dataset.py', 'scripts/prepare_event_data.py',
+    'tests/test_event_dataset.py', 'beatfcn/train/event_density_drag_filter.py',
     'beatfcn/train/drag_density_filter.py', 'beatfcn/train/reference_completion.py',
     'beatfcn/train/typed_inventory.py', 'beatfcn/train/joint_reference.py',
     'beatfcn/train/event_reference.py', 'beatfcn/train/event_conditions.py',
@@ -377,7 +377,7 @@ def prepare(root, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', default='artifacts/modal120m-data-v1/prepared-v3')
+    parser.add_argument('--output', default='artifacts/event-data-v1/prepared-v3')
     args = parser.parse_args()
     prepare(ROOT, ROOT / args.output)
 

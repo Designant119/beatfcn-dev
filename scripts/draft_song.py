@@ -36,7 +36,7 @@ Two steps (extract where MERT runs, draft anywhere; the feature dir keeps the pr
   ... -m scripts.draft_song --features-dir F --audio song.mp3 --model M --mode phira --out-dir drafts/song
 
 Remote: this module is plain Python, so generation runs on any GPU box with --device cuda;
-the Modal-free training driver is scripts/cloud_train_entry.py.
+the training driver is scripts/cloud_train_entry.py.
 
 Never trains, never schedules cloud work.
 """

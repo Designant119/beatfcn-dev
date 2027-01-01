@@ -1,10 +1,7 @@
-"""Full-database MERT feature extraction without Modal.
+"""Full-database MERT feature extraction.
 
-The original ``beatfcn.cloud.full_database_app`` bound this pipeline to a Modal
-H100 container. The compute body never needed Modal: it reads jobs from a
-contract, decodes audio, runs MERT layers 12/23 and commits per-audio feature
-folders. This module keeps that body and drops the container shell, so any
-CUDA box can run it.
+It reads jobs from a contract, decodes audio, runs MERT layers 12/23 and
+commits per-audio feature folders, so any CUDA box can run it locally.
 
 Local usage:
     python -m scripts.data_prep extract --data-root /data --contract <json>
@@ -44,7 +41,7 @@ def set_checkpoint(path):
 
 
 def _commit():
-    """No-op stand-in for modal.Volume.commit; kept for call-site parity."""
+    """No-op stand-in for the volume commit; kept for call-site parity."""
 
 
 def encoder(checkpoint=None, device='cuda'):
@@ -90,7 +87,7 @@ def encode(contract, *, data_root=None, checkpoint=None, device='cuda',
            deadline_unix=None, cpu_workers=CPU_WORKERS, temporary_root=None):
     """Extract every job in ``contract`` into ``<data_root>/<output_root>/features``.
 
-    Returns the same report shape as the Modal function, minus Volume calls.
+    Returns the report shape of the original pipeline, minus Volume calls.
     """
     from beatfcn.audio.mert2 import validate_local_source
     from beatfcn.train.full_database import feature_payloads

@@ -159,7 +159,7 @@ class DraftSongTests(unittest.TestCase):
         np.testing.assert_array_equal(np.load(folder/'times_s.npy'), (np.arange(frames)*960+360)/SR)
         try:
             from beatfcn.data_prep.contract import verify_feature_folder
-        except ImportError:  # modal not installed: the explicit checks above stand
+        except ImportError:  # optional dependency missing: the explicit checks above stand
             verify_feature_folder = None
         if verify_feature_folder is not None:  # the database's own receipt/shape/clock verifier
             verify_feature_folder(folder, dict(audio_sha256=audio_sha, expected_mel_frames=4*(samples//960)), REVISION)

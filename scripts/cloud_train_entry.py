@@ -1,8 +1,7 @@
-"""Run one frozen training plan on any Linux GPU box: the Modal-free entry point.
+"""Run one frozen training plan on any Linux GPU box.
 
-Modal only packed the image, mounted the volume and spawned the driver. The driver itself
-(``scripts.run_local_song_baseline``) is plain Python, so any machine with a CUDA GPU, the
-repo and the data can run the same plan:
+The driver itself (``scripts.run_local_song_baseline``) is plain Python, so any
+machine with a CUDA GPU, the repo and the data can run the same plan:
 
     python -m scripts.cloud_train_entry --plan /data/stage0/plans/xxx.json
 

@@ -1,7 +1,6 @@
-# 不用 Modal 跑训练
+# 用 GPU 机器跑训练
 
 目标：任何一台带 NVIDIA 显卡的 Linux 机器，把仓库和数据放上去，一条命令开训。
-以前 Modal 只干三件事：打镜像、挂磁盘、后台起进程。这三件在新机器上都不需要，
 训练脚本 `scripts/run_local_song_baseline.py` 本身就是普通 Python。
 
 ## 机器要求
@@ -152,7 +151,7 @@ python -m scripts.evaluate_local_song_checkpoint \
 python -m scripts.smoke_data_prep --data-root /data
 ```
 
-训练要的 tape 和 MERT 特征，用 `scripts/data_prep.py` 在任意 Linux 机器上生成，不碰 Modal：
+训练要的 tape 和 MERT 特征，用 `scripts/data_prep.py` 在任意 Linux 机器上生成：
 
 | 命令 | 做什么 |
 | --- | --- |
@@ -181,16 +180,3 @@ python -m scripts.smoke_data_prep --data-root /data
 
 `output_root` 固定写 `full-database-v1`，`manifest` 是 `ingest` 产出的谱面清单，路径相对 `<data-root>`。
 `ingest` 需要的 `phira_all_charts.jsonl` 已经在仓库根目录，不用另外准备。
-
-## 和 Modal 的对应关系
-
-| Modal 里做的事 | 现在 |
-| --- | --- |
-| `modal.Image` 装 torch | 机器上自己 `pip install` |
-| `modal.Volume` 挂 `/data` | 数据直接放 `/data`，或 `--data-root` |
-| `.spawn()` 后台跑 | `--background` |
-| `data.commit()` 同步输出 | 输出直接写本机磁盘，不用同步 |
-| 超时 `timeout=7200` | 机器不关机就一直跑，自己看日志 |
-
-旧的 `beatfcn/cloud/` 已整体替换为 `beatfcn/data_prep/`，11 个 Modal 训练/数据入口脚本已经删除，
-新流程只走 `scripts/cloud_train_entry.py`。

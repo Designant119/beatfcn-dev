@@ -1,6 +1,6 @@
 # Notalix
 
-给一首歌，自动生成 各大音游制谱采音和Phigros / Phira / osu!mania的事件和排键。
+给一首歌，自动生成各大音游制谱用的采音与排键。
 
 ## 仓库结构
 | 路径 | 作用 |
@@ -14,19 +14,21 @@
 | `beatfcn/spatial/` | 空间侧：RPE 坐标、上下文 |
 | `beatfcn/data_prep/` | 本地数据准备：摄取 / MERT 特征 / tape / 单曲提取，普通 GPU 机器直跑 |
 | `scripts/` | 运行入口与运维：`evolve_finetune.py`（有界微调）、`evolve_surgery.py`（改深/改 FFN 的外科手术）、`draft_song.py`（出谱）、`benchmark_v3.py`（W/H/M 评分）、`ops_autodl/`（租卡无人值守，到点自动关机） |
-| `tests/` | 270 个测试文件、1446 个测试函数（206 个文件直接 import `beatfcn`），与 scripts 一一对应 |
+| `tests/` | 266 个测试文件、1506 个测试函数（216 个文件直接 import `beatfcn`），与 scripts 一一对应 |
 | `editor/` | 编辑器推理入口：`infer.py`（出谱 + 出口二选一）、`ms_to_beats.py`（毫秒 → 拍分数精确换算，纯标准库自测） |
-| `plans/evolve/` | 11 个预注册实验计划（C1–C9 + peer RL R1） |
-| `bench/` | 评测口径与历史指标数据；`beatfcn/data_prep/*` 有引用 |
+| `plans/evolve/` | 16 个预注册实验计划（C1–C11、C6j、peer RL R1，以及 322M 的 mainline / production / scratch） |
+| `bench/` | 评测口径与历史指标数据；`scripts/analyze_*.py` 等有引用 |
+| `docs/` | `cloud-training.md`（本地 / 云 GPU 开训步骤）、`porting-checklist.md`（移植到本地的坑位清单） |
+| `SETUP.md` | 从零到出谱面的环境与全流程 |
+| `phira_analysis/` | Phira 全量数据集（9760 个 zip）的抓取、去重与统计留档 |
 | `phira_all_charts.jsonl` | Phira 谱面目录，`beatfcn/data_prep/ingest.py` 使用 |
-| `train_server.html` + `console_server.py` | 给同学用的一键操作台：网页看机器/环境/数据/开跑状态，后端只读探活、不 import torch |
-| `双击安装训练系统.bat` / `启动控制台.sh` | Windows 双击装 WSL 系统并起后端；Linux 侧起后端（tmux 会话 `console`） |
 
 ## r5 现状
 
 r5 起模型只做**采音**：位置交给下游规则/编辑器。
 同代清理也移除了云端旧模块与一批 probe 脚本，只保留 `beatfcn/train/cohorts.py`（队列/cohort 工具）与
 `beatfcn/train/deadlines.py`（截止时间工具）这两个独立工具。
+数据准备走 `beatfcn/data_prep/` 本地流水线（步骤见 `docs/cloud-training.md`）。
 
 ```bash
 # 有界微调（累积 --updates，每段都是同一轨迹的前缀，可 --resume）
@@ -45,7 +47,7 @@ python editor/infer.py --audio song.mp3 --raw --model ckpt.pt --out-dir out/
 
 ## 322M 生产配方（从0）
 
-训练页默认是 `plans/evolve/l322m-production.json`，不是简化脚本。它会在开跑前用生产入口
+默认配方是 `plans/evolve/l322m-production.json`，不是简化脚本。它会在开跑前用生产入口
 `scripts/build_l322m_production.py` 生成冻结 exposure/plan，再交给
 `scripts/run_local_song_baseline.py` 跑 native counterfactual、own-target 条件、EMA、
 held-out teacher 诊断和 checkpoint/light checkpoint。
@@ -56,4 +58,4 @@ python -m scripts.run_local_song_baseline --plan /data/evolve/l322m-production-p
 ```
 
 
-仓库**不含**音频、特征 npz（约 95GB）和大部分权重；按产出线重新生成。
+仓库**不含**音频、语料、特征、训练 checkpoint 或 MERT 权重，所有数据路径通过 `/data` 挂载（默认 `/data/full-database-v1`）。训练数据与语料不随仓库分发。
