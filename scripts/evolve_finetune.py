@@ -53,7 +53,8 @@ from beatfcn.train.evolve_objective import (evolve_loss, field_ce_sums, microbat
 from beatfcn.train.local_request_panel import event_request  # noqa: E402
 from beatfcn.train.peer_rl import PeerRL  # noqa: E402
 from beatfcn.train.exposure_loader import (build_exposure_loader, make_vocabulary,
-                                           plan_loader_settings, plan_onset_settings)  # noqa: E402
+                                           normalize_halo_range, plan_loader_settings,
+                                           plan_onset_settings)  # noqa: E402
 from beatfcn.train.training_objective import update_learning_rate  # noqa: E402
 from scripts.evolve_surgery import file_sha, load_checkpoint_model  # noqa: E402
 
@@ -258,6 +259,10 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
                  window_mode='request' if recipe and recipe.get('request_window') else 'legacy',
                  halo_us=(4_000_000 if not recipe or recipe.get('halo_us') is None
                           else int(recipe['halo_us'])),
+                 halo_range_us=(None if not recipe or recipe.get('halo_range_us') is None
+                                else list(normalize_halo_range(recipe['halo_range_us']))),
+                 song_style=(None if not recipe or not recipe.get('song_style')
+                             else {'p': float(recipe['song_style']['p'])}),
                  base_plan=base_plan, base_plan_sha256=base_plan_sha, rng=rng_state())
     if save_optimizer:
         value['optimizer'] = optimizer.state_dict()

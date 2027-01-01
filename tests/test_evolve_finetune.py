@@ -147,6 +147,26 @@ class FineTuneRunTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'halo_us'):
             run(2, resume=True)
 
+    def test_resume_rejects_changed_halo_range_and_song_style(self):
+        for field, value, pattern in (
+                ('halo_range_us', [0, 2_000_000], 'halo_range_us'),
+                ('song_style', {'p': .5}, 'song_style')):
+            with tempfile.TemporaryDirectory() as directory:
+                run = Run(directory)
+                run(1)
+                saved = run.checkpoint(1)
+                self.assertIsNone(saved.get(field))
+                run.spec[field] = value
+                with self.assertRaisesRegex(ValueError, pattern):
+                    run(2, resume=True)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_range_us=[0, 2_000_000], song_style={'p': .25})
+            run(1)
+            saved = run.checkpoint(1)
+            self.assertEqual(saved['halo_range_us'], [0, 2_000_000])
+            self.assertEqual(saved['song_style'], {'p': .25})
+            self.assertEqual(run(2, resume=True), 'done')
+
     def test_deadline_stops_cleanly(self):
         run = Run(self.tmp.name)
         self.assertEqual(run(3, deadline_unix=time.time()-1), 'deadline')

@@ -100,15 +100,23 @@ def validate_stage_parent(plan, parent):
 
 def evolve_checkpoint_has_metadata(saved):
     """True when an evolve checkpoint records its window/halo/base-plan contract."""
-    return (saved.get('window_mode') is not None
-            or saved.get('halo_us') is not None
-            or saved.get('base_plan_sha256') is not None)
+    return any(saved.get(field) is not None for field in (
+        'window_mode', 'halo_us', 'base_plan_sha256', 'halo_range_us', 'song_style'))
+
+
+def _song_style_value(value):
+    """Effective song-style probability of a plan/checkpoint setting (None = off)."""
+    if not value:
+        return None
+    if isinstance(value, dict):
+        return float(value.get('p', 0))
+    return float(value)
 
 
 def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
     """Check an evolve checkpoint's saved window/halo/base-plan against the plan."""
     if saved.get('window_mode') is not None:
-        expected = 'request' if plan.get('request_window') is True else 'legacy'
+        expected = 'request' if bool(plan.get('request_window')) else 'legacy'
         if saved['window_mode'] != expected:
             raise ValueError('Checkpoint window_mode disagrees with the plan')
     if saved.get('halo_us') is not None:
@@ -118,6 +126,13 @@ def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
     if saved.get('base_plan_sha256') is not None:
         if saved['base_plan_sha256'] != plan_sha:
             raise ValueError('Checkpoint base_plan_sha256 disagrees with the --plan file')
+    from beatfcn.train.exposure_loader import normalize_halo_range
+    saved_range = normalize_halo_range(saved.get('halo_range_us'))
+    plan_range = normalize_halo_range(plan.get('halo_range_us'))
+    if saved_range != plan_range:
+        raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+    if _song_style_value(saved.get('song_style')) != _song_style_value(plan.get('song_style')):
+        raise ValueError('Checkpoint song_style disagrees with the plan')
 
 
 def validate_checkpoint_plan(saved, plan, plan_sha):
