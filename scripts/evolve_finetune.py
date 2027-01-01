@@ -23,6 +23,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -292,6 +293,22 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         start_updates = int(saved.get('updates', 0)) if previous is not None else 0
         progress.update(updates=start_updates, start_updates=start_updates)
         recipe = load_recipe(spec, config)
+        if previous is not None:
+            from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
+                validate_evolve_checkpoint_metadata)
+            if evolve_checkpoint_has_metadata(saved):
+                base_plan = spec.get('base_plan')
+                base_path = Path(base_plan) if base_plan else None
+                base_plan_sha = (file_sha(base_path)
+                                 if base_path is not None and base_path.is_file() else None)
+                try:
+                    validate_evolve_checkpoint_metadata(saved, recipe, base_plan_sha)
+                except ValueError as exc:
+                    raise ValueError(str(exc)) from None
+            else:
+                warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
+                              'base_plan_sha256 metadata; only vocabulary layout is validated',
+                              RuntimeWarning, stacklevel=2)
         torch.set_num_threads(int(recipe.get('cpu_threads', 2)))
         if previous is not None and saved.get('rng'):
             restore_rng(saved['rng'])   # 断点续训沿用当时的随机流，和一口气跑完全程等价
