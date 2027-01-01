@@ -96,7 +96,10 @@ class ExposureDataset(Dataset):
         if self.panel.records is None:
             raise ValueError('Panel records are required')
         self.vocab = make_vocabulary(vocabulary)
-        self.onset = dict(onset) if onset else None
+        # {} is the default supervision scope (enabled), while None/False disable
+        # the onset head; never use truthiness here or an empty plan setting
+        # silently drops onset targets from the training loader.
+        self.onset = None if onset is None or onset is False else dict(onset)
         self.mel_bins = int(mel_bins)
 
     def __len__(self):
