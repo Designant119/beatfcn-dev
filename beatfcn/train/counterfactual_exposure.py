@@ -148,7 +148,7 @@ def normalize_mode_weights(mode_weights, modes):
     return dict(sorted(weights.items()))
 
 
-def phrase_condition_key(row, chart=None):
+def phrase_condition_key(row, chart=None, *, legacy_stale=False):
     """Stable integer identity for the musical phrase owning one request row.
 
     New tapes record phrase_start_us/phrase_end_us on every request; older phrase
@@ -156,19 +156,43 @@ def phrase_condition_key(row, chart=None):
     those edges. Fixed-grid requests (no phrase fields, and chart phrase_mode
     'none') and rows without a chart id return None so callers fall back to the
     request-level unique key instead of merging unrelated windows or songs.
+
+    Legacy fixed-window A tapes (before phrase_mode existed) wrote a whole-song
+    pseudo-phrase (0..duration) on every 8 s row while their chart has no phrase
+    boundaries.  Those fields are stale and ignored; only real chart boundaries
+    or non-whole-song explicit phrase spans own a phrase.  ``legacy_stale=True``
+    replays the old whole-song behavior for an already-built frozen exposure.
     """
     request = row.get('request') or {}
-    if chart is not None and chart.get('phrase_mode') == 'none':
+    chart_mode = chart.get('phrase_mode') if chart is not None else None
+    chart_bounds = chart.get('phrase_bounds') if chart is not None else None
+    if chart is not None and chart_mode == 'none':
         return None
-    if 'phrase_start_us' in row and 'phrase_end_us' in row:
+    duration = int(request.get('duration_us')
+                   or (chart.get('duration_us') if chart is not None else 0) or 0)
+    has_row_phrase = 'phrase_start_us' in row and 'phrase_end_us' in row
+    use_row_phrase = has_row_phrase
+    if has_row_phrase and not legacy_stale and chart is not None:
         start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
-    elif (chart is not None and chart.get('phrase_bounds') is not None
-          and chart.get('phrase_mode') != 'none'
-          and (chart.get('phrase_bounds') or chart.get('phrase_mode') == 'mert')):
-        duration = int(request.get('duration_us') or chart.get('duration_us') or 0)
+        has_chart_edges = bool(chart_bounds) or chart_mode == 'mert'
+        if not has_chart_edges and duration > 0 and start <= 0 and end >= duration:
+            # Old fixed-window A tape: whole-song pseudo-phrase on every window.
+            use_row_phrase = False
+        elif has_chart_edges and duration > 0:
+            edges = [0, *sorted({int(b) for b in (chart_bounds or ())
+                                 if 0 < int(b) < duration}), duration]
+            if not any(start == a and end == b for a, b in zip(edges, edges[1:])):
+                # Stale whole-song fields on an old B tape with real chart bounds:
+                # derive the owning phrase from the chart boundaries instead.
+                use_row_phrase = False
+    if use_row_phrase:
+        start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
+    elif (chart is not None and chart_bounds is not None
+          and chart_mode != 'none'
+          and (chart_bounds or chart_mode == 'mert')):
         if duration <= 0:
             return None
-        bounds = chart.get('phrase_bounds') or ()
+        bounds = chart_bounds or ()
         edges = [0, *sorted({int(b) for b in bounds if 0 < int(b) < duration}), duration]
         req_start = int(request.get('start_us', 0))
         index = max(0, min(len(edges) - 2, bisect.bisect_right(edges, req_start) - 1))
@@ -184,7 +208,7 @@ def phrase_condition_key(row, chart=None):
     return int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16) & 0x7fffffff
 
 
-def phrase_key_map(records, indices, charts=()):
+def phrase_key_map(records, indices, charts=(), *, legacy_stale=False):
     """request index -> shared phrase condition key (falls back to the index)."""
     charts = list(charts or ())
     out = {}
@@ -194,7 +218,7 @@ def phrase_key_map(records, indices, charts=()):
         chart_index = row.get('chart_index')
         chart = (charts[chart_index] if isinstance(chart_index, int)
                  and 0 <= chart_index < len(charts) else None)
-        key = phrase_condition_key(row, chart)
+        key = phrase_condition_key(row, chart, legacy_stale=legacy_stale)
         out[index] = index if key is None else int(key)
     return out
 

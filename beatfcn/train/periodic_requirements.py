@@ -139,7 +139,7 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
         return result
     teacher_protocol = _load_protocol(root, settings, 'teacher_protocol')
     generation_protocol = _load_protocol(root, settings, 'generation_protocol')
-    if plan.get('tape') and plan.get('inputs_sha256'):
+    if plan.get('tape'):
         expected_tape = plan_tape_digest(root, plan)
         for protocol in (teacher_protocol, generation_protocol):
             if protocol.get('tape_sha256') and protocol['tape_sha256'] != expected_tape:

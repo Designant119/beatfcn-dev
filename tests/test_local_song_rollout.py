@@ -77,3 +77,12 @@ class WholeSongTests(unittest.TestCase):
         self.assertEqual(independent_legality(events, 'mania_4k', 8_000_000), [])
         mixed = [RhythmEvent(0, 0, 'tap', -1), RhythmEvent(0, 0, 'tap', 0)]
         self.assertEqual(independent_legality(mixed, 'mania_4k', 8_000_000), [])
+
+    def test_mixed_lane_sentinel_conflict_uses_original_event_indices(self):
+        from beatfcn.model.event_canvas import RhythmEvent
+        from beatfcn.model.local_song_rollout import independent_legality
+        events = [RhythmEvent(0, 0, 'tap', -1),
+                  RhythmEvent(0, 0, 'tap', 0),
+                  RhythmEvent(0, 0, 'tap', 0)]
+        issues = independent_legality(events, 'mania_4k', 8_000_000)
+        self.assertEqual(issues, [dict(code='same_lane_same_onset', first='1', second='2')])

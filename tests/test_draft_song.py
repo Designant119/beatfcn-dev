@@ -228,6 +228,20 @@ class DraftSongTests(unittest.TestCase):
         self.assertEqual(sorted((e.onset_us, e.end_us, e.type) for e in chart.events),
                          sorted((e['onset_us']+2_000, e['end_us']+2_000, e['type']) for e in events))
 
+    def test_kind_bias_is_recorded_in_decoding_receipt(self):
+        out = self.out('kind-bias')
+        with end_bias(-3.):
+            r = run_main(['--model', self.model, '--audio', self.audio, '--mode', 'phira',
+                          '--out-dir', out, '--tier', 'medium', '--drag-ratio', '0.15',
+                          '--device', 'cpu'], extractor=FakeMert())
+        expected = ds.kind_bias(SimpleNamespace(mode='phira', drag_ratio=.15, flick_ratio=None))
+        self.assertTrue(expected)
+        self.assertEqual(r['decoding']['kind_bias'],
+                         {key: float(value) for key, value in sorted(expected.items())})
+        self.assertFalse(r['decoding']['matches_product_default'])
+        disk = json.loads((out/'draft-receipt.json').read_text())
+        self.assertEqual(disk['decoding']['kind_bias'], r['decoding']['kind_bias'])
+
     def test_two_step_reuse_skips_extraction_and_refuses_test_features_without_extractor(self):
         feat, mert = self.out('reuse-features'), FakeMert()
         r = run_main(['--extract-only', '--audio', self.audio, '--features-dir', feat, '--out-dir',
@@ -408,6 +422,18 @@ class EvolveCheckpointLoadTests(unittest.TestCase):
             self.assertEqual(digest, sha(plan))
             self.assertEqual((resolved['window_mode'], resolved['halo_us']), ('request', 2_000_000))
             self.assertTrue(resolved['legacy_plan_window_assumed'])
+
+    def test_request_window_truthiness_is_consistent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp)/'plan.json'
+            plan_path.write_text(json.dumps(dict(request_window=1, halo_us=4_000_000)))
+            plan = json.loads(plan_path.read_text())
+            identity = dict(window_mode='request', halo_us=4_000_000, plan_sha256=None)
+            self.assertEqual(ds.validate_plan_identity(identity, plan_path, plan),
+                             sha(plan_path))
+            legacy = dict(window_mode='legacy', halo_us=4_000_000, plan_sha256=None)
+            with self.assertRaisesRegex(SystemExit, 'request_window'):
+                ds.validate_plan_identity(legacy, plan_path, plan)
 
     def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
         config = tiny_config()

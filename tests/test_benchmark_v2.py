@@ -426,6 +426,38 @@ class CheckpointScreenTests(unittest.TestCase):
         self.assertIn('silence_false_events_per_s', entry['summary'])
         self.assertEqual(meta['checkpoints'], 1)
 
+    def test_legacy_plan_without_inputs_sha256_still_binds_tape_bytes(self):
+        from beatfcn.train.checkpoint_resume import file_sha
+        from beatfcn.train import learning_evaluation as L
+        model, panel = fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'tape').write_bytes(b'frozen tape')
+            tape_sha = file_sha(root/'tape')
+            protocol = L.freeze_generation_panel(panel, per_mode_positive=2,
+                                                 per_mode_silence=1, anchors_per_mode=0)
+            protocol = dict(schema='learning-watch-fixed-panel-v1', tape_sha256=tape_sha,
+                            samples=protocol['samples'])
+            (root/'panel.json').write_text(json.dumps(protocol))
+            torch.save(dict(model=model.state_dict(), config=asdict(model.c), updates=32,
+                            vocabulary=asdict(model.vocab)), root/'step.pt')
+            (root/'plan.json').write_text('{}')
+            checkpoint = dict(path='step.pt', sha256=file_sha(root/'step.pt'), exposure_step=32)
+            plan = dict(tape=str(root/'tape'), accum_steps=16,
+                resume_checkpoint=checkpoint,
+                learning_eval=dict(protocol='panel.json',
+                    protocol_sha256=file_sha(root/'panel.json'),
+                    output='eval.json', plan_path='plan.json',
+                    checkpoints=[checkpoint], max_wall_s=120,
+                    checkpoint_wall_s=100, per_case_s=12, max_tokens=2048,
+                    readouts=[dict(name='sample_t1', temperature=1., seeds=[0, 1]),
+                              dict(name='greedy')]))
+            meta = L.run_checkpoint_screen(model, panel, plan, root=root, device='cpu')
+            self.assertEqual(meta['checkpoints'], 1)
+            (root/'tape').write_bytes(b'modified tape')
+            with self.assertRaisesRegex(ValueError, 'digest|Evaluation tape'):
+                L.run_checkpoint_screen(model, panel, plan, root=root, device='cpu')
+
 
 if __name__ == '__main__':
     unittest.main()

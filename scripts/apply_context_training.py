@@ -18,6 +18,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -54,7 +55,7 @@ def tape_records(root, tape):
     return tape_panel(root, tape).records
 
 
-def rebuild(original, records, *, mode_weights=None, charts=()):
+def rebuild(original, records, *, mode_weights=None, charts=(), legacy_stale_phrase=False):
     train = [i for i, row in enumerate(records) if row['split'] == 'train']
     from beatfcn.train.counterfactual_exposure import phrase_key_map
     if mode_weights is None:
@@ -65,7 +66,8 @@ def rebuild(original, records, *, mode_weights=None, charts=()):
                   dropout=original['condition_dropout'], pool_identity=original['pool_identity'],
                   song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
                   unconditional_native=original.get('unconditional_native', False),
-                  phrase_of=phrase_key_map(records, train, charts))
+                  phrase_of=phrase_key_map(records, train, charts,
+                                           legacy_stale=legacy_stale_phrase))
     if mode_weights is not None:
         kwargs.update(mode_weights=mode_weights, mode_of={i: records[i]['mode'] for i in train})
     return build_exposure(train, **kwargs)
@@ -93,12 +95,26 @@ def apply(plan, *, root=ROOT, mode_weights=None, history_context=None, records=N
     # filled in rather than rejecting a replayable legacy exposure.
     expected = (original if 'unconditional_native' in original
                 else dict(original, unconditional_native=False))
+    legacy_stale_phrase = False
+    if rebuilt != expected:
+        # Exposures frozen from an old fixed-window A tape before stale
+        # whole-song phrase fields were ignored used the legacy grouping;
+        # replay that exact grouping (with a warning) so they stay rebuildable.
+        legacy_rebuilt = rebuild(original, records, charts=charts,
+                                 legacy_stale_phrase=True)
+        if legacy_rebuilt == expected:
+            warnings.warn('Original exposure used legacy whole-song phrase keys for '
+                          'a fixed-window tape; replaying with legacy phrase grouping',
+                          RuntimeWarning, stacklevel=2)
+            legacy_stale_phrase = True
+            rebuilt = legacy_rebuilt
     if rebuilt != expected:
         raise ValueError('The original exposure does not reproduce from its recorded settings')
     plan = json.loads(json.dumps(plan))
     exposure = None
     if mode_weights is not None:
-        exposure = rebuild(original, records, mode_weights=mode_weights, charts=charts)
+        exposure = rebuild(original, records, mode_weights=mode_weights, charts=charts,
+                           legacy_stale_phrase=legacy_stale_phrase)
         plan['mode_weights'] = exposure['mode_weights']
         counterfactual = plan.setdefault('counterfactual', {})
         counterfactual.update(epochs=exposure['epochs'], complete_epochs=exposure['complete_epochs'],

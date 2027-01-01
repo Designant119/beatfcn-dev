@@ -67,7 +67,8 @@ def checkpoint_setup(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import plan_tape_digest, validate_checkpoint_plan
+    from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo, plan_tape_digest,
+                                                 validate_checkpoint_plan)
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
     plan_sha = sha_file(args.plan)
@@ -90,8 +91,9 @@ def checkpoint_setup(args):
     model.load_state_dict(state, strict=True)
     model.eval()
     updates = saved.get('updates')
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
                     updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
                     plan_history_context=plan.get('history_context'), tape=plan['tape'],

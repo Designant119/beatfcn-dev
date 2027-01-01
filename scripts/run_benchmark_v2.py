@@ -125,7 +125,8 @@ def checkpoint_run(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import file_sha, validate_checkpoint_plan
+    from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo, file_sha,
+                                                 validate_checkpoint_plan)
     from beatfcn.train.periodic_requirements import run_periodic_screen
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
@@ -148,8 +149,9 @@ def checkpoint_run(args):
     accum = int(plan.get('accum_steps', 1))
     updates = (int(saved['updates']) if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
                else saved['updates']//accum)
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     settings = dict(max_wall_s=args.max_wall_s, teacher_protocol=str(args.teacher_protocol.resolve()),
         teacher_protocol_sha256=file_sha(args.teacher_protocol),
         generation_protocol=str(args.generation_protocol.resolve()),

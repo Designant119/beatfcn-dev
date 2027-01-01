@@ -115,3 +115,52 @@ class ResumeTests(unittest.TestCase):
             saved['config'].pop(key, None)
         self.assertEqual(validate_stage(plan, parent, saved, parent_sha='parent',
                                         checkpoint_sha='ckpt'), 4)
+
+    def test_missing_or_none_saved_config_is_rejected_everywhere(self):
+        from beatfcn.train.checkpoint_resume import (config_matches,
+            validate_checkpoint_plan, validate_stage)
+        self.assertFalse(config_matches(None, {}))
+        self.assertFalse(config_matches([], {}))
+        self.assertTrue(config_matches({}, {}))
+        for bad in (None, 'not-a-dict'):
+            plan, parent, saved = self.fixture()
+            saved['config'] = bad
+            with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+                self.check(plan, parent, saved)
+        plan, parent, saved = self.fixture()
+        saved.pop('config')
+        with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+            self.check(plan, parent, saved)
+        bind_plan = dict(config={}, vocabulary={}, halo_us=4_000_000)
+        bind_saved = dict(plan_sha256='plan-sha', config=asdict(FullEventConfig()),
+                          vocabulary={}, progress=dict(halo_us=4_000_000))
+        validate_checkpoint_plan(bind_saved, bind_plan, 'plan-sha')
+        for bad in (None, []):
+            with self.assertRaisesRegex(ValueError, 'config disagrees'):
+                validate_checkpoint_plan(dict(bind_saved, config=bad), bind_plan, 'plan-sha')
+        stage_parent = dict(config={}, steps=8, accum_steps=4, device='cpu', seed=1,
+                            inputs_sha256={'a': 'b'}, loss={'type_weight': .1})
+        stage_plan = dict(stage_parent, stage_from=dict(checkpoint='c.pt',
+            parent_plan='p.json', sha256='ckpt', parent_plan_sha256='parent', updates=4))
+        stage_saved = dict(model={'w': 1}, plan_sha256='parent',
+                           config=asdict(FullEventConfig()),
+                           progress=dict(updates=4, optimizer_updates=1, halo_us=4_000_000),
+                           optimizer={'state': {}}, cpu_rng='x', updates=4)
+        for bad in (None, 3):
+            with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+                validate_stage(stage_plan, stage_parent, dict(stage_saved, config=bad),
+                               parent_sha='parent', checkpoint_sha='ckpt')
+        without = dict(stage_saved); without.pop('config')
+        with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
+            validate_stage(stage_plan, stage_parent, without,
+                           parent_sha='parent', checkpoint_sha='ckpt')
+
+    def test_evolve_request_window_truthiness_is_consistent(self):
+        from beatfcn.train.checkpoint_resume import validate_evolve_checkpoint_metadata
+        saved = dict(window_mode='request', halo_us=4_000_000,
+                     base_plan_sha256='plan-sha', halo_range_us=None, song_style=None)
+        plan = dict(request_window=1, halo_us=4_000_000)
+        validate_evolve_checkpoint_metadata(saved, plan, 'plan-sha')
+        with self.assertRaisesRegex(ValueError, 'window_mode'):
+            validate_evolve_checkpoint_metadata(dict(saved, window_mode='legacy'),
+                                                plan, 'plan-sha')

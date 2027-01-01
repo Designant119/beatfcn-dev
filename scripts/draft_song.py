@@ -254,9 +254,9 @@ def validate_plan_identity(identity, plan_path, plan):
         raise SystemExit('--plan is not the plan this model was trained/exported with '
                          f'(plan sha256 {plan_sha[:12]} != {expected[:12]}); pass the exact training plan')
     mode = identity.get('window_mode') or 'legacy'
-    if mode == 'request' and plan.get('request_window') is not True:
+    if mode == 'request' and not bool(plan.get('request_window')):
         raise SystemExit('--plan does not enable request_window but the model was trained with request-window features')
-    if mode != 'request' and plan.get('request_window') is True:
+    if mode != 'request' and bool(plan.get('request_window')):
         raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
     if identity.get('halo_us') is not None:
         plan_halo = runtime_halo_us(plan, identity)
@@ -286,7 +286,7 @@ def reconcile_plan_identity(identity, plan_path, plan, *, allow_legacy_plan_wind
                       'window_mode/halo_us because --allow-legacy-plan-window was passed',
                       RuntimeWarning, stacklevel=2)
         identity = dict(identity, plan_sha256=plan_sha,
-            window_mode='request' if plan.get('request_window') is True else 'legacy',
+            window_mode='request' if bool(plan.get('request_window')) else 'legacy',
             halo_us=runtime_halo_us(plan, {}), legacy_plan_window_assumed=True)
     return validate_plan_identity(identity, plan_path, plan), identity
 
@@ -973,7 +973,7 @@ def run(args, *, extractor=None, decoder=None):
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))
         request_window = (args.window_mode == 'request' or (
             args.window_mode == 'auto' and (
-                model_identity.get('window_mode') == 'request' or plan.get('request_window') is True)))
+                model_identity.get('window_mode') == 'request' or bool(plan.get('request_window')))))
         timings['model_load_s'] = time.monotonic()-tick
         receipt['model'] = model_identity
         receipt['features']['mel_normalization'] = normalization
@@ -1091,7 +1091,7 @@ def run(args, *, extractor=None, decoder=None):
                            if len(seeds) > 1 else None)
         consensus_pattern = ('anchor (medoid; majority fallback)' if args.consensus_pattern == 'anchor'
                              else 'majority (ties: earliest sample)')
-        receipt['decoding'] = dict(
+        decoding = dict(
             rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=None,
             field_temperature=args.field_temperature, seeds=seeds, samples=len(seeds),
             rng='per-row torch.Generator seeded from (seed, mode, duration, core start)',
@@ -1112,7 +1112,13 @@ def run(args, *, extractor=None, decoder=None):
             charter_timing_input=None if timing is None else timing['beat_features'],
             product_default=dict(consensus=PRODUCT_CONSENSUS, temperature=PRODUCT_TEMPERATURE,
                                  field_temperature=PRODUCT_FIELD_TEMPERATURE, source=PRODUCT_SOURCE),
-            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS and temperature == PRODUCT_TEMPERATURE))
+            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS
+                                         and temperature == PRODUCT_TEMPERATURE
+                                         and not args.kind_bias))
+        if args.kind_bias:
+            decoding['kind_bias'] = {str(key): float(value)
+                                     for key, value in sorted(args.kind_bias.items())}
+        receipt['decoding'] = decoding
         receipt['samples'] = [dict(seed=seed, complete=st['complete'], failure=st['failure'], notes=len(st['events']),
                                    cores=len(st['cores']), tokens=sum(len(c['tokens']) for c in st['cores']),
                                    conditioned_cores=sum(c.get('condition') is not None for c in st['cores']),

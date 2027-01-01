@@ -289,9 +289,29 @@ def weighted_mean(entries):
     return sum(value*weight for value, weight in entries)/total if total else None
 
 
+def _graph_batch_signature(inputs, sequence):
+    """Same key as GraphStep.signature: every input/sequence tensor shape and dtype."""
+    return (tuple(sorted((key, tuple(value.shape), str(value.dtype))
+                         for key, value in inputs.items())),
+            tuple(sorted((key, tuple(value.shape), str(value.dtype))
+                         for key, value in sequence.items())))
+
+
 def graph_signature_plan(exposure, panel, microbatch, exposure_stride, sequence_buckets,
-                         grouped_max_tokens):
-    """Map every (batch_rows, sequence_length) the loader will produce to a source."""
+                         grouped_max_tokens, *, dataset=None):
+    """Map every (batch_rows, sequence_length) the loader will produce to a source.
+
+    With a real ``dataset`` the shapes come from the actual loader items, so
+    counterfactual target edits, sequence buckets and context inputs are all
+    reflected.  The panel.records estimate remains only for legacy callers
+    without a dataset (native targets and no context).
+    """
+    if dataset is not None:
+        needed = {}
+        for index in range(len(dataset)):
+            for ids, _, sequence in dataset[index]['batches']:
+                needed.setdefault((len(ids), int(sequence['targets'].shape[1])), ('item', index))
+        return needed
     buckets = list(sequence_buckets or ())
 
     def seq_length(raw):
@@ -330,8 +350,34 @@ def graph_signature_plan(exposure, panel, microbatch, exposure_stride, sequence_
 
 
 def precapture_graph(graph_step, exposure, panel, plan, microbatch, exposure_stride,
-                     prepare_step, to_device, onset_settings):
-    """Capture every microbatch/grouped signature the training loop can need."""
+                     prepare_step, to_device, onset_settings, *, dataset=None):
+    """Capture every microbatch/grouped signature the training loop can need.
+
+    When the production loader is available its dataset is scanned directly:
+    counterfactual edits change target token lengths/buckets and context inputs
+    (charter_timing/history/alternative) change input keys/shapes, so native
+    panel records or ``prepare_step`` cannot predict the real signatures.
+    """
+    if dataset is not None:
+        captured = set()
+        captured_buckets = set()
+        for index in range(len(dataset)):
+            prepared = dataset[index]['batches']
+            group_type_requests = None
+            if microbatch < 4:
+                group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+            if group_type_requests is not None:
+                graph_step.set_type_group(group_type_requests)
+            for ids, cpu_inputs, cpu_sequence in prepared:
+                key = _graph_batch_signature(cpu_inputs, cpu_sequence)
+                if key in captured:
+                    continue
+                captured.add(key)
+                captured_buckets.add(int(cpu_sequence['targets'].shape[1]))
+                inp, sequence = to_device(cpu_inputs, cpu_sequence)
+                graph_step.capture(inp, sequence)
+                del inp, sequence
+        return sorted(captured_buckets)
     needed = graph_signature_plan(exposure, panel, microbatch, exposure_stride,
                                   plan.get('sequence_buckets'), plan.get('grouped_max_tokens'))
     descriptors = sorted(set(needed.values()), key=lambda item: (item[0], item[1]))
@@ -1027,7 +1073,8 @@ def run(plan_path, resume=False, yield_after=None):
             graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
             captured_buckets = precapture_graph(
                 graph_step, exposure, panel, plan, microbatch, exposure_stride,
-                prepare_step, to_device, onset_settings)
+                prepare_step, to_device, onset_settings,
+                dataset=getattr(loader, 'dataset', None))
             optimizer.zero_grad(set_to_none=False)
             sync(device)
             report['graph_precapture_s'] = time.monotonic()-capture_tick

@@ -207,6 +207,17 @@ class ValidationEnrichmentTests(unittest.TestCase):
             self.assertIn('reference', enriched)
             self.assertGreater(enriched['reference'].shape[1], 1)
 
+    def test_validation_batch_uses_default_empty_onset_supervision(self):
+        from beatfcn.train.heldout_evaluation import make_validation_batch
+        panel = self._batched_panel()
+        plan = dict(config={'onset_head': True, 'mel_bins': 2},
+                    seed=7, validation_indices=[0], counterfactual_cell_us=100_000,
+                    counterfactual_curve_cell_us=2_000_000)
+        batch = make_validation_batch(panel, plan, 'cpu')
+        _, sequence = batch([0])
+        self.assertIn('onset_targets', sequence)
+        self.assertIn('onset_valid', sequence)
+
 
 class HeldoutEvaluationTests(unittest.TestCase):
     def test_official_evaluator_reports_raw_and_ema_without_touching_weights(self):

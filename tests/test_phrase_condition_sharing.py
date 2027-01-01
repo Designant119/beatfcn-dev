@@ -58,10 +58,24 @@ class PhraseConditionSharingTests(unittest.TestCase):
                      request=dict(start_us=start, end_us=start + 8_000_000, duration_us=32_000_000))
                 for start in range(0, 32_000_000, 8_000_000)]
         for chart in (dict(chart_id='phira:stale', phrase_mode='none', phrase_bounds=[]),
-                      dict(chart_id='phira:stale', phrase_mode='none')):
+                      dict(chart_id='phira:stale', phrase_mode='none'),
+                      dict(chart_id='phira:stale'),
+                      dict(chart_id='phira:stale', phrase_bounds=[])):
             self.assertIsNone(phrase_condition_key(rows[0], chart))
             keys = phrase_key_map(rows, range(len(rows)), [chart])
             self.assertEqual(len(set(keys.values())), len(rows))
+
+    def test_old_b_tape_with_stale_whole_song_fields_uses_chart_bounds(self):
+        from beatfcn.train.counterfactual_exposure import phrase_condition_key
+        rows = [dict(chart_id='phira:b', chart_index=0, split='train', mode='phira',
+                     phrase_index=0, phrase_start_us=0, phrase_end_us=32_000_000,
+                     request=dict(start_us=start, end_us=start + 8_000_000, duration_us=32_000_000))
+                for start in range(0, 32_000_000, 8_000_000)]
+        chart = dict(chart_id='phira:b', phrase_bounds=[16_000_000])
+        keys = phrase_key_map(rows, range(len(rows)), [chart])
+        self.assertEqual(keys[0], keys[1])  # phrase [0, 16s)
+        self.assertNotEqual(keys[1], keys[2])  # phrase [16s, 32s)
+        self.assertIsNotNone(phrase_condition_key(rows[0], chart))
 
     def test_phrase_bounds_keep_sharing_subrequests(self):
         import os
@@ -126,10 +140,11 @@ class PhraseConditionSharingTests(unittest.TestCase):
 
     def test_dataset_shares_level_curve_and_halo_across_phrase_subrequests(self):
         panel = SiblingPanel()
+        panel.charts[0]['phrase_bounds'] = [16_000_000]
         for index in (0, 1):
             panel.records[index]['phrase_index'] = 0
             panel.records[index]['phrase_start_us'] = 0
-            panel.records[index]['phrase_end_us'] = 32_000_000
+            panel.records[index]['phrase_end_us'] = 16_000_000
         keys = phrase_key_map(panel.records, range(len(panel.records)), panel.charts)
         self.assertEqual(keys[0], keys[1])
         exposure = build_exposure(list(range(len(panel.records))), steps=8, seed=5,
@@ -182,6 +197,44 @@ class PhraseConditionSharingTests(unittest.TestCase):
             new, exposure = apply(plan, root=root, mode_weights={'phira': 1.0})
             expected = build_exposure(train, steps=8, seed=3, pool_identity=pool,
                 unconditional_native=True, phrase_of=phrase_of,
+                mode_weights={'phira': 1.0}, mode_of={i: 'phira' for i in train})
+            self.assertEqual(exposure, expected)
+            self.assertEqual(new['mode_weights'], expected['mode_weights'])
+
+    def test_apply_context_training_replays_legacy_fixed_window_phrase_keys(self):
+        import hashlib
+        import json
+        import tempfile
+        import warnings
+        from pathlib import Path
+        from scripts.apply_context_training import apply
+        from scripts.freeze_benchmark_v2 import TapePanel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart = dict(chart_id='phira:oldA', audio_sha256='a' * 64, component='c:a',
+                         split='train', mode='phira', stratum='x', duration_us=32_000_000,
+                         requests=[dict(mode='phira', start_us=start,
+                                        end_us=start + 8_000_000, duration_us=32_000_000,
+                                        phrase_index=0, phrase_start_us=0,
+                                        phrase_end_us=32_000_000)
+                                   for start in range(0, 32_000_000, 8_000_000)])
+            (root / 'tape.json').write_text(json.dumps(dict(complete=True, failures=[], charts=[chart])))
+            panel = TapePanel(root, 'tape.json')
+            train = list(range(len(panel.records)))
+            pool = hashlib.sha256(json.dumps(panel.records, sort_keys=True,
+                separators=(',', ':')).encode()).hexdigest()
+            # New keys are per-request; the old exposure used the legacy whole-song key.
+            self.assertEqual(len(set(phrase_key_map(panel.records, train, panel.charts).values())), 4)
+            legacy_of = phrase_key_map(panel.records, train, panel.charts, legacy_stale=True)
+            self.assertEqual(len(set(legacy_of.values())), 1)
+            original = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                                      unconditional_native=True, phrase_of=legacy_of)
+            (root / 'exposure.json').write_text(json.dumps(original))
+            plan = dict(exposure='exposure.json', tape='tape.json', inputs_sha256={})
+            with self.assertWarnsRegex(RuntimeWarning, 'legacy phrase'):
+                new, exposure = apply(plan, root=root, mode_weights={'phira': 1.0})
+            expected = build_exposure(train, steps=8, seed=3, pool_identity=pool,
+                unconditional_native=True, phrase_of=legacy_of,
                 mode_weights={'phira': 1.0}, mode_of={i: 'phira' for i in train})
             self.assertEqual(exposure, expected)
             self.assertEqual(new['mode_weights'], expected['mode_weights'])

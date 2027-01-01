@@ -23,11 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def build_model(plan, saved, *, plan_sha256=None):
     from dataclasses import asdict
     from beatfcn.model import features as FE
+    from beatfcn.train.checkpoint_resume import config_matches
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if plan_sha256 is not None and saved.get('plan_sha256') != plan_sha256:
         raise ValueError('Checkpoint was not produced by the exact plan')
     config = FullEventConfig(**plan['config'])
-    if saved.get('config') != asdict(config):
+    if not config_matches(saved.get('config'), plan.get('config')):
         raise ValueError('Checkpoint model config disagrees with the plan')
     vocab = make_vocabulary(plan.get('vocabulary'))
     if not checkpoint_vocabulary_matches(saved, vocab):

@@ -48,6 +48,8 @@ def normalized_config(config):
 
 def config_matches(saved_config, plan_config):
     """Compare normalized configs; an unloadable saved config is simply a mismatch."""
+    if not isinstance(saved_config, dict):
+        return False
     plan = normalized_config(plan_config)
     try:
         saved = normalized_config(saved_config)
@@ -100,24 +102,61 @@ def validate_stage_parent(plan, parent):
 
 def evolve_checkpoint_has_metadata(saved):
     """True when an evolve checkpoint records its window/halo/base-plan contract."""
-    return (saved.get('window_mode') is not None
-            or saved.get('halo_us') is not None
-            or saved.get('base_plan_sha256') is not None)
+    return any(saved.get(field) is not None for field in (
+        'window_mode', 'halo_us', 'base_plan_sha256', 'halo_range_us', 'song_style'))
+
+
+def _song_style_value(value):
+    """Effective song-style probability of a plan/checkpoint setting (None = off)."""
+    if not value:
+        return None
+    if isinstance(value, dict):
+        return float(value.get('p', 0))
+    return float(value)
+
+
+def _halo_us_value(value):
+    return 4_000_000 if value is None else int(value)
 
 
 def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
     """Check an evolve checkpoint's saved window/halo/base-plan against the plan."""
     if saved.get('window_mode') is not None:
-        expected = 'request' if plan.get('request_window') is True else 'legacy'
+        expected = 'request' if bool(plan.get('request_window')) else 'legacy'
         if saved['window_mode'] != expected:
             raise ValueError('Checkpoint window_mode disagrees with the plan')
-    if saved.get('halo_us') is not None:
-        plan_halo = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
-        if int(saved['halo_us']) != plan_halo:
-            raise ValueError('Checkpoint halo_us disagrees with the plan')
     if saved.get('base_plan_sha256') is not None:
         if saved['base_plan_sha256'] != plan_sha:
             raise ValueError('Checkpoint base_plan_sha256 disagrees with the --plan file')
+    from beatfcn.train.exposure_loader import normalize_halo_range
+    base_matches = (saved.get('base_plan_sha256') is not None
+                    and saved['base_plan_sha256'] == plan_sha)
+    if saved.get('halo_us') is not None:
+        plan_halo = _halo_us_value(plan.get('halo_us'))
+        if _halo_us_value(saved['halo_us']) != plan_halo:
+            base_halo = saved.get('base_plan_halo_us')
+            if not (base_matches and base_halo is not None
+                    and _halo_us_value(base_halo) == plan_halo):
+                raise ValueError('Checkpoint halo_us disagrees with the plan')
+    saved_range = normalize_halo_range(saved.get('halo_range_us'))
+    plan_range = normalize_halo_range(plan.get('halo_range_us'))
+    if saved_range != plan_range:
+        base_range = normalize_halo_range(saved.get('base_plan_halo_range_us'))
+        if not (base_matches and 'base_plan_halo_range_us' in saved
+                and base_range == plan_range):
+            raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+    if _song_style_value(saved.get('song_style')) != _song_style_value(plan.get('song_style')):
+        base_style = _song_style_value(saved.get('base_plan_song_style'))
+        if not (base_matches and 'base_plan_song_style' in saved
+                and base_style == _song_style_value(plan.get('song_style'))):
+            raise ValueError('Checkpoint song_style disagrees with the plan')
+
+
+def checkpoint_effective_halo(saved, plan):
+    """The halo the checkpoint actually trained with (after validating its metadata)."""
+    if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1' and saved.get('halo_us') is not None:
+        return int(saved['halo_us'])
+    return _halo_us_value(plan.get('halo_us'))
 
 
 def validate_checkpoint_plan(saved, plan, plan_sha):
@@ -210,18 +249,24 @@ def plan_tape_expected_sha(root, plan):
 
 
 def plan_tape_digest(root, plan):
-    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest."""
+    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest.
+
+    Legacy plans written before inputs_sha256 was recorded are still bound to
+    the actual tape file on disk: when the digest is absent the file must exist
+    and its actual SHA-256 is returned so protocols can be checked against it.
+    """
     tape = plan.get('tape')
     if not tape:
         raise ValueError('Plan has no tape')
     expected = plan_tape_expected_sha(root, plan)
-    if not expected:
-        raise ValueError('Plan has no inputs_sha256 digest for its tape')
     path = plan_tape_path(root, plan)
     if not path.is_file():
+        if not expected:
+            raise ValueError('Plan has no inputs_sha256 digest for its tape and '
+                             'the tape file is missing')
         raise ValueError('Plan tape file is missing')
     actual = file_sha(path)
-    if actual != expected:
+    if expected and actual != expected:
         raise ValueError('Plan tape digest disagrees with inputs_sha256')
     return actual
 

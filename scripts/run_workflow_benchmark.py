@@ -879,9 +879,19 @@ def decode_options(args):
         options['autocast'] = args.autocast
     if getattr(args, 'compile_decode', False):
         options['compile_decode'] = True
-    if getattr(args, 'kind_bias', None):
-        options['kind_bias'] = args.kind_bias
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        options['kind_bias'] = kind_bias
     return options
+
+
+def normalize_kind_bias(value):
+    """Canonical {note_type: float log-prob bias} or None when disabled."""
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('kind_bias must be an object mapping note types to biases')
+    return {str(key): float(bias) for key, bias in sorted(value.items())}
 
 
 def onset_probe(model):
@@ -974,8 +984,10 @@ def remaining_wall_s(args):
 
 
 def finished_pair(state):
-    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap / legality ones would repeat."""
-    return bool(state['complete']) or state['failure'] in ('core_token_limit', 'independent_legality')
+    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap /
+    legality / deterministic grammar dead-end ones would repeat identically."""
+    return bool(state['complete']) or state['failure'] in (
+        'core_token_limit', 'independent_legality', 'grammar_dead_end')
 
 
 def load_samples(path, *, repair=False):
@@ -1144,6 +1156,9 @@ def draft_decoding(args, temperature, seed):
     if getattr(args, 'onset_fusion', None):
         out['onset_fusion'] = dict(weight=float(args.onset_fusion), window_ms=20, floor=1e-4,
                                    fields=['head_block', 'head_cell', 'head_ms'])
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        out['kind_bias'] = kind_bias
     if getattr(args, 'charter_timing', None):
         out['charter_timing_input'] = dict(getattr(args, 'charter_timing_identity', None) or {},
             label='charter_timing_input', reference='primary reference (freeze_panel hash-chosen chart)',
@@ -1977,8 +1992,10 @@ def checkpoint_model(args):
         raise SystemExit(str(exc)) from None
     model.load_state_dict(state, strict=True)
     model.eval()
+    from beatfcn.train.checkpoint_resume import checkpoint_effective_halo
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
                     plan_sha256=plan_sha, weights=getattr(args, 'weights', 'raw'))
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
