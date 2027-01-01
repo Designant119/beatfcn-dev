@@ -108,6 +108,13 @@ def _slots(exposure):
 
 
 class HistoryContextTest(unittest.TestCase):
+    def test_region_events_accepts_mania_lane_sentinel(self):
+        from beatfcn.train.history_context import region_events
+        arrays = dict(onset_us=np.array([0]), end_us=np.array([0]),
+                      kind=np.array([0]), lane=np.array([-1]))
+        events = region_events(arrays, 'mania_4k', (0, 1))
+        self.assertEqual(events[0].location.lane, 0)
+
     def dataset(self, history=True, seed=3, steps=60, **exposure_kw):
         panel = ChartPanel()
         exposure = build_exposure(list(range(len(panel.records))), steps=steps, seed=seed, **exposure_kw)

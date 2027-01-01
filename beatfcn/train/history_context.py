@@ -103,7 +103,8 @@ def _canonical(arrays, mask, mode, prefix):
         lane = int(arrays['lane'][index])
         out.append(Event(f'{prefix}{int(index)}', int(arrays['onset_us'][index]), int(arrays['end_us'][index]),
                          TYPES[int(arrays['kind'][index])],
-                         LaneLoc(lane) if mode == 'mania_4k' else LineLoc('rhythm', 'above', 0.)))
+                         (LaneLoc(lane if lane >= 0 else 0) if mode == 'mania_4k'
+                          else LineLoc('rhythm', 'above', 0.))))
     return tuple(out)
 
 
