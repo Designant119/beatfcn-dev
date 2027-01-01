@@ -48,7 +48,7 @@ def validate_plan_binding(saved, plan, plan_sha, *, allow_legacy_plan_window=Fal
     if evolved:
         if evolve_checkpoint_has_metadata(saved):
             try:
-                validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+                validate_evolve_checkpoint_metadata(saved, plan, plan_sha, allow_base_override=True)
             except ValueError as exc:
                 raise SystemExit(str(exc)) from None
         else:

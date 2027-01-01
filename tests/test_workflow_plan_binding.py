@@ -53,12 +53,17 @@ class WorkflowCheckpointPlanTests(unittest.TestCase):
             validate_checkpoint_plan(legacy, plan, 'plan-sha')
         self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
         saved = dict(legacy, window_mode='legacy', halo_us=4_000_000,
-                     base_plan_sha256='base-plan-sha')
+                     base_plan_sha256='base-plan-sha',
+                     base_plan_halo_us=4_000_000, halo_range_us=None,
+                     song_style=None, base_plan_halo_range_us=None,
+                     base_plan_song_style=None)
         validate_checkpoint_plan(saved, plan, 'base-plan-sha')
         with self.assertRaisesRegex(SystemExit, 'window_mode'):
             validate_checkpoint_plan(dict(saved, window_mode='request'), plan, 'base-plan-sha')
         with self.assertRaisesRegex(SystemExit, 'halo_us'):
-            validate_checkpoint_plan(dict(saved, halo_us=0), plan, 'base-plan-sha')
+            validate_checkpoint_plan(saved, dict(plan, halo_us=0), 'base-plan-sha')
+        # A saved effective halo override is valid against the pinned base plan.
+        validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
         with self.assertRaisesRegex(SystemExit, 'base_plan_sha256'):
             validate_checkpoint_plan(saved, plan, 'other-plan-sha')
 

@@ -69,12 +69,23 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
         plan = dict(id='p', config={}, vocabulary={}, request_window=False, halo_us=4_000_000)
         saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
                      vocabulary={}, updates=12, window_mode='legacy',
-                     halo_us=4_000_000, base_plan_sha256='base-plan-sha')
+                     halo_us=4_000_000, base_plan_sha256='base-plan-sha',
+                     base_plan_halo_us=4_000_000, halo_range_us=None,
+                     song_style=None, base_plan_halo_range_us=None,
+                     base_plan_song_style=None)
         validate_checkpoint_plan(saved, plan, 'base-plan-sha')
         with self.assertRaisesRegex(ValueError, 'window_mode'):
             validate_checkpoint_plan(dict(saved, window_mode='request'), plan, 'base-plan-sha')
-        with self.assertRaisesRegex(ValueError, 'halo_us'):
-            validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
+        # A saved effective halo override is valid against the pinned base plan.
+        validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
+        # Legacy checkpoints without base_plan_halo_us accept the effective halo
+        # with a warning when base_plan_sha256 pins the plan file.
+        legacy = dict(saved, halo_us=2_000_000)
+        for key in ('base_plan_halo_us', 'halo_range_us', 'song_style',
+                    'base_plan_halo_range_us', 'base_plan_song_style'):
+            legacy.pop(key, None)
+        with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+            validate_checkpoint_plan(legacy, plan, 'base-plan-sha')
         with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
             validate_checkpoint_plan(saved, plan, 'other-plan-sha')
         with self.assertRaisesRegex(ValueError, 'window_mode'):

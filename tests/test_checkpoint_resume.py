@@ -164,3 +164,67 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'window_mode'):
             validate_evolve_checkpoint_metadata(dict(saved, window_mode='legacy'),
                                                 plan, 'plan-sha')
+
+    def test_evolve_resume_rejects_removed_overrides_without_base_fallback(self):
+        from beatfcn.train.checkpoint_resume import validate_evolve_checkpoint_metadata
+        saved = dict(window_mode='legacy', halo_us=2_000_000, halo_range_us=[0, 2_000_000],
+                     song_style={'p': .5}, base_plan_sha256='plan-sha',
+                     base_plan_halo_us=4_000_000, base_plan_halo_range_us=None,
+                     base_plan_song_style=None)
+        base = dict(request_window=False, halo_us=4_000_000)
+        # Export/eval with the pinned base plan may use the saved effective overrides.
+        validate_evolve_checkpoint_metadata(saved, base, 'plan-sha', allow_base_override=True)
+        for changed, pattern in (
+                (dict(base, halo_us=2_000_000, halo_range_us=[0, 2_000_000],
+                      song_style={'p': .5}), None),
+                (dict(base, halo_us=2_000_000, halo_range_us=None, song_style={'p': .5}),
+                 'halo_range_us'),
+                (dict(base, halo_us=2_000_000, halo_range_us=[0, 2_000_000], song_style=None),
+                 'song_style')):
+            if pattern is None:
+                # Resume with the exact same effective recipe passes.
+                validate_evolve_checkpoint_metadata(saved, changed, 'plan-sha')
+                continue
+            # Resume (no base fallback) rejects removing an override.
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_evolve_checkpoint_metadata(saved, changed, 'plan-sha')
+        # Removing every override (back to the base plan values) is rejected on resume.
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_evolve_checkpoint_metadata(saved, base, 'plan-sha')
+
+    def test_evolve_legacy_partial_metadata_warns_and_adopts_effective_recipe(self):
+        from beatfcn.train.checkpoint_resume import validate_evolve_checkpoint_metadata
+        legacy = dict(window_mode='legacy', halo_us=2_000_000,
+                      base_plan_sha256='plan-sha')
+        recipe = dict(request_window=False, halo_us=2_000_000,
+                      halo_range_us=[0, 2_000_000], song_style={'p': .7})
+        with self.assertWarnsRegex(RuntimeWarning, 'halo_range_us.*song_style'):
+            validate_evolve_checkpoint_metadata(legacy, recipe, 'plan-sha')
+        with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+            validate_evolve_checkpoint_metadata(legacy, recipe, 'other-sha')
+        # Present fields stay strict even on legacy checkpoints.
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_evolve_checkpoint_metadata(legacy, dict(recipe, halo_us=4_000_000),
+                                                'plan-sha')
+
+    def test_evolve_legacy_halo_override_export_accepts_pinned_base_plan(self):
+        from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo,
+            validate_checkpoint_plan)
+        saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={}, vocabulary={},
+                     updates=12, window_mode='legacy', halo_us=2_000_000,
+                     base_plan_sha256='base-sha')
+        base_plan = dict(config={}, vocabulary={}, request_window=False,
+                         halo_us=4_000_000)
+        with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+            validate_checkpoint_plan(saved, base_plan, 'base-sha')
+        self.assertEqual(checkpoint_effective_halo(saved, base_plan), 2_000_000)
+        with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+            validate_checkpoint_plan(saved, base_plan, 'other-sha')
+        # Complete metadata still rejects a plan halo that is neither saved
+        # effective nor its recorded base-plan halo.
+        complete = dict(saved, base_plan_halo_us=4_000_000, halo_range_us=None,
+                        song_style=None, base_plan_halo_range_us=None,
+                        base_plan_song_style=None)
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_checkpoint_plan(complete, dict(base_plan, halo_us=3_000_000),
+                                     'base-sha')

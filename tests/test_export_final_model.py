@@ -85,7 +85,10 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
             self.assertEqual(validate_plan_binding(legacy, plan, 'any-sha',
                                                    allow_legacy_plan_window=True), 4_000_000)
         saved = dict(legacy, window_mode='request', halo_us=2_000_000,
-                     base_plan_sha256='base-plan-sha')
+                     base_plan_sha256='base-plan-sha',
+                     halo_range_us=None, song_style=None,
+                     base_plan_halo_us=2_000_000, base_plan_halo_range_us=None,
+                     base_plan_song_style=None)
         matching = dict(plan, request_window=True, halo_us=2_000_000)
         self.assertEqual(validate_plan_binding(saved, matching, 'base-plan-sha'), 2_000_000)
         with self.assertRaisesRegex(SystemExit, 'window_mode'):
@@ -94,6 +97,16 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
             validate_plan_binding(saved, dict(matching, halo_us=0), 'base-plan-sha')
         with self.assertRaisesRegex(SystemExit, 'base_plan_sha256'):
             validate_plan_binding(saved, matching, 'other-plan-sha')
+        # Legacy checkpoints lacking base_plan_halo_us accept the saved
+        # effective halo when the base plan SHA pins the plan file.
+        old = dict(legacy, window_mode='request', halo_us=2_000_000,
+                   base_plan_sha256='base-plan-sha')
+        base_plan = dict(plan, request_window=True, halo_us=4_000_000)
+        with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+            self.assertEqual(validate_plan_binding(old, base_plan, 'base-plan-sha'),
+                             2_000_000)
+        with self.assertRaisesRegex(SystemExit, 'base_plan_sha256'):
+            validate_plan_binding(old, base_plan, 'other-plan-sha')
         plan['vocabulary'] = dict(relative_blocks=True)
         with self.assertRaisesRegex(SystemExit, 'vocabulary disagrees'):
             validate_plan_binding(saved, plan, 'base-plan-sha')
