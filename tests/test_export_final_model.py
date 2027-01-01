@@ -62,13 +62,17 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
         raw = FullEventModel(config).state_dict()
         ema = FullEventModel(config).state_dict()
         self.assertFalse(torch.equal(raw['output.weight'], ema['output.weight']))
+        plan = Path(tmp)/'plan.json'
+        plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={}, request_window=True,
+                                        halo_us=2_000_000, accum_steps=4,
+                                        tape='missing-tape.json')))
+        plan_sha = __import__('hashlib').sha256(plan.read_bytes()).hexdigest()
         checkpoint = Path(tmp)/'step-000012.pt'
         torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='r1', config=asdict(config),
                         vocabulary={}, weights='ema', model=ema, raw=raw,
-                        ema=dict(decay=.9, updates=3), updates=12, init='base.pt'), checkpoint)
-        plan = Path(tmp)/'plan.json'
-        plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={}, halo_us=None,
-                                        accum_steps=4, tape='missing-tape.json')))
+                        ema=dict(decay=.9, updates=3), updates=12, init='base.pt',
+                        window_mode='request', halo_us=2_000_000,
+                        base_plan_sha256=plan_sha), checkpoint)
         return checkpoint, plan, raw, ema
 
     def test_evolve_plan_binding_checks_metadata_and_legacy_warns(self):
@@ -104,8 +108,10 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
                 exported = torch.load(out, map_location='cpu', weights_only=False)
                 self.assertEqual(exported['schema'], 'beatfcn.final-model.v1')
                 self.assertEqual(exported['weights'], choice)
-                self.assertEqual(exported['provenance']['optimizer_updates'], 3)
-                self.assertEqual(exported['provenance']['halo_us'], 4_000_000)
+                self.assertEqual(exported['provenance']['optimizer_updates'], 12)
+                self.assertEqual(exported['provenance']['exposure_steps'], 48)
+                self.assertEqual(exported['provenance']['window_mode'], 'request')
+                self.assertEqual(exported['provenance']['halo_us'], 2_000_000)
                 self.assertTrue(all(torch.equal(exported['model'][k], expected[k].to(exported['model'][k].dtype))
                                     for k in expected))
 

@@ -92,6 +92,13 @@ def main():
     plan_sha = sha(a.plan)
     halo_us = validate_plan_binding(saved, plan, plan_sha)
     window_mode = saved.get('window_mode') or ('request' if plan.get('request_window') else 'legacy')
+    accum = int(plan.get('accum_steps', 1))
+    if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1':
+        optimizer_updates = int(saved.get('updates', 0))
+        exposure_steps = optimizer_updates * accum
+    else:
+        exposure_steps = saved.get('updates')
+        optimizer_updates = saved.get('updates', 0) // accum
 
     def tape_longest_us():
         """Longest request in the plan's training tape, or 0 when it is unreadable."""
@@ -120,8 +127,8 @@ def main():
         parameters=sum(t.numel() for t in model.parameters()),
         provenance=dict(source_checkpoint=str(a.checkpoint), source_sha256=sha(a.checkpoint),
                         plan=str(a.plan), plan_sha256=plan_sha, plan_id=plan.get('id'),
-                        exposure_steps=saved.get('updates'),
-                        optimizer_updates=saved.get('updates', 0) // int(plan.get('accum_steps', 1)),
+                        exposure_steps=exposure_steps,
+                        optimizer_updates=optimizer_updates,
                         ema=dict(decay=saved['ema'].get('decay'), updates=saved['ema'].get('updates'))
                         if saved.get('ema') else None,
                         tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),

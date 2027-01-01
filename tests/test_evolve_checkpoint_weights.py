@@ -84,11 +84,13 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
                 seen = {}
                 def fake_screen(model, panel, spec, **kw):
                     seen['model'] = model
+                    seen['update'] = kw.get('update')
                     return dict(complete=True)
                 with patch('beatfcn.train.training_panel.build_training_panel', return_value=object()), \
                         patch('beatfcn.train.periodic_requirements.run_periodic_screen', fake_screen):
                     b2.checkpoint_run(args)
                 self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in seen['model'].state_dict().items()))
+                self.assertEqual(seen['update'], 12)
 
     def test_workflow_benchmark_checkpoint_model_loads_both_evolve_weight_choices(self):
         from scripts import run_workflow_benchmark as wb
