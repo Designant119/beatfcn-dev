@@ -61,9 +61,11 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
                                             counterfactual_cell_us=100_000)))
             for choice, expected in (('ema', self.ema), ('raw', self.raw)):
                 args = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
-                                       device='cpu', weights=choice)
+                                       device='cpu', weights=choice,
+                                       allow_legacy_plan_window=True)
                 with patch('beatfcn.train.training_panel.build_training_panel', return_value=object()):
-                    model, _, identity, _, _ = cb.checkpoint_setup(args)
+                    with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                        model, _, identity, _, _ = cb.checkpoint_setup(args)
                 self.assertEqual(identity['weights'], choice)
                 self.assertEqual(identity['tape_sha256'], tape_sha)
                 self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in model.state_dict().items()))
@@ -85,7 +87,7 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
                                        generation_protocol=generation, out_dir=out,
                                        max_batch_rows=4, seeds=1, field_temperature=None,
                                        charter_timing=None, onset_fusion=None, guidance=None,
-                                       weights=choice)
+                                       weights=choice, allow_legacy_plan_window=True)
                 seen = {}
                 def fake_screen(model, panel, spec, **kw):
                     seen['model'] = model
@@ -93,7 +95,8 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
                     return dict(complete=True)
                 with patch('beatfcn.train.training_panel.build_training_panel', return_value=object()), \
                         patch('beatfcn.train.periodic_requirements.run_periodic_screen', fake_screen):
-                    b2.checkpoint_run(args)
+                    with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                        b2.checkpoint_run(args)
                 self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in seen['model'].state_dict().items()))
                 self.assertEqual(seen['update'], 12)
 
@@ -106,12 +109,15 @@ class EvolveCheckpointWeightsTests(unittest.TestCase):
             plan = root/'plan.json'
             plan.write_text(json.dumps(dict(id='p', config={}, vocabulary={}, halo_us=None,
                                             tape='tape.json', mel_normalization='none')))
+            (root/'tape.json').write_text('{"complete": true}')
             for choice, expected in (('ema', self.ema), ('raw', self.raw)):
                 args = SimpleNamespace(plan=plan, checkpoint=checkpoint, root=root,
-                                       device='cpu', weights=choice)
+                                       device='cpu', weights=choice, tape='tape.json',
+                                       allow_legacy_plan_window=True)
                 with patch('beatfcn.train.training_panel.build_training_panel',
                            return_value=SimpleNamespace(features=object())):
-                    model, _, identity, _, _ = wb.checkpoint_model(args)
+                    with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                        model, _, identity, _, _ = wb.checkpoint_model(args)
                 self.assertEqual(identity['plan_sha256'], wb.sha_file(plan))
                 self.assertTrue(all(torch.equal(v.cpu(), expected[k]) for k, v in model.state_dict().items()))
 

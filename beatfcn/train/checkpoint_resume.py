@@ -119,8 +119,18 @@ def _halo_us_value(value):
     return 4_000_000 if value is None else int(value)
 
 
-def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
-    """Check an evolve checkpoint's saved window/halo/base-plan against the plan."""
+def validate_evolve_checkpoint_metadata(saved, plan, plan_sha, *, allow_base_override=False):
+    """Check an evolve checkpoint's saved window/halo/base-plan against the plan.
+
+    Resume calls this with the effective recipe and ``allow_base_override=False``:
+    the saved effective fields must equal the recipe exactly, so removing or
+    reverting a spec override is rejected.  Export/benchmark/eval pass
+    ``allow_base_override=True``: the saved base_plan_sha256 pins the exact base
+    plan file, so saved effective overrides may differ from the base plan's
+    values.  Legacy checkpoints written before halo_range_us/song_style/base-plan
+    value fields existed are accepted with a warning when that base SHA pins the
+    plan; any fields that are present are still validated strictly.
+    """
     if saved.get('window_mode') is not None:
         expected = 'request' if bool(plan.get('request_window')) else 'legacy'
         if saved['window_mode'] != expected:
@@ -131,25 +141,59 @@ def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
     from beatfcn.train.exposure_loader import normalize_halo_range
     base_matches = (saved.get('base_plan_sha256') is not None
                     and saved['base_plan_sha256'] == plan_sha)
+    legacy_fields = []
     if saved.get('halo_us') is not None:
         plan_halo = _halo_us_value(plan.get('halo_us'))
         if _halo_us_value(saved['halo_us']) != plan_halo:
-            base_halo = saved.get('base_plan_halo_us')
-            if not (base_matches and base_halo is not None
-                    and _halo_us_value(base_halo) == plan_halo):
+            if allow_base_override and base_matches:
+                if 'base_plan_halo_us' in saved:
+                    if _halo_us_value(saved.get('base_plan_halo_us')) != plan_halo:
+                        raise ValueError('Checkpoint halo_us disagrees with the plan')
+                else:
+                    # Legacy checkpoint predating base_plan_halo_us: the plan
+                    # file is pinned by base_plan_sha256, so the saved effective
+                    # halo is a spec override of that exact base plan.
+                    warnings.warn(
+                        'Legacy evolve checkpoint lacks base_plan_halo_us metadata; '
+                        'adopting its saved effective halo_us because base_plan_sha256 matches',
+                        RuntimeWarning, stacklevel=2)
+            else:
                 raise ValueError('Checkpoint halo_us disagrees with the plan')
     saved_range = normalize_halo_range(saved.get('halo_range_us'))
     plan_range = normalize_halo_range(plan.get('halo_range_us'))
     if saved_range != plan_range:
-        base_range = normalize_halo_range(saved.get('base_plan_halo_range_us'))
-        if not (base_matches and 'base_plan_halo_range_us' in saved
-                and base_range == plan_range):
+        if allow_base_override and base_matches:
+            if 'base_plan_halo_range_us' in saved:
+                base_range = normalize_halo_range(saved.get('base_plan_halo_range_us'))
+                if base_range != plan_range:
+                    raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+            elif 'halo_range_us' in saved:
+                raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+            # else legacy checkpoint has no halo_range_us metadata; the base
+            # plan file is pinned by SHA so its base value is adopted.
+        elif not allow_base_override and base_matches and 'halo_range_us' not in saved:
+            legacy_fields.append('halo_range_us')
+        else:
             raise ValueError('Checkpoint halo_range_us disagrees with the plan')
-    if _song_style_value(saved.get('song_style')) != _song_style_value(plan.get('song_style')):
-        base_style = _song_style_value(saved.get('base_plan_song_style'))
-        if not (base_matches and 'base_plan_song_style' in saved
-                and base_style == _song_style_value(plan.get('song_style'))):
+    plan_style = _song_style_value(plan.get('song_style'))
+    if _song_style_value(saved.get('song_style')) != plan_style:
+        if allow_base_override and base_matches:
+            if 'base_plan_song_style' in saved:
+                base_style = _song_style_value(saved.get('base_plan_song_style'))
+                if base_style != plan_style:
+                    raise ValueError('Checkpoint song_style disagrees with the plan')
+            elif 'song_style' in saved:
+                raise ValueError('Checkpoint song_style disagrees with the plan')
+            # else legacy checkpoint has no song_style metadata; base plan pinned.
+        elif not allow_base_override and base_matches and 'song_style' not in saved:
+            legacy_fields.append('song_style')
+        else:
             raise ValueError('Checkpoint song_style disagrees with the plan')
+    if legacy_fields:
+        warnings.warn(
+            'Legacy evolve checkpoint lacks ' + '/'.join(legacy_fields) +
+            ' metadata; base_plan_sha256 matches so the effective recipe values are adopted',
+            RuntimeWarning, stacklevel=2)
 
 
 def checkpoint_effective_halo(saved, plan):
@@ -159,7 +203,7 @@ def checkpoint_effective_halo(saved, plan):
     return _halo_us_value(plan.get('halo_us'))
 
 
-def validate_checkpoint_plan(saved, plan, plan_sha):
+def validate_checkpoint_plan(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
     """Reject evaluating a checkpoint with a plan that did not produce it.
 
     Standard training checkpoints bind the exact plan SHA, model config, token
@@ -167,8 +211,9 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     and surgery may change the model config, so their vocabulary layout is
     checked, and when they carry window_mode/halo_us/base_plan_sha256 metadata
     those must agree with the plan (and the plan SHA for base_plan_sha256).
-    Only legacy evolve files with no metadata keep the vocabulary-only check,
-    with an explicit warning.
+    Legacy evolve files with no metadata require an explicit opt-in
+    (``allow_legacy_plan_window=True``), which warns that --plan window/halo
+    values are adopted.
     """
     from dataclasses import asdict
     from beatfcn.model.full_event_model import FullEventConfig
@@ -189,10 +234,16 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
         if saved_halo != halo_us:
             raise ValueError('Checkpoint halo_us disagrees with the plan')
     elif evolve_checkpoint_has_metadata(saved):
-        validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+        validate_evolve_checkpoint_metadata(saved, plan, plan_sha, allow_base_override=True)
     else:
+        if not allow_legacy_plan_window:
+            raise ValueError(
+                'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                'metadata; cannot verify --plan against it. Use a checkpoint with metadata '
+                'or pass --allow-legacy-plan-window to explicitly adopt --plan window/halo values')
         warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                      'base_plan_sha256 metadata; only vocabulary layout is validated',
+                      'base_plan_sha256 metadata; adopting --plan window/halo values '
+                      'because --allow-legacy-plan-window was passed',
                       RuntimeWarning, stacklevel=2)
 
 
@@ -287,8 +338,16 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
-    if plan.get('physical_microbatch_requests', 4) not in (1, 2, 3, 4, 8, 16):
+    physical_microbatch = plan.get('physical_microbatch_requests', 4)
+    if physical_microbatch not in (1, 2, 3, 4, 8, 16):
         raise ValueError('Unsupported physical microbatch')
+    parent_microbatch = parent.get('physical_microbatch_requests', 4)
+    dropout = float(normalized_config(plan.get('config')).get('dropout', 0.))
+    if dropout > 0 and int(physical_microbatch) != int(parent_microbatch):
+        raise ValueError(
+            'Resume changes physical_microbatch_requests with dropout>0; dropout RNG '
+            'consumption depends on the physical microbatch, so exact continuation is only '
+            'allowed across 1/2/3/4/8/16 when dropout=0')
     progress = saved.get('progress')
     if not isinstance(progress, dict):
         raise ValueError('Resume checkpoint lacks progress state')

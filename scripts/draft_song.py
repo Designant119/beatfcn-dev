@@ -226,6 +226,14 @@ def load_model(path, device, weights='auto'):
                       else saved.get('plan_sha256') or saved.get('base_plan_sha256'))
     saved_halo = ((provenance or {}).get('halo_us') if exported
                   else saved.get('halo_us', (saved.get('progress') or {}).get('halo_us')))
+    saved_base_halo = ((provenance or {}).get('base_plan_halo_us') if exported
+                       else saved.get('base_plan_halo_us'))
+    halo_overridden = bool((provenance or {}).get('halo_us_overridden')) if exported else False
+    if not exported and evolved and saved_halo is not None and saved_base_halo is not None:
+        halo_overridden = int(saved_halo) != int(saved_base_halo)
+    legacy_halo_override = bool(
+        evolved and not exported and saved_halo is not None
+        and saved_base_halo is None and saved.get('base_plan_sha256') is not None)
     evolved_metadata = bool(evolved and (
         saved.get('window_mode') is not None or saved.get('halo_us') is not None
         or saved.get('base_plan_sha256') is not None))
@@ -234,6 +242,9 @@ def load_model(path, device, weights='auto'):
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
                     window_mode=saved_window_mode or 'legacy',
                     halo_us=4_000_000 if saved_halo is None else int(saved_halo),
+                    base_plan_halo_us=saved_base_halo,
+                    halo_us_overridden=halo_overridden,
+                    legacy_halo_override=legacy_halo_override,
                     updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
                     vocabulary=vocabulary, evolve_metadata=evolved_metadata)
     del saved, state
@@ -244,6 +255,30 @@ def runtime_halo_us(plan, identity):
     """Resolve the feature halo for drafting without turning explicit zero into 4 s."""
     value = plan.get('halo_us') if plan else identity.get('halo_us')
     return 4_000_000 if value is None else int(value)
+
+
+def valid_halo_override(identity, plan, plan_sha):
+    """True when provenance/saved metadata proves the effective halo is a
+    validated spec override of the base plan identified by plan_sha."""
+    expected = identity.get('plan_sha256')
+    if not expected or expected != plan_sha:
+        return False
+    plan_halo = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+    if identity.get('halo_us_overridden'):
+        base = identity.get('base_plan_halo_us')
+        return base is not None and int(base) == plan_halo
+    if identity.get('legacy_halo_override'):
+        # Old evolve checkpoints predate base_plan_halo_us; the base plan file
+        # is still pinned by its saved SHA and the saved halo is the effective one.
+        return True
+    return False
+
+
+def resolved_halo_us(plan, identity, plan_sha):
+    """Effective feature halo for drafting with a validated plan."""
+    if identity.get('halo_us') is not None and valid_halo_override(identity, plan, plan_sha):
+        return int(identity['halo_us'])
+    return runtime_halo_us(plan, identity)
 
 
 def validate_plan_identity(identity, plan_path, plan):
@@ -260,7 +295,7 @@ def validate_plan_identity(identity, plan_path, plan):
         raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
     if identity.get('halo_us') is not None:
         plan_halo = runtime_halo_us(plan, identity)
-        if int(identity['halo_us']) != plan_halo:
+        if int(identity['halo_us']) != plan_halo and not valid_halo_override(identity, plan, plan_sha):
             raise SystemExit(f'--plan halo_us={plan_halo} disagrees with the model halo_us={identity["halo_us"]}')
     return plan_sha
 
@@ -965,7 +1000,7 @@ def run(args, *, extractor=None, decoder=None):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
             model_identity['plan'] = dict(path=str(args.plan), sha256=plan_sha, id=plan.get('id'))
-            halo_us = runtime_halo_us(plan, model_identity)
+            halo_us = resolved_halo_us(plan, model_identity, plan_sha)
         else:
             halo_us = runtime_halo_us({}, model_identity)
         FE.set_halo_us(halo_us)

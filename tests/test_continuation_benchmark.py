@@ -209,6 +209,23 @@ class TeacherPanelTest(unittest.TestCase):
         protocol['windows'][0]['foreign_audio_sha256'] = 'b'*64
         cb.validate_panel(panel, protocol, tape_sha256='f'*64)
 
+    def test_protocol_validation_warns_for_legacy_missing_target_sha256(self):
+        import copy
+        panel = Panel()
+        protocol = cb.freeze_continuation_panel(panel, windows=4, seed=2,
+                                                tape_sha256='a' * 64)
+        self.assertTrue(all(w['target_sha256'] is None for w in protocol['windows']))
+        with self.assertWarnsRegex(RuntimeWarning, 'target_sha256'):
+            cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['target_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        window = protocol['windows'][0]
+        panel.charts[panel.records[window['index']]['chart_index']]['target_sha256'] = 't' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+
     def test_teacher_run_and_none_equals_blank_reference(self):
         from beatfcn.train.audio_dependence import base_inputs
         panel = Panel()

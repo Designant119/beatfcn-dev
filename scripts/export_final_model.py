@@ -48,7 +48,7 @@ def validate_plan_binding(saved, plan, plan_sha, *, allow_legacy_plan_window=Fal
     if evolved:
         if evolve_checkpoint_has_metadata(saved):
             try:
-                validate_evolve_checkpoint_metadata(saved, plan, plan_sha)
+                validate_evolve_checkpoint_metadata(saved, plan, plan_sha, allow_base_override=True)
             except ValueError as exc:
                 raise SystemExit(str(exc)) from None
         else:
@@ -101,6 +101,8 @@ def main():
     plan_sha = sha(a.plan)
     halo_us = validate_plan_binding(saved, plan, plan_sha,
                                     allow_legacy_plan_window=a.allow_legacy_plan_window)
+    base_plan_halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+    halo_us_overridden = int(halo_us) != base_plan_halo_us
     window_mode = saved.get('window_mode') or ('request' if plan.get('request_window') else 'legacy')
     accum = int(plan.get('accum_steps', 1))
     if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1':
@@ -144,6 +146,13 @@ def main():
                         tape=plan.get('tape'), mel_normalization=plan.get('mel_normalization'),
                         window_mode=window_mode,
                         halo_us=halo_us,
+                        # The plan file is the base plan; record its halo and
+                        # whether the checkpoint's validated effective halo is
+                        # a spec override, so decoders can use the base plan
+                        # while still rejecting a modified plan file by SHA.
+                        base_plan_halo_us=base_plan_halo_us,
+                        halo_us_overridden=halo_us_overridden,
+                        halo_us_source='spec_override' if halo_us_overridden else 'plan',
                         # The core length the weights actually saw. Without it a decoder cannot
                         # tell an 8 s checkpoint from one trained on whole phrases, and widening
                         # blindly turns a short-window model into a near-empty chart.

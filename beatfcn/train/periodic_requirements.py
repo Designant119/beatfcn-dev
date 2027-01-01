@@ -142,8 +142,8 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
     if plan.get('tape'):
         expected_tape = plan_tape_digest(root, plan)
         for protocol in (teacher_protocol, generation_protocol):
-            if protocol.get('tape_sha256') and protocol['tape_sha256'] != expected_tape:
-                raise ValueError('Benchmark protocol belongs to different data')
+            if protocol.get('tape_sha256') != expected_tape:
+                raise ValueError('Benchmark protocol belongs to different data or lacks tape_sha256')
     identity = dict(checkpoint or {})
     if identity.get('path') and not identity.get('sha256'):
         path = Path(identity['path'])

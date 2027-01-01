@@ -59,22 +59,37 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
         plan = dict(id='p', config={}, vocabulary={}, halo_us=0)
         saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
                      vocabulary={}, updates=12)
-        with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
+        with self.assertRaisesRegex(ValueError, 'allow-legacy-plan-window'):
             validate_checkpoint_plan(saved, plan, 'any-plan-sha')
+        with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
+            validate_checkpoint_plan(saved, plan, 'any-plan-sha',
+                                     allow_legacy_plan_window=True)
         saved['vocabulary'] = dict(relative_blocks=True, tail_query=True)
         with self.assertRaisesRegex(ValueError, 'vocabulary disagrees'):
-            validate_checkpoint_plan(saved, plan, 'any-plan-sha')
+            validate_checkpoint_plan(saved, plan, 'any-plan-sha',
+                                     allow_legacy_plan_window=True)
 
     def test_evolve_checkpoint_metadata_must_match_plan(self):
         plan = dict(id='p', config={}, vocabulary={}, request_window=False, halo_us=4_000_000)
         saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
                      vocabulary={}, updates=12, window_mode='legacy',
-                     halo_us=4_000_000, base_plan_sha256='base-plan-sha')
+                     halo_us=4_000_000, base_plan_sha256='base-plan-sha',
+                     base_plan_halo_us=4_000_000, halo_range_us=None,
+                     song_style=None, base_plan_halo_range_us=None,
+                     base_plan_song_style=None)
         validate_checkpoint_plan(saved, plan, 'base-plan-sha')
         with self.assertRaisesRegex(ValueError, 'window_mode'):
             validate_checkpoint_plan(dict(saved, window_mode='request'), plan, 'base-plan-sha')
-        with self.assertRaisesRegex(ValueError, 'halo_us'):
-            validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
+        # A saved effective halo override is valid against the pinned base plan.
+        validate_checkpoint_plan(dict(saved, halo_us=2_000_000), plan, 'base-plan-sha')
+        # Legacy checkpoints without base_plan_halo_us accept the effective halo
+        # with a warning when base_plan_sha256 pins the plan file.
+        legacy = dict(saved, halo_us=2_000_000)
+        for key in ('base_plan_halo_us', 'halo_range_us', 'song_style',
+                    'base_plan_halo_range_us', 'base_plan_song_style'):
+            legacy.pop(key, None)
+        with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+            validate_checkpoint_plan(legacy, plan, 'base-plan-sha')
         with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
             validate_checkpoint_plan(saved, plan, 'other-plan-sha')
         with self.assertRaisesRegex(ValueError, 'window_mode'):
@@ -152,6 +167,23 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             plan2 = dict(tape=str(tape), inputs_sha256={str(tape): old})
             with self.assertRaisesRegex(SystemExit, 'modified tape'):
                 validate_tape_binding(root, 'copy.json', plan2)
+
+    def test_workflow_tape_binding_legacy_plan_requires_plan_tape_file(self):
+        from scripts.run_workflow_benchmark import validate_tape_binding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = root/'other.json'
+            other.write_text('{"tape": 2}')
+            plan = dict(tape='missing.json')
+            with self.assertRaisesRegex(SystemExit, 'tape'):
+                validate_tape_binding(root, 'other.json', plan)
+            tape = root/'tape.json'
+            tape.write_text('{"tape": 1}')
+            digest = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            plan = dict(tape='tape.json')
+            self.assertEqual(validate_tape_binding(root, 'tape.json', plan), digest)
+            with self.assertRaisesRegex(SystemExit, 'not the tape'):
+                validate_tape_binding(root, 'other.json', plan)
 
     def test_continuation_checkpoint_setup_rejects_modified_plan_tape(self):
         from unittest.mock import patch
@@ -296,6 +328,32 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
                 run_periodic_screen(model, panel, plan, root=root, device='cpu',
                                     update=20, checkpoint=dict(path='x.pt', sha256='ab'*32))
 
+    def test_periodic_screen_requires_protocol_tape_sha256(self):
+        from beatfcn.train.checkpoint_resume import file_sha
+        from beatfcn.train.periodic_requirements import run_periodic_screen
+        from tests.test_benchmark_v2 import fixture
+        model, panel = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'tape.json'; tape.write_text('{"tape": 1}')
+            digest = file_sha(tape)
+            for missing in ('teacher.json', 'generation.json'):
+                teacher = dict(tape_sha256=digest)
+                generation = dict(tape_sha256=digest)
+                (teacher if missing == 'teacher.json' else generation).pop('tape_sha256')
+                (root/'teacher.json').write_text(json.dumps(teacher))
+                (root/'generation.json').write_text(json.dumps(generation))
+                plan = dict(tape='tape.json', benchmark_v2=dict(
+                    every_optimizer_updates=10, max_wall_s=120,
+                    teacher_protocol='teacher.json',
+                    teacher_protocol_sha256=file_sha(root/'teacher.json'),
+                    generation_protocol='generation.json',
+                    generation_protocol_sha256=file_sha(root/'generation.json'),
+                    history_dir='bench', latest_output='bench/latest.json'))
+                with self.assertRaisesRegex(ValueError, 'tape_sha256|different data'):
+                    run_periodic_screen(model, panel, plan, root=root, device='cpu',
+                                        update=20, checkpoint=dict(path='x.pt', sha256='ab'*32))
+
     def test_workflow_resume_identity_includes_weights(self):
         from scripts.run_workflow_benchmark import resume_identity_matches
         identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='ema')
@@ -357,6 +415,60 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
                                       device='cpu', weights='raw')
             with self.assertRaisesRegex(SystemExit, 'window_mode'):
                 cb.checkpoint_setup(args_cb)
+
+    def test_legacy_evolve_checkpoint_requires_opt_in_in_eval_entries(self):
+        from unittest.mock import patch
+        from scripts import run_benchmark_v2 as b2
+        from scripts import run_continuation_benchmark as cb
+        from scripts import run_workflow_benchmark as wb
+        from beatfcn.model.full_event_codec import EventVocabulary
+        from beatfcn.model.full_event_model import FullEventModel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'tape.json'; tape.write_text('{"tape": 1}')
+            tape_sha = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            torch.manual_seed(0)
+            cfg = FullEventConfig(d=8, heads=2, kv_heads=1, ffn=16, encoder_layers=1,
+                                  decoder_layers=1, tap_dim=4, taps=2, bands=1,
+                                  band_slots=1, dropout=0.)
+            model = FullEventModel(cfg, EventVocabulary())
+            plan_path = root/'plan.json'
+            plan_path.write_text(json.dumps(dict(
+                id='p', config=asdict(cfg), vocabulary={}, halo_us=4_000_000,
+                tape='tape.json', inputs_sha256={'tape.json': tape_sha},
+                mel_normalization='none', accum_steps=4)))
+            checkpoint = root/'step-000012.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', config=asdict(cfg),
+                vocabulary={}, weights='ema', model=model.state_dict(), raw=model.state_dict(),
+                ema=dict(decay=.9, updates=3), updates=12, init='base.pt'), checkpoint)
+            (root/'teacher.json').write_text('{}')
+            (root/'generation.json').write_text('{}')
+            args = SimpleNamespace(plan=plan_path, checkpoint=checkpoint, root=root,
+                                   device='cpu', weights='ema', max_wall_s=10.,
+                                   tape='tape.json', teacher_protocol=root/'teacher.json',
+                                   generation_protocol=root/'generation.json',
+                                   out_dir=root/'runs', max_batch_rows=4, seeds=1,
+                                   field_temperature=None, charter_timing=None,
+                                   onset_fusion=None, guidance=None)
+            with patch('beatfcn.train.training_panel.build_training_panel',
+                       return_value=SimpleNamespace(features=object(), records=[], charts=[])):
+                with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+                    cb.checkpoint_setup(args)
+                with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+                    wb.checkpoint_model(args)
+                with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+                    b2.checkpoint_run(args)
+            args.allow_legacy_plan_window = True
+            with patch('beatfcn.train.training_panel.build_training_panel',
+                       return_value=SimpleNamespace(features=object(), records=[], charts=[])), \
+                 patch('beatfcn.train.periodic_requirements.run_periodic_screen',
+                       return_value=dict(complete=True)):
+                with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                    cb.checkpoint_setup(args)
+                with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                    wb.checkpoint_model(args)
+                with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                    b2.checkpoint_run(args)
 
     def test_benchmark_uses_effective_halo_from_validated_spec_override(self):
         from unittest.mock import patch
