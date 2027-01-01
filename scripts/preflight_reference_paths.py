@@ -54,8 +54,10 @@ def preflight(panel, *, alternative=None, history=None, max_failures=20):
                                                    reference_inputs_with_alternative)
     from beatfcn.train.history_context import chart_arrays, history_sources, normalize_history_context
     from beatfcn.train.local_request_panel import event_request
-    alternative = normalize_alternative_context(alternative) if alternative else None
-    history = normalize_history_context(history) if history else None
+    alternative = (normalize_alternative_context(alternative)
+                   if alternative is not None and alternative is not False else None)
+    history = (normalize_history_context(history)
+               if history is not None and history is not False else None)
     by_chart = {}
     for i, r in enumerate(panel.records):
         if r['split'] == 'train':

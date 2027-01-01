@@ -197,6 +197,15 @@ class ValidationEnrichmentTests(unittest.TestCase):
                     device='cpu', batch=batch)
             self.assertEqual(len(point['val']), 1)
             self.assertAlmostEqual(point['val'][0]['request_ce'], 2.0)
+            # Empty dicts mean defaults (enabled), not falsy/off.
+            empty_plan = dict(plan, history_context={}, alternative_context={})
+            empty_plan.pop('charter_timing')
+            enrich_empty = validation_enrichment(panel, empty_plan)
+            self.assertIsNotNone(enrich_empty)
+            base, _ = batch([0])
+            enriched = enrich_empty(0, panel.records[0], dict(base))
+            self.assertIn('reference', enriched)
+            self.assertGreater(enriched['reference'].shape[1], 1)
 
 
 class HeldoutEvaluationTests(unittest.TestCase):

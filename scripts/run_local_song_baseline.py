@@ -1345,7 +1345,7 @@ def run(plan_path, resume=False, yield_after=None):
                 normalize_charter_timing(plan['charter_timing']), root=ROOT)
             timing_provider = lambda state, request: timing_table.segments(state['chart_id'])
         alternative_provider = None
-        if plan.get('alternative_context'):
+        if plan.get('alternative_context') is not None and plan.get('alternative_context') is not False:
             from beatfcn.train.alternative_context import (normalize_alternative_context,
                 sibling_provider)
             from beatfcn.train.history_context import chart_arrays
@@ -1372,7 +1372,8 @@ def run(plan_path, resume=False, yield_after=None):
                     sibling_chart['chart_id'], chart_arrays(panel, sibling_index))
             if sibling_map:
                 alternative_provider = sibling_provider(sibling_map, pad_s=alt_settings['pad_s'])
-        history_reference = bool(plan.get('history_context'))
+        history_reference = (plan.get('history_context') is not None
+                             and plan.get('history_context') is not False)
         generated = generate_complete_songs(model, panel.features, songs, device=device,
             batch_size=plan['generation_batch_size'], token_cap=plan['generation_token_cap'],
             max_wall_s=plan['max_generation_wall_s'], history_reference=history_reference, on_progress=progress,
@@ -1382,7 +1383,7 @@ def run(plan_path, resume=False, yield_after=None):
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},
             history_reference=bool(generated.get('history_reference', history_reference)),
-            history_reference_requested=bool(plan.get('history_context')),
+            history_reference_requested=bool(history_reference),
             human_review_complete=False)
         write_json(target, gen)
         report['generation'].append(dict(step=report['updates'], report=plan['generation_output'],

@@ -212,6 +212,10 @@ class HistoryContextTest(unittest.TestCase):
         plan = dict(config=dict(mel_bins=0))
         self.assertNotIn('history_context', plan_loader_settings(plan))
         self.assertEqual(plan_loader_settings(dict(plan, history_context=dict(p=.5)))['history_context']['p'], .5)
+        # An empty dict means "defaults" (enabled), not falsy/off.
+        self.assertEqual(plan_loader_settings(dict(plan, history_context={}))['history_context'],
+                         normalize_history_context({}))
+        self.assertNotIn('history_context', plan_loader_settings(dict(plan, history_context=False)))
         # build_exposure without mode_weights is unchanged (digest frozen before this feature).
         # Re-frozen for r5: CONTROL_FIELDS lost jack_ratio (8 -> 7 fields), which the plan embeds.
         frozen = build_exposure(list(range(8)), steps=40, seed=5, unconditional_native=False)

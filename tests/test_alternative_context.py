@@ -242,6 +242,11 @@ class AlternativeContextTest(unittest.TestCase):
         plan = dict(config=dict(mel_bins=0))
         self.assertNotIn('alternative_context', plan_loader_settings(plan))
         self.assertEqual(plan_loader_settings(dict(plan, alternative_context=dict(p=.5)))['alternative_context']['p'], .5)
+        from beatfcn.train.alternative_context import normalize_alternative_context
+        self.assertEqual(plan_loader_settings(dict(plan, alternative_context={}))['alternative_context'],
+                         normalize_alternative_context({}))
+        self.assertNotIn('alternative_context',
+                         plan_loader_settings(dict(plan, alternative_context=False)))
 
     def test_loader_collate_and_model_forward(self):
         from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
