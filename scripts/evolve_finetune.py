@@ -48,10 +48,12 @@ from beatfcn.model.full_event_codec import FIELDS, EventVocabulary  # noqa: E402
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel  # noqa: E402
 from beatfcn.train.counterfactual_exposure import phrase_key_map, build_exposure  # noqa: E402
 from beatfcn.train.ema import ParameterEMA  # noqa: E402
-from beatfcn.train.evolve_objective import evolve_loss, field_ce_sums, token_weight_table  # noqa: E402
+from beatfcn.train.evolve_objective import (evolve_loss, field_ce_sums, microbatch_group_context,
+                                             token_weight_table)  # noqa: E402
 from beatfcn.train.local_request_panel import event_request  # noqa: E402
 from beatfcn.train.peer_rl import PeerRL  # noqa: E402
-from beatfcn.train.exposure_loader import build_exposure_loader, make_vocabulary, plan_loader_settings  # noqa: E402
+from beatfcn.train.exposure_loader import (build_exposure_loader, make_vocabulary,
+                                           plan_loader_settings, plan_onset_settings)  # noqa: E402
 from beatfcn.train.training_objective import update_learning_rate  # noqa: E402
 from scripts.evolve_surgery import file_sha, load_checkpoint_model  # noqa: E402
 
@@ -370,6 +372,7 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         table = token_weight_table(vocab, spec.get('field_weights'), spec.get('kind_class_weights'))
         layerdrop = float(spec.get('layerdrop', 0.))
         loss_settings = recipe['loss']
+        onset_settings = plan_onset_settings(recipe)
         amp_dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(recipe.get('autocast'))
         if amp_dtype is torch.float16:
             raise ValueError('Fine-tune supports bf16 or fp32 only')
@@ -424,6 +427,8 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                 tick = time.monotonic()
                 item = next(loader_iter)
                 wait_s += time.monotonic()-tick
+                group_context = (microbatch_group_context(item['batches'], loss_settings, onset_settings)
+                                 if microbatch < 4 else {})
                 for ids, cpu_inputs, cpu_sequence in item['batches']:
                     inp = {k: v.to(device, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_inputs.items()}
                     seq = {k: v.to(device, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_sequence.items()}
@@ -438,7 +443,10 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                         with layer_dropped(model, keep) if layerdrop else nullcontext():
                             logits, aux = model(inp, seq, return_aux=True) if with_aux else (model(inp, seq), None)
                         loss = evolve_loss(logits, seq, loss_settings, aux=aux, token_weights=table,
-                                           teacher_logits=teacher_logits, kd=kd)
+                                           teacher_logits=teacher_logits, kd=kd,
+                                           type_ce_group_requests=group_context.get('type_ce_group_requests'),
+                                           onset_pos_weight=group_context.get('onset_pos_weight'),
+                                           kd_group_requests=group_context.get('kd_group_requests'))
                     (loss*weight).backward()
                     total += loss.detach()*weight
                     summed, counted = field_ce_sums(logits, seq)
