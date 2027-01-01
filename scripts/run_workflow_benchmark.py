@@ -819,6 +819,9 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
     import inspect
     import torch
     options = dict(decode_options or {})
+    # kind_bias is a ContinuousDecoder-only option; never forward it to the
+    # generic generate_batch closure (legacy/grouped and preset_shaped's first pass).
+    kind_bias = options.pop('kind_bias', None)
     if onset_fusion:
         options['onset_fusion'] = dict(weight=float(onset_fusion))
 
@@ -855,7 +858,10 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
         return out
     generator.row_generators = row_generators
     if options.get('fast', True):
-        generator.continuous = dict({k: v for k, v in options.items() if k != 'fast'},
+        continuous = {k: v for k, v in options.items() if k != 'fast'}
+        if kind_bias is not None:
+            continuous['kind_bias'] = kind_bias
+        generator.continuous = dict(continuous,
                                     temperature=None if temperature is None else float(temperature), top_p=top_p,
                                     field_temperature=field_temperature, guidance=guidance, stats=stats,
                                     on_step=on_step)
@@ -2368,6 +2374,8 @@ def run_main():
         p.error('--no-score, --resume and --scheduler need model drafts (--checkpoint or --local-smoke)')
     if a.scheduler == 'continuous' and a.reference_decode:
         p.error('--scheduler continuous is built on the fast decoder; drop --reference-decode')
+    if a.kind_bias is not None and a.scheduler != 'continuous':
+        p.error('--kind-bias needs --scheduler continuous')
     if a.consensus_votes is not None and not (a.consensus and 1 <= a.consensus_votes <= a.consensus):
         p.error('--consensus-votes needs --consensus N and 1 <= votes <= N')
     if a.field_temperature is not None and (set(a.field_temperature) - set(FIELD_TEMPERATURE_KEYS)
