@@ -57,6 +57,10 @@ def tape_records(root, tape):
 def rebuild(original, records, *, mode_weights=None, charts=()):
     train = [i for i, row in enumerate(records) if row['split'] == 'train']
     from beatfcn.train.counterfactual_exposure import phrase_key_map
+    if mode_weights is None:
+        # Reproducing the recorded exposure must replay its recorded mode
+        # weights (current production exposures always record them).
+        mode_weights = original.get('mode_weights')
     kwargs = dict(steps=len(original['steps']), seed=original['seed'], mix=original['treatment_mix'],
                   dropout=original['condition_dropout'], pool_identity=original['pool_identity'],
                   song_of={i: records[i]['audio_sha256'] for i in train}, song_chunk=original['song_chunk'],
@@ -83,7 +87,13 @@ def apply(plan, *, root=ROOT, mode_weights=None, history_context=None, records=N
     pool = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if pool != original['pool_identity']:
         raise ValueError('Tape records differ from the exposure pool identity')
-    if rebuild(original, records, charts=charts) != original:
+    rebuilt = rebuild(original, records, charts=charts)
+    # Legacy exposures predate the unconditional_native key; build_exposure
+    # always writes it (False for those old rows), so compare with the default
+    # filled in rather than rejecting a replayable legacy exposure.
+    expected = (original if 'unconditional_native' in original
+                else dict(original, unconditional_native=False))
+    if rebuilt != expected:
         raise ValueError('The original exposure does not reproduce from its recorded settings')
     plan = json.loads(json.dumps(plan))
     exposure = None
