@@ -289,6 +289,82 @@ def weighted_mean(entries):
     return sum(value*weight for value, weight in entries)/total if total else None
 
 
+def graph_signature_plan(exposure, panel, microbatch, exposure_stride, sequence_buckets,
+                         grouped_max_tokens):
+    """Map every (batch_rows, sequence_length) the loader will produce to a source."""
+    buckets = list(sequence_buckets or ())
+
+    def seq_length(raw):
+        if buckets:
+            return next((value for value in buckets if value >= raw), None)
+        return ((raw + 127)//128)*128
+
+    def step_length(update):
+        return seq_length(max(panel.records[i]['tokens'] for i in update['indices']))
+
+    needed = {}
+    if microbatch <= 4:
+        for index, update in enumerate(exposure['steps']):
+            for offset in range(0, 4, microbatch):
+                ids = update['indices'][offset:offset+microbatch]
+                if not ids:
+                    continue
+                length = seq_length(max(panel.records[i]['tokens'] for i in ids))
+                if length is not None:
+                    needed.setdefault((len(ids), length), ('step', index))
+    else:
+        for start in range(0, len(exposure['steps']), exposure_stride):
+            group = exposure['steps'][start:start+exposure_stride]
+            if len(group) != exposure_stride:
+                continue
+            lengths = [step_length(update) for update in group]
+            if any(length is None for length in lengths):
+                continue
+            if grouped_max_tokens and max(lengths) > grouped_max_tokens:
+                for step_index, length in zip(range(start, start+exposure_stride), lengths):
+                    needed.setdefault((4, length), ('step', step_index))
+            else:
+                merged = ((max(lengths) + 127)//128)*128
+                needed.setdefault((4*exposure_stride, merged), ('group', start))
+    return needed
+
+
+def precapture_graph(graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                     prepare_step, to_device, onset_settings):
+    """Capture every microbatch/grouped signature the training loop can need."""
+    needed = graph_signature_plan(exposure, panel, microbatch, exposure_stride,
+                                  plan.get('sequence_buckets'), plan.get('grouped_max_tokens'))
+    descriptors = sorted(set(needed.values()), key=lambda item: (item[0], item[1]))
+    captured = set()
+    for kind, index in descriptors:
+        if kind == 'step':
+            prepared = prepare_step(exposure['steps'][index])
+        else:
+            base_batches = []
+            for step in exposure['steps'][index:index+exposure_stride]:
+                base_batches.extend(prepare_step(step))
+            rows = []
+            for ids, cpu_inputs, cpu_sequence in base_batches:
+                for row in range(len(ids)):
+                    rows.append({section: {key: value[row].numpy() for key, value in tensors.items()}
+                                 for section, tensors in [('inputs', cpu_inputs),
+                                                          ('sequence', cpu_sequence)]})
+            inputs, sequence = collate(rows)
+            ids = [i for batch in base_batches for i in batch[0]]
+            prepared = [(ids, inputs, sequence)]
+        group_type_requests = None
+        if microbatch < 4:
+            group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+        if group_type_requests is not None:
+            graph_step.set_type_group(group_type_requests)
+        for ids, cpu_inputs, cpu_sequence in prepared:
+            inp, sequence = to_device(cpu_inputs, cpu_sequence)
+            captured.add(int(sequence['targets'].shape[1]))
+            graph_step.capture(inp, sequence)
+            del inp, sequence
+    return sorted(captured)
+
+
 def run(plan_path, resume=False, yield_after=None):
     plan = json.loads(plan_path.read_text())
     continuation_modes = [key for key in ('resume_checkpoint', 'initialize_from', 'stage_from')
@@ -948,32 +1024,14 @@ def run(plan_path, resume=False, yield_after=None):
             # This keeps cudaHostAlloc/pin_memory out of capture, and removes
             # warmup/capture stalls from the measured training window.
             capture_tick = time.monotonic()
-            chosen = {}
-            for update_index, update in enumerate(exposure['steps']):
-                tokens = max(panel.records[i]['tokens'] for i in update['indices'])
-                bucket = next((value for value in plan['sequence_buckets'] if value >= tokens), None)
-                if bucket is None or bucket in chosen:
-                    continue
-                chosen[bucket] = (update_index, update)
-                if len(chosen) == len(plan['sequence_buckets']):
-                    break
             graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
-            for bucket in sorted(chosen):
-                update_index, update = chosen[bucket]
-                prepared = prepare_step(update)
-                group_type_requests = None
-                if microbatch < 4:
-                    group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
-                if group_type_requests is not None:
-                    graph_step.set_type_group(group_type_requests)
-                for ids, cpu_inputs, cpu_sequence in prepared:
-                    inp, sequence = to_device(cpu_inputs, cpu_sequence)
-                    graph_step.capture(inp, sequence)
-                    del inp, sequence
+            captured_buckets = precapture_graph(
+                graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                prepare_step, to_device, onset_settings)
             optimizer.zero_grad(set_to_none=False)
             sync(device)
             report['graph_precapture_s'] = time.monotonic()-capture_tick
-            report['graph_precapture_buckets'] = sorted(chosen)
+            report['graph_precapture_buckets'] = captured_buckets
             report['cuda_graph'] = graph_step.summary()
         if device == 'cuda':
             threading.Thread(target=gpu_sampler, daemon=True).start()
