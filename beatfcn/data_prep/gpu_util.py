@@ -42,9 +42,19 @@ def _rocm_smi_usage():
     return float(match.group(1)), None
 
 
-def read_gpu_usage():
+def _amd_gpu_usage():
+    """AMD-only sampling (sysfs first, then rocm-smi); never probes nvidia-smi."""
+    sample = _amd_sysfs_usage()
+    if sample is not None:
+        return sample
+    if shutil.which('rocm-smi'):
+        return _rocm_smi_usage()
+    return None
+
+
+def read_gpu_usage(*, amd_only=False):
     """Return (utilisation_percent, vram_used_mib_or_None), or None if unavailable."""
-    if shutil.which('nvidia-smi'):
+    if not amd_only and shutil.which('nvidia-smi'):
         try:
             out = subprocess.run(
                 ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
@@ -54,12 +64,7 @@ def read_gpu_usage():
             return float(util), int(float(mem))
         except (OSError, subprocess.SubprocessError, IndexError, ValueError):
             pass
-    sample = _amd_sysfs_usage()
-    if sample is not None:
-        return sample
-    if shutil.which('rocm-smi'):
-        return _rocm_smi_usage()
-    return None
+    return _amd_gpu_usage()
 
 
 class GpuUtil:
@@ -96,22 +101,20 @@ class GpuUtil:
             try:
                 v = float(line.strip().split(',')[0])
             except (ValueError, IndexError):
-                if not saw_sample:
-                    try:
-                        self._proc.terminate()
-                    except OSError:
-                        pass
-                    break
+                # nvidia-smi may emit a blank/header/error line before (or
+                # instead of) valid samples; skip it rather than discarding the
+                # rest of the stream.
                 continue
             saw_sample = True
             with self._lock:
                 self._vals.append(v)
-        if not self._stop.is_set():
+        # Only fall back to AMD when the NVIDIA stream produced no valid sample.
+        if not saw_sample and not self._stop.is_set():
             self._start_amd_poll()
 
     def _poll_amd(self):
         while not self._stop.is_set():
-            sample = read_gpu_usage()
+            sample = read_gpu_usage(amd_only=True)
             if sample is not None:
                 with self._lock:
                     self._vals.append(float(sample[0]))
