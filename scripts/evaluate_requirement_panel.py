@@ -39,7 +39,8 @@ def worker(args):
     if file_sha(args.protocol)!=args.protocol_sha:raise ValueError('Protocol SHA changed')
     saved=torch.load(args.checkpoint,map_location='cpu',weights_only=False,mmap=True)
     config=FullEventConfig(**plan['config'])
-    if saved['config']!=asdict(config) or saved['plan_sha256']!=file_sha(args.plan):
+    from beatfcn.train.checkpoint_resume import config_matches
+    if not config_matches(saved.get('config'),asdict(config)) or saved['plan_sha256']!=file_sha(args.plan):
         raise ValueError('Checkpoint/config/training-plan identity mismatch')
     if saved['updates']%plan['accum_steps']:raise ValueError('Checkpoint is not an optimizer boundary')
     for key in ('beatfcn/model/full_event_model.py','beatfcn/model/full_event_generate.py'):

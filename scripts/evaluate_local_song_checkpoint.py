@@ -120,7 +120,8 @@ def main(argv=None):
         raise ValueError('Checkpoint was not produced by the exact --plan file')
     validate_checkpoint_halo(plan, saved)
     config = FullEventConfig(**plan['config'])
-    if saved.get('config') != asdict(config):
+    from beatfcn.train.checkpoint_resume import config_matches
+    if not config_matches(saved.get('config'), asdict(config)):
         raise ValueError('Checkpoint model config disagrees with plan')
     vocab = make_vocabulary(plan.get('vocabulary'))
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches

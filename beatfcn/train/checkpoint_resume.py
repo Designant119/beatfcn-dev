@@ -39,8 +39,25 @@ _STAGE_COUNTERFACTUAL_FIELDS = (
 )
 
 
+def normalized_config(config):
+    """Full config dict with later-added defaults filled in (old checkpoints lack them)."""
+    return asdict(FullEventConfig(**(config or {})))
+
+
+def config_matches(saved_config, plan_config):
+    """Compare normalized configs; an unloadable saved config is simply a mismatch."""
+    plan = normalized_config(plan_config)
+    try:
+        saved = normalized_config(saved_config)
+    except (TypeError, ValueError):
+        return False
+    return saved == plan
+
+
 def _scientific(plan, field):
     value = plan.get(field)
+    if field == 'config':
+        return normalized_config(value)
     if field == 'vocabulary':
         from beatfcn.train.exposure_loader import make_vocabulary
         return asdict(make_vocabulary(value or None))
@@ -55,7 +72,7 @@ def _scientific(plan, field):
 
 def _stage_value(plan, field):
     if field == 'config':
-        return asdict(FullEventConfig(**(plan.get('config') or {})))
+        return normalized_config(plan.get('config'))
     if field == 'ema':
         ema = plan.get('ema')
         return None if not ema else float(ema.get('decay', .999))
@@ -120,7 +137,7 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     if not evolved:
         if saved.get('plan_sha256') != plan_sha:
             raise ValueError('Checkpoint was not produced by the exact --plan file')
-        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+        if not config_matches(saved.get('config'), plan.get('config')):
             raise ValueError('Checkpoint model config disagrees with the plan')
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
         raise ValueError('Checkpoint vocabulary disagrees with the plan')
@@ -155,7 +172,7 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
     for field in SCIENTIFIC_FIELDS:
         if _scientific(plan, field) != _scientific(parent, field):
             raise ValueError('Resume changes scientific field: '+field)
-    if saved['config'] != asdict(FullEventConfig(**plan['config'])):
+    if not config_matches(saved.get('config'), plan.get('config')):
         raise ValueError('Checkpoint model configuration mismatch')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
@@ -164,14 +181,17 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
     if plan.get('physical_microbatch_requests', 4) not in (1, 2, 3, 4, 8, 16):
         raise ValueError('Unsupported physical microbatch')
+    progress = saved.get('progress')
+    if not isinstance(progress, dict):
+        raise ValueError('Resume checkpoint lacks progress state')
     step = saved['updates']
     accum = int(plan.get('accum_steps', 1))
     if (not isinstance(step, int) or step < 0 or step % accum
             or step >= plan['steps'] or source.get('updates', step) != step
-            or saved['progress']['updates'] != step
-            or saved['progress']['optimizer_updates'] != step//accum):
+            or progress.get('updates') != step
+            or progress.get('optimizer_updates') != step//accum):
         raise ValueError('Resume requires an exact complete optimizer boundary')
-    if int(saved['progress'].get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
+    if int(progress.get('halo_us', 4_000_000)) != int(_scientific(plan, 'halo_us')):
         raise ValueError('Resume checkpoint halo_us disagrees with the plan')
     if not saved.get('optimizer') or 'cpu_rng' not in saved:
         raise ValueError('Resume requires optimizer and RNG state, not weights only')
@@ -217,7 +237,7 @@ def validate_stage(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Stage source must be a full checkpoint with model weights')
     if saved.get('plan_sha256') != parent_sha:
         raise ValueError('Stage checkpoint does not belong to the parent plan')
-    if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
+    if not config_matches(saved.get('config'), plan.get('config')):
         raise ValueError('Stage checkpoint model configuration mismatch')
     from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
     if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):

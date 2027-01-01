@@ -42,6 +42,19 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'halo_us disagrees'):
             validate_checkpoint_plan(saved, plan, 'plan-sha')
 
+    def test_legacy_config_missing_later_defaults_matches_in_all_binders(self):
+        saved, plan = self.fixture()
+        for key in ('beat_features', 'onset_head', 'timed_intensity'):
+            saved['config'].pop(key, None)
+        validate_checkpoint_plan(saved, plan, 'plan-sha')
+        from scripts.run_workflow_benchmark import validate_checkpoint_plan as workflow_bind
+        from scripts.export_final_model import validate_plan_binding
+        workflow_bind(saved, plan, 'plan-sha')
+        validate_plan_binding(saved, plan, 'plan-sha')
+        saved['config']['dropout'] = .5
+        with self.assertRaisesRegex(ValueError, 'config disagrees'):
+            validate_checkpoint_plan(saved, plan, 'plan-sha')
+
     def test_evolve_checkpoint_checks_only_vocabulary(self):
         plan = dict(id='p', config={}, vocabulary={}, halo_us=0)
         saved = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
