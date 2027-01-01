@@ -67,29 +67,47 @@ class GpuUtil:
         self._vals, self._lock = [], threading.Lock()
         self._proc = None
         self._stop = threading.Event()
+        self._period_s = max(period_ms / 1000.0, 0.05)
+        self._amd_started = False
         if shutil.which('nvidia-smi'):
             try:
                 self._proc = subprocess.Popen(
                     ['nvidia-smi', '--query-gpu=utilization.gpu',
                      '--format=csv,noheader,nounits', f'-lms={period_ms}'],
-                    stdout=subprocess.PIPE, text=True)
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             except OSError:
                 self._proc = None
             if self._proc is not None:
                 threading.Thread(target=self._read, daemon=True).start()
                 return
-        self._period_s = max(period_ms / 1000.0, 0.05)
+        self._start_amd_poll()
+
+    def _start_amd_poll(self):
+        with self._lock:
+            if self._amd_started:
+                return
+            self._amd_started = True
         if glob.glob('/sys/class/drm/card[0-9]*/device/gpu_busy_percent') or shutil.which('rocm-smi'):
             threading.Thread(target=self._poll_amd, daemon=True).start()
 
     def _read(self):
+        saw_sample = False
         for line in self._proc.stdout:
             try:
                 v = float(line.strip().split(',')[0])
-            except ValueError:
+            except (ValueError, IndexError):
+                if not saw_sample:
+                    try:
+                        self._proc.terminate()
+                    except OSError:
+                        pass
+                    break
                 continue
+            saw_sample = True
             with self._lock:
                 self._vals.append(v)
+        if not self._stop.is_set():
+            self._start_amd_poll()
 
     def _poll_amd(self):
         while not self._stop.is_set():
