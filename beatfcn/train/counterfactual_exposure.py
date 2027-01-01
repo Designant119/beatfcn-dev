@@ -166,7 +166,7 @@ def phrase_condition_key(row, chart=None, *, legacy_stale=False):
     request = row.get('request') or {}
     chart_mode = chart.get('phrase_mode') if chart is not None else None
     chart_bounds = chart.get('phrase_bounds') if chart is not None else None
-    if chart is not None and chart_mode == 'none':
+    if chart is not None and chart_mode == 'none' and not legacy_stale:
         return None
     duration = int(request.get('duration_us')
                    or (chart.get('duration_us') if chart is not None else 0) or 0)
@@ -175,7 +175,11 @@ def phrase_condition_key(row, chart=None, *, legacy_stale=False):
     if has_row_phrase and not legacy_stale and chart is not None:
         start, end = int(row['phrase_start_us']), int(row['phrase_end_us'])
         has_chart_edges = bool(chart_bounds) or chart_mode == 'mert'
-        if not has_chart_edges and duration > 0 and start <= 0 and end >= duration:
+        if has_chart_edges and chart_bounds is None:
+            # MERT phrase mode without explicit chart edges: keep the valid
+            # inline phrase fields instead of discarding them.
+            pass
+        elif not has_chart_edges and duration > 0 and start <= 0 and end >= duration:
             # Old fixed-window A tape: whole-song pseudo-phrase on every window.
             use_row_phrase = False
         elif has_chart_edges and duration > 0:
