@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 import glob
+import os
 import re
 import shutil
 import subprocess
@@ -11,10 +12,39 @@ import threading
 from pathlib import Path
 
 
+def _visible_tokens(name):
+    """Env var unset -> None; empty/invalid whitespace -> []; else first-class tokens."""
+    if name not in os.environ:
+        return None
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return []
+    return [token.strip() for token in raw.split(',') if token.strip()]
+
+
+def _nvidia_selection():
+    """(kind, value): default/all, no-visible, physical index, or explicit id."""
+    tokens = _visible_tokens('CUDA_VISIBLE_DEVICES')
+    if tokens is None:
+        return 'default', None
+    if not tokens:
+        return 'none', None
+    token = tokens[0]
+    return ('index', int(token)) if token.isdigit() else ('id', token)
+
+
 def _amd_sysfs_usage():
     """Read AMD GPU busy % and used VRAM (MiB) from amdgpu sysfs."""
     paths = glob.glob('/sys/class/drm/card[0-9]*/device/gpu_busy_percent')
     paths.sort(key=lambda p: int(re.search(r'card(\d+)', p).group(1)))
+    tokens = _visible_tokens('ROCR_VISIBLE_DEVICES')
+    if tokens is not None:
+        if not tokens or not tokens[0].isdigit():
+            return None
+        index = int(tokens[0])
+        if not 0 <= index < len(paths):
+            return None
+        paths = [paths[index]]
     for busy_path in paths:
         try:
             util = float(Path(busy_path).read_text().strip())
@@ -36,10 +66,18 @@ def _rocm_smi_usage():
                              timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.search(r'GPU\[\d+\]\s*:\s*GPU use \(%\)\s*:\s*([0-9.]+)', out)
-    if not match:
+    matches = re.findall(r'GPU\[(\d+)\]\s*:\s*GPU use \(%\)\s*:\s*([0-9.]+)', out)
+    if not matches:
         return None
-    return float(match.group(1)), None
+    tokens = _visible_tokens('ROCR_VISIBLE_DEVICES')
+    if tokens is not None:
+        if not tokens or not tokens[0].isdigit():
+            return None
+        match = next((item for item in matches if int(item[0]) == int(tokens[0])), None)
+        if match is None:
+            return None
+        return float(match[1]), None
+    return float(matches[0][1]), None
 
 
 def _amd_gpu_usage():
@@ -55,15 +93,23 @@ def _amd_gpu_usage():
 def read_gpu_usage(*, amd_only=False):
     """Return (utilisation_percent, vram_used_mib_or_None), or None if unavailable."""
     if not amd_only and shutil.which('nvidia-smi'):
-        try:
-            out = subprocess.run(
-                ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
-                 '--format=csv,noheader,nounits'],
-                capture_output=True, text=True, timeout=5).stdout.strip()
-            util, mem = out.splitlines()[0].split(',')[:2]
-            return float(util), int(float(mem))
-        except (OSError, subprocess.SubprocessError, IndexError, ValueError):
-            pass
+        kind, value = _nvidia_selection()
+        if kind != 'none':
+            try:
+                command = ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
+                           '--format=csv,noheader,nounits']
+                if kind == 'id':
+                    command += ['-i', value]
+                out = subprocess.run(command, capture_output=True, text=True,
+                                     timeout=5).stdout.strip()
+                lines = out.splitlines()
+                if kind == 'index':
+                    lines = [lines[value]] if 0 <= value < len(lines) else []
+                if lines:
+                    util, mem = lines[0].split(',')[:2]
+                    return float(util), int(float(mem))
+            except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+                pass
     return _amd_gpu_usage()
 
 
@@ -75,16 +121,20 @@ class GpuUtil:
         self._period_s = max(period_ms / 1000.0, 0.05)
         self._amd_started = False
         if shutil.which('nvidia-smi'):
-            try:
-                self._proc = subprocess.Popen(
-                    ['nvidia-smi', '--query-gpu=utilization.gpu',
-                     '--format=csv,noheader,nounits', f'-lms={period_ms}'],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            except OSError:
-                self._proc = None
-            if self._proc is not None:
-                threading.Thread(target=self._read, daemon=True).start()
-                return
+            kind, value = _nvidia_selection()
+            if kind != 'none':
+                command = ['nvidia-smi', '--query-gpu=utilization.gpu',
+                           '--format=csv,noheader,nounits', f'-lms={period_ms}']
+                if kind in ('index', 'id'):
+                    command += ['-i', str(value)]
+                try:
+                    self._proc = subprocess.Popen(
+                        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                except OSError:
+                    self._proc = None
+                if self._proc is not None:
+                    threading.Thread(target=self._read, daemon=True).start()
+                    return
         self._start_amd_poll()
 
     def _start_amd_poll(self):
@@ -92,6 +142,8 @@ class GpuUtil:
             if self._amd_started:
                 return
             self._amd_started = True
+        if _visible_tokens('ROCR_VISIBLE_DEVICES') == []:
+            return
         if glob.glob('/sys/class/drm/card[0-9]*/device/gpu_busy_percent') or shutil.which('rocm-smi'):
             threading.Thread(target=self._poll_amd, daemon=True).start()
 
