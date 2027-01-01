@@ -335,6 +335,8 @@ class DraftSongTests(unittest.TestCase):
     def test_exported_spec_halo_override_drafts_with_base_plan_and_rejects_modified_plan(self):
         import sys
         from scripts import export_final_model
+        from beatfcn.model import features as FE
+        saved_core, saved_halo = FE.CORE_US, FE.HALO_US
 
         def run_case(directory, effective_halo):
             directory = Path(directory)
@@ -386,9 +388,13 @@ class DraftSongTests(unittest.TestCase):
                           '--temperature', '1.0', '--features-dir', feat],
                          extractor=FakeMert())
 
-        for effective_halo in (2_000_000, 4_000_000):
-            with tempfile.TemporaryDirectory() as directory:
-                run_case(directory, effective_halo)
+        try:
+            for effective_halo in (2_000_000, 4_000_000):
+                with tempfile.TemporaryDirectory() as directory:
+                    run_case(directory, effective_halo)
+        finally:
+            FE.set_core_us(saved_core)
+            FE.set_halo_us(saved_halo)
 
 
 class TableTests(unittest.TestCase):

@@ -224,40 +224,46 @@ class RealDatasetGraphPrecaptureTests(unittest.TestCase):
         from beatfcn.train.counterfactual_exposure import build_exposure
         from beatfcn.train.exposure_loader import CounterfactualExposureDataset
         from tests.test_loader_pipeline import make_panel
-        with tempfile.TemporaryDirectory() as folder:
-            panel = make_panel(Path(folder))
-            train = list(range(len(panel.records)))
-            mix = [dict(name='native', multiplier=None, probability=.5),
-                   dict(name='x2.0', multiplier=2.0, probability=.5)]
-            exposure = build_exposure(train, steps=20, seed=3, mix=mix,
-                                      unconditional_native=False)
-            buckets = [128, 256, 512, 1024]
-            dataset = CounterfactualExposureDataset(
-                panel, exposure, microbatch=4, sequence_buckets=buckets)
-            with patch.object(panel.features, 'window', side_effect=panel.features.window) as window:
-                scanner = _GraphSignatureScanner(dataset)
-                order, representatives, _ = scanner.collect(64)
-                self.assertEqual(window.call_count, 0)
-                # graph_signature_plan also only scans lightweight metadata.
-                graph_signature_plan(exposure, panel, 4, 1, buckets, None,
-                                     dataset=dataset)
-                self.assertEqual(window.call_count, 0)
-                graph = FakeGraphStep()
-                buckets_captured = precapture_graph(
-                    graph, exposure, panel, dict(sequence_buckets=buckets), 4, 1,
-                    None, lambda inputs, sequence: (inputs, sequence), None,
-                    dataset=dataset)
-            # One representative item per signature; each item loads at most
-            # one window per request (4), never every exposure step.
-            self.assertLessEqual(window.call_count, len(order)*4)
-            self.assertLess(window.call_count, len(dataset))
-            self.assertEqual(len(graph.captured), len(order))
-            self.assertTrue(buckets_captured)
-            actual = set()
-            for index in range(len(dataset)):
-                for _, inputs, sequence in dataset[index]['batches']:
-                    actual.add(_graph_batch_signature(inputs, sequence))
-            self.assertEqual(actual, set(graph.signatures))
+        from beatfcn.model import features as FE
+        saved_core, saved_halo = FE.CORE_US, FE.HALO_US
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                panel = make_panel(Path(folder))
+                train = list(range(len(panel.records)))
+                mix = [dict(name='native', multiplier=None, probability=.5),
+                       dict(name='x2.0', multiplier=2.0, probability=.5)]
+                exposure = build_exposure(train, steps=20, seed=3, mix=mix,
+                                          unconditional_native=False)
+                buckets = [128, 256, 512, 1024]
+                dataset = CounterfactualExposureDataset(
+                    panel, exposure, microbatch=4, sequence_buckets=buckets)
+                with patch.object(panel.features, 'window', side_effect=panel.features.window) as window:
+                    scanner = _GraphSignatureScanner(dataset)
+                    order, representatives, _ = scanner.collect(64)
+                    self.assertEqual(window.call_count, 0)
+                    # graph_signature_plan also only scans lightweight metadata.
+                    graph_signature_plan(exposure, panel, 4, 1, buckets, None,
+                                         dataset=dataset)
+                    self.assertEqual(window.call_count, 0)
+                    graph = FakeGraphStep()
+                    buckets_captured = precapture_graph(
+                        graph, exposure, panel, dict(sequence_buckets=buckets), 4, 1,
+                        None, lambda inputs, sequence: (inputs, sequence), None,
+                        dataset=dataset)
+                # One representative item per signature; each item loads at most
+                # one window per request (4), never every exposure step.
+                self.assertLessEqual(window.call_count, len(order)*4)
+                self.assertLess(window.call_count, len(dataset))
+                self.assertEqual(len(graph.captured), len(order))
+                self.assertTrue(buckets_captured)
+                actual = set()
+                for index in range(len(dataset)):
+                    for _, inputs, sequence in dataset[index]['batches']:
+                        actual.add(_graph_batch_signature(inputs, sequence))
+                self.assertEqual(actual, set(graph.signatures))
+        finally:
+            FE.set_core_us(saved_core)
+            FE.set_halo_us(saved_halo)
 
     def test_signature_limit_warns_and_falls_back_to_eager(self):
         from beatfcn.train.counterfactual_exposure import build_exposure
