@@ -218,6 +218,71 @@ class ValidationEnrichmentTests(unittest.TestCase):
         self.assertIn('onset_targets', sequence)
         self.assertIn('onset_valid', sequence)
 
+    def test_enrichment_draws_with_phrase_condition_key_and_fixed_draw_zero(self):
+        from beatfcn.train.counterfactual_exposure import phrase_key_map
+        from beatfcn.train.heldout_evaluation import validation_enrichment
+
+        arrays = dict(
+            onset_us=np.array([1_000_000, 9_000_000, 17_000_000], np.int64),
+            end_us=np.array([1_000_000, 9_000_000, 17_000_000], np.int64),
+            kind=np.zeros(3, np.int64), lane=np.full(3, -1, np.int64))
+        charts = [
+            dict(chart_id='phira:a', audio_sha256='a' * 64, mode='phira', split='val',
+                 canonical_sha256='canon-a', phrase_bounds=[16_000_000]),
+            dict(chart_id='phira:b', audio_sha256='a' * 64, mode='phira', split='val',
+                 canonical_sha256='canon-b'),
+        ]
+        records = []
+        for start in (0, 8_000_000, 16_000_000):
+            records.append(dict(
+                split='val', chart_index=0, chart_id='phira:a',
+                audio_sha256='a' * 64, mode='phira',
+                controls=np.zeros((7, 6), np.float32),
+                request=dict(mode='phira', start_us=start, end_us=start + 8_000_000,
+                             duration_us=32_000_000, known_carry=[], copy_times=[])))
+        records.append(dict(records[0], chart_index=1, chart_id='phira:b'))
+
+        class Panel:
+            pass
+        panel = Panel()
+        panel.charts, panel.records = charts, records
+        panel._arrays = lambda chart_index: (None, arrays)
+
+        keys = phrase_key_map(panel.records[:3], range(3), panel.charts)
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
+        plan = dict(config={}, seed=7, history_context=dict(p=.5),
+                    alternative_context=dict(p=.5))
+        enrich = validation_enrichment(panel, plan)
+        history_calls, alternative_calls = [], []
+        import beatfcn.train.history_context as hc
+        import beatfcn.train.alternative_context as ac
+        real_history = hc.draw_history
+        real_alternative = ac.draw_alternative
+
+        def spy_history(settings, seed, request, key):
+            history_calls.append((seed, request, key))
+            return real_history(settings, seed, request, key)
+
+        def spy_alternative(settings, seed, request, key):
+            alternative_calls.append((seed, request, key))
+            return real_alternative(settings, seed, request, key)
+
+        inputs = {'mel_times': torch.arange(40) * .01,
+                  'mel_valid': torch.ones(40, dtype=torch.bool)}
+        with patch.object(hc, 'draw_history', spy_history), \
+             patch.object(ac, 'draw_alternative', spy_alternative):
+            for index in (0, 1):
+                enrich(index, records[index], dict(inputs))
+        self.assertEqual([call[1] for call in history_calls], [keys[0], keys[0]])
+        self.assertEqual([call[2] for call in history_calls], [0, 0])
+        self.assertEqual([call[1] for call in alternative_calls], [keys[0], keys[0]])
+        self.assertEqual([call[2] for call in alternative_calls], [0, 0])
+        self.assertEqual([call[0] for call in history_calls], [7, 7])
+        with patch.object(hc, 'draw_history', spy_history):
+            enrich(2, records[2], dict(inputs))
+        self.assertEqual(history_calls[-1][1], keys[2])
+
 
 class HeldoutEvaluationTests(unittest.TestCase):
     def test_official_evaluator_reports_raw_and_ema_without_touching_weights(self):
