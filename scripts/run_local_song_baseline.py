@@ -18,6 +18,7 @@ import torch
 
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
 from beatfcn.model.full_event_codec import FIELDS
+from beatfcn.data_prep.gpu_util import read_gpu_usage
 from beatfcn.model.local_song_rollout import generate_complete_songs
 from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
@@ -463,14 +464,12 @@ def run(plan_path, resume=False, yield_after=None):
     gpu_stop = threading.Event()
 
     def gpu_sampler():
-        import subprocess as sp
         while not gpu_stop.is_set():
             try:
-                out = sp.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
-                              '--format=csv,noheader,nounits'], capture_output=True, text=True,
-                             timeout=5).stdout.strip()
-                util, mem = [int(float(x)) for x in out.splitlines()[0].split(',')]
-                gpu_samples.append((time.monotonic(), util, mem))
+                sample = read_gpu_usage()
+                if sample is not None:
+                    util, mem = sample
+                    gpu_samples.append((time.monotonic(), util, mem))
             except Exception:
                 pass
             gpu_stop.wait(2.0)
@@ -731,10 +730,13 @@ def run(plan_path, resume=False, yield_after=None):
         if graph_step is not None:
             report['cuda_graph'] = graph_step.summary()
         if gpu_samples:
-            utils=[u for _,u,_ in gpu_samples]
-            report['gpu_util_mean_percent']=round(sum(utils)/len(utils),2)
-            report['gpu_util_max_percent']=max(utils)
-            report['gpu_memory_max_mib']=max(m for _,_,m in gpu_samples)
+            utils = [u for _, u, _ in gpu_samples if u is not None]
+            mems = [m for _, _, m in gpu_samples if m is not None]
+            if utils:
+                report['gpu_util_mean_percent'] = round(sum(utils)/len(utils), 2)
+                report['gpu_util_max_percent'] = max(utils)
+            if mems:
+                report['gpu_memory_max_mib'] = max(mems)
         report.update(phase=phase, attempt_wall_s=time.monotonic()-started, memory=memory(device),
                       observed_at_unix=time.time())
         write_json(output, report)

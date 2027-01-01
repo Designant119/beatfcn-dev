@@ -1,22 +1,86 @@
-"""GPU utilisation sampler (nvidia-smi utilization.gpu, the figure Modal's dashboard shows).
+"""GPU utilisation sampler (NVIDIA nvidia-smi, AMD amdgpu sysfs/rocm-smi).
 
   mon = GpuUtil(); ...; mon.take()  -> {'util_mean': 87.3, 'util_p10': 60.0, 'samples': 120} since last take
 """
 from __future__ import annotations
+import glob
+import re
+import shutil
 import subprocess
 import threading
+from pathlib import Path
+
+
+def _amd_sysfs_usage():
+    """Read AMD GPU busy % and used VRAM (MiB) from amdgpu sysfs."""
+    paths = glob.glob('/sys/class/drm/card[0-9]*/device/gpu_busy_percent')
+    paths.sort(key=lambda p: int(re.search(r'card(\d+)', p).group(1)))
+    for busy_path in paths:
+        try:
+            util = float(Path(busy_path).read_text().strip())
+        except (OSError, ValueError):
+            continue
+        mem_mib = None
+        try:
+            used = int((Path(busy_path).parent / 'mem_info_vram_used').read_text().strip())
+            mem_mib = int(round(used / (1024 * 1024)))
+        except (OSError, ValueError):
+            pass
+        return util, mem_mib
+    return None
+
+
+def _rocm_smi_usage():
+    try:
+        out = subprocess.run(['rocm-smi', '--showuse'], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r'GPU\[\d+\]\s*:\s*GPU use \(%\)\s*:\s*([0-9.]+)', out)
+    if not match:
+        return None
+    return float(match.group(1)), None
+
+
+def read_gpu_usage():
+    """Return (utilisation_percent, vram_used_mib_or_None), or None if unavailable."""
+    if shutil.which('nvidia-smi'):
+        try:
+            out = subprocess.run(
+                ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
+                 '--format=csv,noheader,nounits'],
+                capture_output=True, text=True, timeout=5).stdout.strip()
+            util, mem = out.splitlines()[0].split(',')[:2]
+            return float(util), int(float(mem))
+        except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+            pass
+    sample = _amd_sysfs_usage()
+    if sample is not None:
+        return sample
+    if shutil.which('rocm-smi'):
+        return _rocm_smi_usage()
+    return None
 
 
 class GpuUtil:
     def __init__(self, period_ms: int = 500):
         self._vals, self._lock = [], threading.Lock()
-        try:
-            self._proc = subprocess.Popen(['nvidia-smi', '--query-gpu=utilization.gpu', '--format=csv,noheader,nounits',
-                                           f'-lms={period_ms}'], stdout=subprocess.PIPE, text=True)
-        except OSError:
-            self._proc = None
-            return
-        threading.Thread(target=self._read, daemon=True).start()
+        self._proc = None
+        self._stop = threading.Event()
+        if shutil.which('nvidia-smi'):
+            try:
+                self._proc = subprocess.Popen(
+                    ['nvidia-smi', '--query-gpu=utilization.gpu',
+                     '--format=csv,noheader,nounits', f'-lms={period_ms}'],
+                    stdout=subprocess.PIPE, text=True)
+            except OSError:
+                self._proc = None
+            if self._proc is not None:
+                threading.Thread(target=self._read, daemon=True).start()
+                return
+        self._period_s = max(period_ms / 1000.0, 0.05)
+        if glob.glob('/sys/class/drm/card[0-9]*/device/gpu_busy_percent') or shutil.which('rocm-smi'):
+            threading.Thread(target=self._poll_amd, daemon=True).start()
 
     def _read(self):
         for line in self._proc.stdout:
@@ -26,6 +90,14 @@ class GpuUtil:
                 continue
             with self._lock:
                 self._vals.append(v)
+
+    def _poll_amd(self):
+        while not self._stop.is_set():
+            sample = read_gpu_usage()
+            if sample is not None:
+                with self._lock:
+                    self._vals.append(float(sample[0]))
+            self._stop.wait(self._period_s)
 
     def take(self) -> dict:
         with self._lock:
@@ -42,5 +114,6 @@ class GpuUtil:
         return round(sum(vals) / len(vals), 1) if vals else None
 
     def close(self):
+        self._stop.set()
         if self._proc:
             self._proc.terminate()
