@@ -39,9 +39,10 @@ def independent_legality(events, mode, duration_us):
         # mania drafts carry no lane decision to conflict on; placement is downstream's
         # job. Events that do carry a real lane (human events) must be lane-consistent;
         # generated -1 sentinels do not participate in placement conflicts.
-        placed = [e for e in events if e.lane >= 0]
+        placed = [Event(str(i), e.onset_us, e.end_us, e.type, LaneLoc(e.lane))
+                  for i, e in enumerate(events) if e.lane >= 0]
         if placed:
-            issues += [dict(code=code, first=a, second=b) for code, a, b in lane_conflicts(canonical(placed, mode))]
+            issues += [dict(code=code, first=a, second=b) for code, a, b in lane_conflicts(placed)]
     return issues
 
 
