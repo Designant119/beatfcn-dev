@@ -125,14 +125,17 @@ def checkpoint_run(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import file_sha, validate_checkpoint_plan
+    from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo, file_sha,
+                                                 validate_checkpoint_plan)
     from beatfcn.train.periodic_requirements import run_periodic_screen
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
     plan_sha = file_sha(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     try:
-        validate_checkpoint_plan(saved, plan, plan_sha)
+        validate_checkpoint_plan(
+            saved, plan, plan_sha,
+            allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
@@ -145,9 +148,12 @@ def checkpoint_run(args):
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     model.load_state_dict(state, strict=True)
-    updates = saved['updates']//int(plan.get('accum_steps', 1))
+    accum = int(plan.get('accum_steps', 1))
+    updates = (int(saved['updates']) if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
+               else saved['updates']//accum)
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     settings = dict(max_wall_s=args.max_wall_s, teacher_protocol=str(args.teacher_protocol.resolve()),
         teacher_protocol_sha256=file_sha(args.teacher_protocol),
         generation_protocol=str(args.generation_protocol.resolve()),
@@ -183,6 +189,9 @@ def main():
     p.add_argument('--windows', type=int, default=200)
     p.add_argument('--field-temperature', type=json.loads, default=None, help='extra readout with per-field temperatures')
     p.add_argument('--weights', choices=('raw', 'ema'), default='raw', help='checkpoint weights to evaluate')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--charter-timing', choices=('with', 'without'),
                    help="plans with charter_timing: 'without' = cold readout; default = the screen default ('with')")
     p.add_argument('--onset-fusion', type=float, help='extra readout onset_fusion (D3): T=1 + weight*log p_onset on '

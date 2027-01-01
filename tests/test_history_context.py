@@ -108,6 +108,13 @@ def _slots(exposure):
 
 
 class HistoryContextTest(unittest.TestCase):
+    def test_region_events_accepts_mania_lane_sentinel(self):
+        from beatfcn.train.history_context import region_events
+        arrays = dict(onset_us=np.array([0]), end_us=np.array([0]),
+                      kind=np.array([0]), lane=np.array([-1]))
+        events = region_events(arrays, 'mania_4k', (0, 1))
+        self.assertEqual(events[0].location.lane, 0)
+
     def dataset(self, history=True, seed=3, steps=60, **exposure_kw):
         panel = ChartPanel()
         exposure = build_exposure(list(range(len(panel.records))), steps=steps, seed=seed, **exposure_kw)
@@ -212,6 +219,10 @@ class HistoryContextTest(unittest.TestCase):
         plan = dict(config=dict(mel_bins=0))
         self.assertNotIn('history_context', plan_loader_settings(plan))
         self.assertEqual(plan_loader_settings(dict(plan, history_context=dict(p=.5)))['history_context']['p'], .5)
+        # An empty dict means "defaults" (enabled), not falsy/off.
+        self.assertEqual(plan_loader_settings(dict(plan, history_context={}))['history_context'],
+                         normalize_history_context({}))
+        self.assertNotIn('history_context', plan_loader_settings(dict(plan, history_context=False)))
         # build_exposure without mode_weights is unchanged (digest frozen before this feature).
         # Re-frozen for r5: CONTROL_FIELDS lost jack_ratio (8 -> 7 fields), which the plan embeds.
         frozen = build_exposure(list(range(8)), steps=40, seed=5, unconditional_native=False)

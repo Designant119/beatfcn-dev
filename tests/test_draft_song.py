@@ -228,6 +228,20 @@ class DraftSongTests(unittest.TestCase):
         self.assertEqual(sorted((e.onset_us, e.end_us, e.type) for e in chart.events),
                          sorted((e['onset_us']+2_000, e['end_us']+2_000, e['type']) for e in events))
 
+    def test_kind_bias_is_recorded_in_decoding_receipt(self):
+        out = self.out('kind-bias')
+        with end_bias(-3.):
+            r = run_main(['--model', self.model, '--audio', self.audio, '--mode', 'phira',
+                          '--out-dir', out, '--tier', 'medium', '--drag-ratio', '0.15',
+                          '--device', 'cpu'], extractor=FakeMert())
+        expected = ds.kind_bias(SimpleNamespace(mode='phira', drag_ratio=.15, flick_ratio=None))
+        self.assertTrue(expected)
+        self.assertEqual(r['decoding']['kind_bias'],
+                         {key: float(value) for key, value in sorted(expected.items())})
+        self.assertFalse(r['decoding']['matches_product_default'])
+        disk = json.loads((out/'draft-receipt.json').read_text())
+        self.assertEqual(disk['decoding']['kind_bias'], r['decoding']['kind_bias'])
+
     def test_two_step_reuse_skips_extraction_and_refuses_test_features_without_extractor(self):
         feat, mert = self.out('reuse-features'), FakeMert()
         r = run_main(['--extract-only', '--audio', self.audio, '--features-dir', feat, '--out-dir',
@@ -318,6 +332,70 @@ class DraftSongTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):  # strict=True
             ds.load_model(bad, 'cpu')
 
+    def test_exported_spec_halo_override_drafts_with_base_plan_and_rejects_modified_plan(self):
+        import sys
+        from scripts import export_final_model
+        from beatfcn.model import features as FE
+        saved_core, saved_halo = FE.CORE_US, FE.HALO_US
+
+        def run_case(directory, effective_halo):
+            directory = Path(directory)
+            config = tiny_config()
+            torch.manual_seed(1)
+            raw = FullEventModel(config).state_dict()
+            ema = FullEventModel(config).state_dict()
+            plan_path = directory/'plan.json'
+            plan_doc = dict(config=asdict(config), vocabulary={}, halo_us=4_000_000,
+                            request_window=False,
+                            mel_normalization=dict(path=str(self.stats), sha256=sha(self.stats)),
+                            counterfactual_cell_us=100_000, accum_steps=4,
+                            tape='missing-tape.json')
+            plan_path.write_text(json.dumps(plan_doc))
+            plan_sha = sha(plan_path)
+            checkpoint = directory/'step-000001.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', id='t',
+                            config=asdict(config), vocabulary={}, weights='ema',
+                            model=ema, raw=raw, ema=dict(decay=.9, updates=1), updates=1,
+                            init={}, window_mode='legacy', halo_us=effective_halo,
+                            base_plan_sha256=plan_sha, base_plan_halo_us=4_000_000,
+                            halo_range_us=None, song_style=None,
+                            base_plan_halo_range_us=None, base_plan_song_style=None),
+                       checkpoint)
+            final = directory/'final.pt'
+            argv = ['export_final_model', '--checkpoint', str(checkpoint),
+                    '--plan', str(plan_path), '--out', str(final), '--weights', 'ema']
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
+                export_final_model.main()
+            provenance = torch.load(final, map_location='cpu', weights_only=False)['provenance']
+            self.assertEqual(provenance['halo_us'], effective_halo)
+            self.assertEqual(provenance['halo_us_overridden'],
+                             effective_halo != 4_000_000)
+            feat = directory/'features'
+            with end_bias(-2.):
+                result = run_main(['--model', final, '--plan', plan_path,
+                                   '--audio', self.audio, '--mode', 'mania_4k',
+                                   '--out-dir', directory/'out', '--device', 'cpu',
+                                   '--temperature', '1.0', '--features-dir', feat],
+                                  extractor=FakeMert())
+            self.assertTrue(result['complete'])
+            self.assertEqual(result['features']['halo_us'], effective_halo)
+            modified = directory/'modified-plan.json'
+            modified.write_text(json.dumps(dict(plan_doc, halo_us=2_000_000)))
+            with self.assertRaisesRegex(SystemExit, 'exact training plan'):
+                run_main(['--model', final, '--plan', modified,
+                          '--audio', self.audio, '--mode', 'mania_4k',
+                          '--out-dir', directory/'out-modified', '--device', 'cpu',
+                          '--temperature', '1.0', '--features-dir', feat],
+                         extractor=FakeMert())
+
+        try:
+            for effective_halo in (2_000_000, 4_000_000):
+                with tempfile.TemporaryDirectory() as directory:
+                    run_case(directory, effective_halo)
+        finally:
+            FE.set_core_us(saved_core)
+            FE.set_halo_us(saved_halo)
+
 
 class TableTests(unittest.TestCase):
     def test_codec_constants_match_the_database_table(self):
@@ -400,9 +478,26 @@ class EvolveCheckpointLoadTests(unittest.TestCase):
                             ema=dict(decay=.9, updates=3), updates=3, init={}), legacy)
             _, old_identity, _ = ds.load_model(legacy, 'cpu')
             self.assertFalse(old_identity['evolve_metadata'])
-            digest, resolved = ds.reconcile_plan_identity(old_identity, plan, json.loads(plan.read_text()))
+            with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+                ds.reconcile_plan_identity(old_identity, plan, json.loads(plan.read_text()))
+            with self.assertWarnsRegex(RuntimeWarning, 'Legacy evolve checkpoint'):
+                digest, resolved = ds.reconcile_plan_identity(old_identity, plan,
+                    json.loads(plan.read_text()), allow_legacy_plan_window=True)
             self.assertEqual(digest, sha(plan))
             self.assertEqual((resolved['window_mode'], resolved['halo_us']), ('request', 2_000_000))
+            self.assertTrue(resolved['legacy_plan_window_assumed'])
+
+    def test_request_window_truthiness_is_consistent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp)/'plan.json'
+            plan_path.write_text(json.dumps(dict(request_window=1, halo_us=4_000_000)))
+            plan = json.loads(plan_path.read_text())
+            identity = dict(window_mode='request', halo_us=4_000_000, plan_sha256=None)
+            self.assertEqual(ds.validate_plan_identity(identity, plan_path, plan),
+                             sha(plan_path))
+            legacy = dict(window_mode='legacy', halo_us=4_000_000, plan_sha256=None)
+            with self.assertRaisesRegex(SystemExit, 'request_window'):
+                ds.validate_plan_identity(legacy, plan_path, plan)
 
     def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
         config = tiny_config()

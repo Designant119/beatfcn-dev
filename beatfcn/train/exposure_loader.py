@@ -80,8 +80,8 @@ class ExposureDataset(Dataset):
     def __init__(self, panel, exposure, *, microbatch, input_shapes=None,
                  sequence_buckets=None, start_update=0, vocabulary=None,
                  onset=None, mel_bins=0):
-        if microbatch not in (1, 2, 4):
-            raise ValueError('microbatch must be one, two, or four')
+        if microbatch not in (1, 2, 3, 4):
+            raise ValueError('microbatch must be one, two, three, or four')
         self.panel = panel
         self.steps = exposure['steps']
         self.microbatch = int(microbatch)
@@ -96,7 +96,10 @@ class ExposureDataset(Dataset):
         if self.panel.records is None:
             raise ValueError('Panel records are required')
         self.vocab = make_vocabulary(vocabulary)
-        self.onset = dict(onset) if onset else None
+        # {} is the default supervision scope (enabled), while None/False disable
+        # the onset head; never use truthiness here or an empty plan setting
+        # silently drops onset targets from the training loader.
+        self.onset = None if onset is None or onset is False else dict(onset)
         self.mel_bins = int(mel_bins)
 
     def __len__(self):
@@ -614,10 +617,12 @@ def plan_loader_settings(plan):
         grouped_max_tokens=plan.get('grouped_max_tokens'),
         vocabulary=plan.get('vocabulary'), onset=plan_onset_settings(plan),
         mel_bins=int(plan['config'].get('mel_bins', 0)))
-    if plan.get('history_context'):
-        settings['history_context'] = normalize_history_context(plan['history_context'])
-    if plan.get('alternative_context'):
-        settings['alternative_context'] = normalize_alternative_context(plan['alternative_context'])
+    history = plan.get('history_context')
+    if history is not None and history is not False:
+        settings['history_context'] = normalize_history_context(history)
+    alternative = plan.get('alternative_context')
+    if alternative is not None and alternative is not False:
+        settings['alternative_context'] = normalize_alternative_context(alternative)
     if plan.get('level_curve'):
         settings['level_curve'] = normalize_level_curve(plan['level_curve'])
     if plan.get('song_style'):
@@ -652,11 +657,11 @@ def build_exposure_loader(panel, exposure, *, microbatch, input_shapes=None,
         raise ValueError('Legacy counterfactual exposure is retired; rebuild a counterfactual-exposure-v2')
     if counterfactual and not counterfactual_relative:
         raise ValueError('Absolute-density counterfactuals are retired; use relative multipliers')
-    if history_context and not counterfactual:
+    if history_context is not None and history_context is not False and not counterfactual:
         raise ValueError('history_context needs a counterfactual-exposure-v2 exposure')
     if charter_timing and not counterfactual:
         raise ValueError('charter_timing needs a counterfactual-exposure-v2 exposure')
-    if alternative_context and not counterfactual:
+    if alternative_context is not None and alternative_context is not False and not counterfactual:
         raise ValueError('alternative_context needs a counterfactual-exposure-v2 exposure')
     if halo_range_us is not None and not counterfactual:
         raise ValueError('halo_range_us needs a counterfactual-exposure-v2 exposure')

@@ -135,6 +135,97 @@ class TeacherPanelTest(unittest.TestCase):
         finally:
             panel.records[w['index']]['split'] = 'val'
 
+    def test_protocol_validation_rejects_minimal_train_donor_and_bad_hashes(self):
+        import copy
+        panel = Panel()
+        for chart in panel.charts:
+            chart['target_sha256'] = 't' * 64
+        protocol = cb.freeze_continuation_panel(panel, windows=6, seed=2, tape_sha256='a' * 64)
+        cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+        # component is the only newly optional field; minimal protocols lacking core fields fail.
+        without_component = copy.deepcopy(protocol)
+        for window in without_component['windows']:
+            window.pop('component')
+        cb.validate_panel(panel, without_component, tape_sha256='a' * 64)
+        for field in ('chart_id', 'audio_sha256', 'mode', 'request', 'target_sha256',
+                      'foreign_chart_id', 'foreign_audio_sha256', 'foreign_start_us'):
+            bad = copy.deepcopy(protocol)
+            bad['windows'][0].pop(field)
+            with self.assertRaisesRegex(ValueError, 'missing field'):
+                cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['tape_sha256'] = None
+        with self.assertRaisesRegex(ValueError, 'tape_sha256'):
+            cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['target_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, bad)
+        w = protocol['windows'][0]
+        donor = panel.records[w['foreign_index']]
+        donor['split'] = 'train'
+        try:
+            with self.assertRaisesRegex(ValueError, 'held-out'):
+                cb.validate_panel(panel, protocol)
+        finally:
+            donor['split'] = 'val'
+        bad = copy.deepcopy(protocol)
+        same_chart = next(i for i, row in enumerate(panel.records)
+                          if row['chart_index'] == panel.records[w['index']]['chart_index']
+                          and row['request']['start_us'] > cb.MIN_START_US)
+        bad['windows'][0].update(foreign_index=same_chart,
+            foreign_chart_id=panel.records[same_chart]['chart_id'],
+            foreign_audio_sha256=panel.records[same_chart]['audio_sha256'],
+            foreign_start_us=panel.records[same_chart]['request']['start_us'])
+        with self.assertRaisesRegex(ValueError, 'another held-out chart'):
+            cb.validate_panel(panel, bad)
+        original_component = donor['component']
+        donor['component'] = panel.records[w['index']]['component']
+        try:
+            with self.assertRaisesRegex(ValueError, 'another held-out chart'):
+                cb.validate_panel(panel, protocol)
+        finally:
+            donor['component'] = original_component
+
+    def test_protocol_validation_rejects_same_audio_foreign_donor(self):
+        request = dict(mode='phira', start_us=40_000_000, end_us=48_000_000, duration_us=64_000_000)
+        records = [
+            dict(split='val', chart_id='phira:a', component='c:a', audio_sha256='a'*64,
+                 mode='phira', chart_index=0, request=request),
+            dict(split='val', chart_id='phira:a2', component='c:a2', audio_sha256='a'*64,
+                 mode='phira', chart_index=1, request=dict(request)),
+        ]
+        charts = [dict(chart_id='phira:a', target_sha256='t1'),
+                  dict(chart_id='phira:a2', target_sha256='t2')]
+        panel = type('P', (), dict(records=records, charts=charts))()
+        protocol = dict(schema=cb.SCHEMA, tape_sha256='f'*64, windows=[dict(
+            index=0, chart_id='phira:a', audio_sha256='a'*64, component='c:a',
+            mode='phira', request=request, target_sha256='t1', foreign_index=1,
+            foreign_chart_id='phira:a2', foreign_audio_sha256='a'*64,
+            foreign_start_us=40_000_000)])
+        with self.assertRaisesRegex(ValueError, 'another held-out song'):
+            cb.validate_panel(panel, protocol, tape_sha256='f'*64)
+        records[1]['audio_sha256'] = 'b'*64
+        protocol['windows'][0]['foreign_audio_sha256'] = 'b'*64
+        cb.validate_panel(panel, protocol, tape_sha256='f'*64)
+
+    def test_protocol_validation_warns_for_legacy_missing_target_sha256(self):
+        import copy
+        panel = Panel()
+        protocol = cb.freeze_continuation_panel(panel, windows=4, seed=2,
+                                                tape_sha256='a' * 64)
+        self.assertTrue(all(w['target_sha256'] is None for w in protocol['windows']))
+        with self.assertWarnsRegex(RuntimeWarning, 'target_sha256'):
+            cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+        bad = copy.deepcopy(protocol)
+        bad['windows'][0]['target_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, bad, tape_sha256='a' * 64)
+        window = protocol['windows'][0]
+        panel.charts[panel.records[window['index']]['chart_index']]['target_sha256'] = 't' * 64
+        with self.assertRaisesRegex(ValueError, 'target identity'):
+            cb.validate_panel(panel, protocol, tape_sha256='a' * 64)
+
     def test_teacher_run_and_none_equals_blank_reference(self):
         from beatfcn.train.audio_dependence import base_inputs
         panel = Panel()
@@ -151,6 +242,13 @@ class TeacherPanelTest(unittest.TestCase):
         gaps = summary['by_mode']['phira']['gaps']
         self.assertIn('song_specific_prefix16', gaps)
         self.assertIsNotNone(gaps['prefix16_vs_none']['joint']['paired_mean_nats'])
+
+    def test_summary_uses_protocol_comparisons(self):
+        panel = Panel()
+        protocol = cb.freeze_continuation_panel(panel, windows=2, seed=2)
+        protocol['comparisons'] = [['prefix8_vs_none', 'none', 'prefix8']]
+        result = cb.run_continuation_teacher(tiny_model(), panel, protocol, device='cpu', batch_size=2)
+        self.assertEqual(set(result['summary']['gaps']), {'prefix8_vs_none'})
 
 
 class GenerationTest(unittest.TestCase):

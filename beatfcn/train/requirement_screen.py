@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -43,11 +44,18 @@ def case_specs(protocol):
 def validate_panel(panel, protocol):
     if protocol['schema']!='requirement-screen-v2':raise ValueError('Wrong requirement protocol version')
     seen=set()
+    missing_targets=0
     for sample in protocol['samples']:
         row=panel.records[sample['index']]
         for key in ('chart_id','audio_sha256','component','mode','split','request'):
             if row[key]!=sample[key]:raise ValueError('Frozen sample changed: '+key)
-        if row['split']!='val' or panel.charts[row['chart_index']]['target_sha256']!=sample['target_sha256']:
+        if row['split']!='val':
+            raise ValueError('Requirement screen must use frozen held-out targets')
+        chart_target=panel.charts[row['chart_index']].get('target_sha256')
+        sample_target=sample.get('target_sha256')
+        if chart_target is None and sample_target is None:
+            missing_targets+=1
+        elif chart_target!=sample_target:
             raise ValueError('Requirement screen must use frozen held-out targets')
         if sample['index']in seen:raise ValueError('Duplicate frozen sample')
         seen.add(sample['index'])
@@ -56,6 +64,11 @@ def validate_panel(panel, protocol):
         a,b=[panel.records[anchor[k]]for k in ('index','foreign_index')]
         if a['audio_sha256']==b['audio_sha256']or a['mode']!=b['mode']:
             raise ValueError('Foreign audio requires another held-out song in the same mode')
+    if missing_targets:
+        warnings.warn(
+            f'Requirement protocol has {missing_targets} sample(s) without target_sha256; '
+            'legacy tape target identity cannot be verified',
+            RuntimeWarning, stacklevel=2)
 
 
 def audio_intervention(inputs, condition, *, foreign=None, roll_s=2.):

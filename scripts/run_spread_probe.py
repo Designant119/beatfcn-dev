@@ -59,7 +59,7 @@ def main():
     started = time.monotonic()
     model, panel, identity, _, _ = checkpoint_setup(args)
     plan = json.loads(args.plan.read_text())
-    tape_sha = plan.get('inputs_sha256', {}).get(plan['tape'])
+    tape_sha = identity.get('tape_sha256')
     if args.protocol:
         protocol = json.loads(args.protocol.read_text())
     else:

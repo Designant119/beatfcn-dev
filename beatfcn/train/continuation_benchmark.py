@@ -28,6 +28,7 @@ from collections import Counter
 import hashlib
 import math
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -134,29 +135,56 @@ def freeze_continuation_panel(panel, *, windows=200, seed=20261102, tape_sha256=
 
 
 def validate_panel(panel, protocol, *, tape_sha256=None):
-    if (protocol.get('tape_sha256') and tape_sha256 is not None
-            and protocol['tape_sha256'] != tape_sha256):
-        raise ValueError('Frozen continuation panel belongs to a different tape')
+    if tape_sha256 is not None:
+        if not protocol.get('tape_sha256'):
+            raise ValueError('Frozen continuation panel lacks tape_sha256 for the current tape')
+        if protocol['tape_sha256'] != tape_sha256:
+            raise ValueError('Frozen continuation panel belongs to a different tape')
+    missing_targets = 0
     for window in protocol['windows']:
-        row = panel.records[window['index']]
+        for key in ('index', 'chart_id', 'audio_sha256', 'mode', 'request',
+                    'target_sha256', 'foreign_index', 'foreign_chart_id',
+                    'foreign_audio_sha256', 'foreign_start_us'):
+            if key not in window:
+                raise ValueError('Frozen continuation window missing field: '+key)
+        index = window['index']
+        if type(index) is not int or not 0 <= index < len(panel.records):
+            raise ValueError('Frozen continuation window index is out of range')
+        row = panel.records[index]
         if row.get('split') != 'val':
             raise ValueError('Continuation benchmark must use held-out validation windows')
-        for key in ('chart_id', 'audio_sha256', 'component', 'mode', 'request'):
-            if key in window and row[key] != window[key]:
+        for key in ('chart_id', 'audio_sha256', 'mode', 'request'):
+            if row.get(key) != window[key]:
                 raise ValueError('Frozen continuation window changed: '+key)
+        if 'component' in window and row.get('component') != window['component']:
+            raise ValueError('Frozen continuation window changed: component')
         chart = panel.charts[row['chart_index']]
-        if (window.get('target_sha256') is not None
-                and chart.get('target_sha256') != window['target_sha256']):
+        if chart.get('target_sha256') is None and window['target_sha256'] is None:
+            missing_targets += 1
+        elif chart.get('target_sha256') != window['target_sha256']:
             raise ValueError('Frozen continuation target identity changed')
-        donor = panel.records[window['foreign_index']]
-        if donor['chart_id'] != window['foreign_chart_id'] or donor['mode'] != row['mode']:
+        foreign_index = window['foreign_index']
+        if type(foreign_index) is not int or not 0 <= foreign_index < len(panel.records):
+            raise ValueError('Frozen foreign donor index is out of range')
+        donor = panel.records[foreign_index]
+        if donor.get('split') != 'val':
+            raise ValueError('Continuation benchmark must use held-out validation donors')
+        if donor.get('chart_id') != window['foreign_chart_id'] or donor.get('mode') != row['mode']:
             raise ValueError('Frozen foreign donor changed')
-        if (window.get('foreign_audio_sha256') is not None
-                and donor['audio_sha256'] != window['foreign_audio_sha256']):
+        if (donor.get('chart_id') == row.get('chart_id')
+                or donor.get('component') == row.get('component')):
+            raise ValueError('Frozen foreign donor must be another held-out chart/component')
+        if donor.get('audio_sha256') == row.get('audio_sha256'):
+            raise ValueError('Frozen foreign donor must be another held-out song')
+        if donor.get('audio_sha256') != window['foreign_audio_sha256']:
             raise ValueError('Frozen foreign donor audio changed')
-        if (window.get('foreign_start_us') is not None
-                and donor['request']['start_us'] != window['foreign_start_us']):
+        if donor['request']['start_us'] != window['foreign_start_us']:
             raise ValueError('Frozen foreign donor clock changed')
+    if missing_targets:
+        warnings.warn(
+            f'Frozen continuation panel has {missing_targets} window(s) without target_sha256; '
+            'legacy tape target identity cannot be verified',
+            RuntimeWarning, stacklevel=2)
 
 
 # ------------------------------------------------------------- teacher forced
@@ -254,7 +282,7 @@ def _paired(values):
                 fraction_windows_positive=float((values > 0).mean()) if len(values) else None)
 
 
-def _block(rows, conditions):
+def _block(rows, conditions, comparisons=COMPARISONS):
     field_ce = {}
     for condition in conditions:
         field_ce[condition] = {}
@@ -268,7 +296,7 @@ def _block(rows, conditions):
         joint = [r['conditions'][condition]['joint_ce'] for r in rows if r['conditions'][condition]['joint_ce'] is not None]
         field_ce[condition]['joint'] = dict(mean=float(np.mean(joint)) if joint else None, tokens=len(joint))
     gaps = {}
-    for name, control, treatment in COMPARISONS:
+    for name, control, treatment in comparisons:
         if control not in conditions or treatment not in conditions:
             continue
         gaps[name] = {}
@@ -292,6 +320,9 @@ def _block(rows, conditions):
 
 def summarize_continuation_teacher(records, protocol):
     conditions = protocol.get('conditions', CONDITIONS)
+    comparisons = protocol.get('comparisons')
+    if comparisons is None:
+        comparisons = COMPARISONS
     complete = [r for r in records if all(c in r['conditions'] for c in conditions)]
     out = dict(meaning=MEANING, expected_windows=len(protocol['windows']), measured_windows=len(complete),
                complete=len(complete) == len(protocol['windows']),
@@ -299,9 +330,9 @@ def summarize_continuation_teacher(records, protocol):
                positive_windows=sum(r['event_count'] > 0 for r in complete), by_mode={})
     if not complete:
         return out
-    out['field_ce'], out['gaps'] = _block(complete, conditions)
+    out['field_ce'], out['gaps'] = _block(complete, conditions, comparisons)
     for mode in sorted({r['mode'] for r in complete}):
-        ce, gaps = _block([r for r in complete if r['mode'] == mode], conditions)
+        ce, gaps = _block([r for r in complete if r['mode'] == mode], conditions, comparisons)
         out['by_mode'][mode] = dict(field_ce=ce, gaps=gaps,
             headline={name: {f: gaps[name][f]['paired_mean_nats'] for f in HEADLINE_FIELDS if f in gaps[name]}
                       for name in gaps})

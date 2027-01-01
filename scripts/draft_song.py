@@ -54,6 +54,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -225,6 +226,14 @@ def load_model(path, device, weights='auto'):
                       else saved.get('plan_sha256') or saved.get('base_plan_sha256'))
     saved_halo = ((provenance or {}).get('halo_us') if exported
                   else saved.get('halo_us', (saved.get('progress') or {}).get('halo_us')))
+    saved_base_halo = ((provenance or {}).get('base_plan_halo_us') if exported
+                       else saved.get('base_plan_halo_us'))
+    halo_overridden = bool((provenance or {}).get('halo_us_overridden')) if exported else False
+    if not exported and evolved and saved_halo is not None and saved_base_halo is not None:
+        halo_overridden = int(saved_halo) != int(saved_base_halo)
+    legacy_halo_override = bool(
+        evolved and not exported and saved_halo is not None
+        and saved_base_halo is None and saved.get('base_plan_sha256') is not None)
     evolved_metadata = bool(evolved and (
         saved.get('window_mode') is not None or saved.get('halo_us') is not None
         or saved.get('base_plan_sha256') is not None))
@@ -233,6 +242,9 @@ def load_model(path, device, weights='auto'):
                     weights=chosen, parameters=sum(p.numel() for p in model.parameters()), provenance=provenance,
                     window_mode=saved_window_mode or 'legacy',
                     halo_us=4_000_000 if saved_halo is None else int(saved_halo),
+                    base_plan_halo_us=saved_base_halo,
+                    halo_us_overridden=halo_overridden,
+                    legacy_halo_override=legacy_halo_override,
                     updates=saved.get('updates'), plan_sha256=saved_plan_sha, config=asdict(config),
                     vocabulary=vocabulary, evolve_metadata=evolved_metadata)
     del saved, state
@@ -245,6 +257,30 @@ def runtime_halo_us(plan, identity):
     return 4_000_000 if value is None else int(value)
 
 
+def valid_halo_override(identity, plan, plan_sha):
+    """True when provenance/saved metadata proves the effective halo is a
+    validated spec override of the base plan identified by plan_sha."""
+    expected = identity.get('plan_sha256')
+    if not expected or expected != plan_sha:
+        return False
+    plan_halo = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
+    if identity.get('halo_us_overridden'):
+        base = identity.get('base_plan_halo_us')
+        return base is not None and int(base) == plan_halo
+    if identity.get('legacy_halo_override'):
+        # Old evolve checkpoints predate base_plan_halo_us; the base plan file
+        # is still pinned by its saved SHA and the saved halo is the effective one.
+        return True
+    return False
+
+
+def resolved_halo_us(plan, identity, plan_sha):
+    """Effective feature halo for drafting with a validated plan."""
+    if identity.get('halo_us') is not None and valid_halo_override(identity, plan, plan_sha):
+        return int(identity['halo_us'])
+    return runtime_halo_us(plan, identity)
+
+
 def validate_plan_identity(identity, plan_path, plan):
     """Reject a --plan that does not match the checkpoint's training plan / window contract."""
     plan_sha = wb.sha_file(Path(plan_path))
@@ -253,25 +289,40 @@ def validate_plan_identity(identity, plan_path, plan):
         raise SystemExit('--plan is not the plan this model was trained/exported with '
                          f'(plan sha256 {plan_sha[:12]} != {expected[:12]}); pass the exact training plan')
     mode = identity.get('window_mode') or 'legacy'
-    if mode == 'request' and plan.get('request_window') is not True:
+    if mode == 'request' and not bool(plan.get('request_window')):
         raise SystemExit('--plan does not enable request_window but the model was trained with request-window features')
-    if mode != 'request' and plan.get('request_window') is True:
+    if mode != 'request' and bool(plan.get('request_window')):
         raise SystemExit('--plan enables request_window but the model was trained with legacy global-core features')
     if identity.get('halo_us') is not None:
         plan_halo = runtime_halo_us(plan, identity)
-        if int(identity['halo_us']) != plan_halo:
+        if int(identity['halo_us']) != plan_halo and not valid_halo_override(identity, plan, plan_sha):
             raise SystemExit(f'--plan halo_us={plan_halo} disagrees with the model halo_us={identity["halo_us"]}')
     return plan_sha
 
 
-def reconcile_plan_identity(identity, plan_path, plan):
-    """Bind an old evolve checkpoint's missing window metadata to the supplied plan."""
+def reconcile_plan_identity(identity, plan_path, plan, *, allow_legacy_plan_window=False):
+    """Bind an old evolve checkpoint's missing window metadata to the supplied plan.
+
+    Old evolve checkpoints do not record their window/halo contract, so silently
+    copying the supplied plan's values would make validation always pass. Such
+    checkpoints are rejected unless the caller explicitly passes
+    ``--allow-legacy-plan-window`` (or sets ``allow_legacy_plan_window``), in
+    which case the adopted assumption is warned about and recorded in identity.
+    """
     if (identity.get('schema') == 'beatfcn.evolve-checkpoint.v1'
             and not identity.get('evolve_metadata')):
         plan_sha = wb.sha_file(Path(plan_path))
+        if not allow_legacy_plan_window:
+            raise SystemExit(
+                'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 metadata; '
+                'cannot verify --plan against it. Use a checkpoint with metadata or pass '
+                '--allow-legacy-plan-window to explicitly adopt --plan window/halo values')
+        warnings.warn('Legacy evolve checkpoint lacks window/halo metadata; adopting --plan '
+                      'window_mode/halo_us because --allow-legacy-plan-window was passed',
+                      RuntimeWarning, stacklevel=2)
         identity = dict(identity, plan_sha256=plan_sha,
-            window_mode='request' if plan.get('request_window') is True else 'legacy',
-            halo_us=runtime_halo_us(plan, {}))
+            window_mode='request' if bool(plan.get('request_window')) else 'legacy',
+            halo_us=runtime_halo_us(plan, {}), legacy_plan_window_assumed=True)
     return validate_plan_identity(identity, plan_path, plan), identity
 
 
@@ -846,6 +897,9 @@ def parse_args(argv=None):
                    help="each core sees the model's own previous core (history_context-trained models only)")
     p.add_argument('--weights', choices=('auto', 'ema', 'raw'), default='auto', help='training checkpoints')
     p.add_argument('--plan', type=Path, help='training plan of a checkpoint (mel_normalization, counterfactual_cell_us)')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window_mode/halo_us for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--mel-stats', type=Path, help='train-only mel statistics file (sha256 checked when declared)')
     p.add_argument('--features-dir', type=Path, help='persistent feature dir (reused when it holds this audio); '
                    'default: a temporary dir removed afterwards')
@@ -940,12 +994,13 @@ def run(args, *, extractor=None, decoder=None):
                              '(timing-only extraction); use --consensus 1 (the editor default)')
         plan = json.loads(Path(args.plan).read_text()) if args.plan else {}
         if plan:
-            plan_sha, model_identity = reconcile_plan_identity(model_identity, args.plan, plan)
+            plan_sha, model_identity = reconcile_plan_identity(model_identity, args.plan, plan,
+                allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
             if declared is not None and plan.get('mel_normalization') not in (None, declared):
                 raise SystemExit('--plan mel_normalization disagrees with the exported model provenance')
             declared = declared if declared is not None else plan.get('mel_normalization')
             model_identity['plan'] = dict(path=str(args.plan), sha256=plan_sha, id=plan.get('id'))
-            halo_us = runtime_halo_us(plan, model_identity)
+            halo_us = resolved_halo_us(plan, model_identity, plan_sha)
         else:
             halo_us = runtime_halo_us({}, model_identity)
         FE.set_halo_us(halo_us)
@@ -953,7 +1008,7 @@ def run(args, *, extractor=None, decoder=None):
         cell_us = int(plan.get('counterfactual_cell_us', 100_000))
         request_window = (args.window_mode == 'request' or (
             args.window_mode == 'auto' and (
-                model_identity.get('window_mode') == 'request' or plan.get('request_window') is True)))
+                model_identity.get('window_mode') == 'request' or bool(plan.get('request_window')))))
         timings['model_load_s'] = time.monotonic()-tick
         receipt['model'] = model_identity
         receipt['features']['mel_normalization'] = normalization
@@ -1071,7 +1126,7 @@ def run(args, *, extractor=None, decoder=None):
                            if len(seeds) > 1 else None)
         consensus_pattern = ('anchor (medoid; majority fallback)' if args.consensus_pattern == 'anchor'
                              else 'majority (ties: earliest sample)')
-        receipt['decoding'] = dict(
+        decoding = dict(
             rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=None,
             field_temperature=args.field_temperature, seeds=seeds, samples=len(seeds),
             rng='per-row torch.Generator seeded from (seed, mode, duration, core start)',
@@ -1092,7 +1147,13 @@ def run(args, *, extractor=None, decoder=None):
             charter_timing_input=None if timing is None else timing['beat_features'],
             product_default=dict(consensus=PRODUCT_CONSENSUS, temperature=PRODUCT_TEMPERATURE,
                                  field_temperature=PRODUCT_FIELD_TEMPERATURE, source=PRODUCT_SOURCE),
-            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS and temperature == PRODUCT_TEMPERATURE))
+            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS
+                                         and temperature == PRODUCT_TEMPERATURE
+                                         and not args.kind_bias))
+        if args.kind_bias:
+            decoding['kind_bias'] = {str(key): float(value)
+                                     for key, value in sorted(args.kind_bias.items())}
+        receipt['decoding'] = decoding
         receipt['samples'] = [dict(seed=seed, complete=st['complete'], failure=st['failure'], notes=len(st['events']),
                                    cores=len(st['cores']), tokens=sum(len(c['tokens']) for c in st['cores']),
                                    conditioned_cores=sum(c.get('condition') is not None for c in st['cores']),

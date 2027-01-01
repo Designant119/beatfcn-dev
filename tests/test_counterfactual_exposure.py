@@ -336,6 +336,25 @@ class CounterfactualDatasetTest(unittest.TestCase):
             curve_specified=False, specified_fields=[])
         self.assertEqual(len(local['sequence']['onset_targets']), local['inputs']['local'].shape[1])
 
+    def test_default_empty_onset_settings_enable_supervision_in_loader(self):
+        from beatfcn.train.exposure_loader import plan_loader_settings, plan_onset_settings
+        plan = dict(config=dict(onset_head=True, mel_bins=128))
+        self.assertEqual(plan_onset_settings(plan), {})
+        self.assertEqual(plan_loader_settings(plan)['onset'], {})
+        exposure = build_exposure(list(range(4)), steps=1, seed=3)
+        dataset, _ = self.dataset(onset={}, mel_bins=128)
+        item = dataset[0]
+        _, inputs, sequence = item['batches'][0]
+        self.assertIn('onset_targets', sequence)
+        self.assertIn('onset_valid', sequence)
+        self.assertEqual(sequence['onset_targets'].shape[:2], inputs['mel'].shape[:2])
+        row, _ = dataset.sample(1, None, edit_seed=0, curve_specified=False, specified_fields=[])
+        self.assertIn('onset_targets', row['sequence'])
+        # Explicit None/False keep the historical disabled semantics.
+        for disabled in (None, False):
+            self.assertIsNone(CounterfactualExposureDataset(FakePanel(), exposure, microbatch=4,
+                onset=disabled).onset)
+
     def test_grouped_microbatch_keeps_onset_alignment(self):
         try:
             from beatfcn.train.training_objective import onset_frame_targets  # noqa: F401

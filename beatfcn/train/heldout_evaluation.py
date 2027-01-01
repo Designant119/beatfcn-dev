@@ -91,6 +91,12 @@ def validation_enrichment(panel, plan, root=None):
 
     Matches the training input contract for charter_timing/history_context/
     alternative_context without dropout draws; returns None when off.
+
+    Validation deliberately evaluates the context-enabled branch: history and
+    alternative contexts are drawn deterministically with ``applied=True`` and
+    charter timing is always present (``dropped=False``). Training still applies
+    the plan's stochastic p/dropout, so validation CE measures context-on
+    behaviour rather than the training mixture.
     """
     config = plan.get('config') or {}
     timing = None
@@ -98,27 +104,44 @@ def validation_enrichment(panel, plan, root=None):
         from beatfcn.train.charter_timing import ChartTimingTable, normalize_charter_timing
         timing = ChartTimingTable.from_settings(normalize_charter_timing(plan['charter_timing']), root=root)
     history = None
-    if plan.get('history_context'):
+    if plan.get('history_context') is not None and plan.get('history_context') is not False:
         from beatfcn.train.history_context import normalize_history_context
         history = normalize_history_context(plan['history_context'])
     alternative = None
     siblings = None
-    if plan.get('alternative_context'):
+    if plan.get('alternative_context') is not None and plan.get('alternative_context') is not False:
         from beatfcn.train.alternative_context import SiblingIndex, normalize_alternative_context
         alternative = normalize_alternative_context(plan['alternative_context'])
         siblings = SiblingIndex(panel, split='val')
     if timing is None and history is None and alternative is None:
         return None
     seed = int(plan.get('seed', 0))
+    from beatfcn.train.counterfactual_exposure import phrase_condition_key
+    charts = list(getattr(panel, 'charts', ()) or ())
+    condition_keys = {}
+
+    def condition_key(index):
+        if index not in condition_keys:
+            record = panel.records[index]
+            chart_index = record.get('chart_index')
+            chart = (charts[chart_index] if isinstance(chart_index, int)
+                     and 0 <= chart_index < len(charts) else None)
+            key = phrase_condition_key(record, chart)
+            condition_keys[index] = index if key is None else int(key)
+        return condition_keys[index]
 
     def enrich(index, row, inputs):
         record = panel.records[index]
         request = event_request(record['request'])
+        mel_times = inputs.get('mel_times')
+        batched = torch.is_tensor(mel_times) and mel_times.ndim == 2
+        if batched and int(mel_times.shape[0]) != 1:
+            raise ValueError('validation_enrichment expects a single-request batch')
         history_sources = ()
         if history is not None:
             from beatfcn.train.history_context import (chart_arrays, draw_history,
                 history_sources as build_history)
-            draw = draw_history(history, seed, index, 0)
+            draw = draw_history(history, seed, condition_key(index), 0)
             draw['applied'] = True
             history_sources, _ = build_history(chart_arrays(panel, record['chart_index']), request,
                 draw, history, chart_id=record.get('chart_id', str(record['chart_index'])),
@@ -126,7 +149,7 @@ def validation_enrichment(panel, plan, root=None):
         alternative_sources = ()
         if alternative is not None:
             from beatfcn.train.alternative_context import alternative_source, draw_alternative
-            draw = draw_alternative(alternative, seed, index, 0)
+            draw = draw_alternative(alternative, seed, condition_key(index), 0)
             draw['applied'] = True
             source, _ = alternative_source(siblings, request, record, draw, alternative)
             alternative_sources = (source,) if source is not None else ()
@@ -137,16 +160,31 @@ def validation_enrichment(panel, plan, root=None):
             reference, _ = reference_inputs_with_alternative(request, record, history_sources,
                 alternative_sources, max_rows=max_rows)
             for key, value in reference.items():
+                if batched:
+                    value = np.asarray(value)[None]
                 if device is not None:
                     dtype = torch.bool if key.endswith('_valid') else torch.float32
                     value = torch.as_tensor(value, device=device, dtype=dtype)
                 inputs[key] = value
         if timing is not None:
             from beatfcn.train.charter_timing import attach_window_beat
-            cpu = {'mel_times': np.asarray(inputs['mel_times'].detach().cpu()),
-                   'mel_valid': np.asarray(inputs['mel_valid'].detach().cpu())}
-            attach_window_beat(cpu, timing, record.get('chart_id'), request.start_us, dropped=False)
-            value = torch.as_tensor(cpu['beat'], device=device, dtype=torch.float32)
+            mel_times_np = np.asarray(inputs['mel_times'].detach().cpu())
+            mel_valid_np = (np.asarray(inputs['mel_valid'].detach().cpu())
+                            if 'mel_valid' in inputs else None)
+            if batched:
+                cpu = {'mel_times': mel_times_np[0]}
+                if mel_valid_np is not None:
+                    cpu['mel_valid'] = mel_valid_np[0]
+                attach_window_beat(cpu, timing, record.get('chart_id'),
+                    request.start_us, dropped=False)
+                value = torch.as_tensor(cpu['beat'][None], device=device, dtype=torch.float32)
+            else:
+                cpu = {'mel_times': mel_times_np}
+                if mel_valid_np is not None:
+                    cpu['mel_valid'] = mel_valid_np
+                attach_window_beat(cpu, timing, record.get('chart_id'),
+                    request.start_us, dropped=False)
+                value = torch.as_tensor(cpu['beat'], device=device, dtype=torch.float32)
             inputs['beat'] = value
         return inputs
     return enrich

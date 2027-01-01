@@ -775,7 +775,8 @@ def run_checkpoint_screen(model, panel, plan, *, root, device):
     if file_sha(protocol_path) != settings['protocol_sha256']:
         raise ValueError('Learning evaluation protocol identity changed')
     protocol = json.loads(protocol_path.read_text())
-    if protocol['tape_sha256'] != plan['inputs_sha256'][plan['tape']]:
+    from beatfcn.train.checkpoint_resume import plan_tape_digest
+    if protocol.get('tape_sha256') != plan_tape_digest(root, plan):
         raise ValueError('Evaluation tape differs from training data')
     output = root/settings['output']
     checkpoints = settings['checkpoints']
@@ -809,7 +810,8 @@ def run_checkpoint_screen(model, panel, plan, *, root, device):
                 if file_sha(root/checkpoint['path']) != checkpoint['sha256']:
                     raise ValueError('Evaluation checkpoint identity changed')
                 saved = torch.load(root/checkpoint['path'], map_location='cpu', weights_only=False, mmap=True)
-                if saved['config'] != asdict(model.c) or saved['updates'] != checkpoint['exposure_step']:
+                from beatfcn.train.checkpoint_resume import config_matches
+                if not config_matches(saved.get('config'), asdict(model.c)) or saved['updates'] != checkpoint['exposure_step']:
                     raise ValueError('Evaluation checkpoint model or step mismatch')
                 vocab = getattr(model, 'vocab', None)
                 if vocab is not None:

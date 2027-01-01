@@ -130,6 +130,141 @@ class FineTuneRunTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(13)
 
+    def test_resume_rejects_changed_base_plan_window_or_halo_metadata(self):
+        run = Run(self.tmp.name)
+        run(1)
+        base = Path(run.spec['base_plan'])
+        payload = json.loads(base.read_text())
+        payload.update(request_window=True, halo_us=0)
+        base.write_text(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, 'window_mode|halo_us|base_plan_sha256'):
+            run(2, resume=True)
+
+    def test_resume_rejects_changed_halo_override(self):
+        run = Run(self.tmp.name)
+        run(1)
+        run.spec['halo_us'] = 2_000_000
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            run(2, resume=True)
+
+    def test_resume_rejects_changed_halo_range_and_song_style(self):
+        for field, value, pattern in (
+                ('halo_range_us', [0, 2_000_000], 'halo_range_us'),
+                ('song_style', {'p': .5}, 'song_style')):
+            with tempfile.TemporaryDirectory() as directory:
+                run = Run(directory)
+                run(1)
+                saved = run.checkpoint(1)
+                self.assertIsNone(saved.get(field))
+                run.spec[field] = value
+                with self.assertRaisesRegex(ValueError, pattern):
+                    run(2, resume=True)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_range_us=[0, 2_000_000], song_style={'p': .25})
+            run(1)
+            saved = run.checkpoint(1)
+            self.assertEqual(saved['halo_range_us'], [0, 2_000_000])
+            self.assertEqual(saved['song_style'], {'p': .25})
+            self.assertEqual(run(2, resume=True), 'done')
+
+    def test_resume_rejects_removing_overrides_or_reverting_to_base_values(self):
+        cases = (
+            ('halo_us', 2_000_000, 'halo_us'),
+            ('halo_range_us', [0, 2_000_000], 'halo_range_us'),
+            ('song_style', {'p': .5}, 'song_style'),
+        )
+        for field, value, pattern in cases:
+            with tempfile.TemporaryDirectory() as directory:
+                run = Run(directory, **{field: value})
+                run(1)
+                run.spec.pop(field)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    run(2, resume=True)
+        # Reverting a halo override to the base-plan value (4s) is also rejected.
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_us=2_000_000)
+            run(1)
+            run.spec['halo_us'] = 4_000_000
+            with self.assertRaisesRegex(ValueError, 'halo_us'):
+                run(2, resume=True)
+        # Keeping the same override resumes cleanly.
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_us=2_000_000)
+            run(1)
+            self.assertEqual(run(2, resume=True), 'done')
+
+    def test_legacy_partial_checkpoint_resumes_with_warning(self):
+        legacy_fields = ('halo_range_us', 'song_style', 'base_plan_halo_us',
+                         'base_plan_halo_range_us', 'base_plan_song_style')
+        cases = (('song_style', {'p': .7}, 'song_style'),
+                 ('halo_range_us', [0, 2_000_000], 'halo_range_us'))
+        for field, value, pattern in cases:
+            with tempfile.TemporaryDirectory() as directory:
+                run = Run(directory, **{field: value})
+                run(1)
+                path = Path(run.spec['out_dir'])/'step-000001.pt'
+                saved = torch.load(path, weights_only=False)
+                for key in legacy_fields:
+                    saved.pop(key, None)
+                torch.save(saved, path)
+                with self.assertWarnsRegex(RuntimeWarning, pattern):
+                    self.assertEqual(run(2, resume=True), 'done')
+                resumed = run.checkpoint(2)
+                self.assertEqual(resumed[field], value)
+
+    def test_spec_overrides_export_and_validate_with_base_plan(self):
+        import hashlib
+        from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
+        from scripts.export_final_model import validate_plan_binding
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_us=2_000_000,
+                      halo_range_us=[0, 2_000_000], song_style={'p': .25})
+            run(1)
+            saved = run.checkpoint(1)
+            base_path = Path(run.spec['base_plan'])
+            base_plan = json.loads(base_path.read_text())
+            base_sha = hashlib.sha256(base_path.read_bytes()).hexdigest()
+            self.assertEqual(saved['halo_us'], 2_000_000)
+            self.assertEqual(saved['base_plan_halo_us'], 4_000_000)
+            self.assertEqual(saved['base_plan_halo_range_us'], None)
+            self.assertEqual(saved['base_plan_song_style'], None)
+            validate_checkpoint_plan(saved, base_plan, base_sha)
+            self.assertEqual(validate_plan_binding(saved, base_plan, base_sha), 2_000_000)
+            with self.assertRaisesRegex(ValueError, 'halo_us'):
+                validate_checkpoint_plan(saved, dict(base_plan, halo_us=3_000_000), base_sha)
+            with self.assertRaisesRegex(ValueError, 'halo_range_us'):
+                validate_checkpoint_plan(saved, dict(base_plan, halo_range_us=[0, 1_000_000]),
+                                         base_sha)
+            with self.assertRaisesRegex(ValueError, 'song_style'):
+                validate_checkpoint_plan(saved, dict(base_plan, song_style={'p': .5}), base_sha)
+            with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+                validate_checkpoint_plan(saved, base_plan, 'other-sha')
+
+    def test_legacy_halo_override_checkpoint_exports_with_base_plan(self):
+        import hashlib
+        from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo,
+            validate_checkpoint_plan)
+        from scripts.export_final_model import validate_plan_binding
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_us=2_000_000)
+            run(1)
+            saved = run.checkpoint(1)
+            for key in ('halo_range_us', 'song_style', 'base_plan_halo_us',
+                        'base_plan_halo_range_us', 'base_plan_song_style'):
+                saved.pop(key, None)
+            base_path = Path(run.spec['base_plan'])
+            base_plan = json.loads(base_path.read_text())
+            base_sha = hashlib.sha256(base_path.read_bytes()).hexdigest()
+            self.assertNotIn('base_plan_halo_us', saved)
+            with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+                validate_checkpoint_plan(saved, base_plan, base_sha)
+            with self.assertWarnsRegex(RuntimeWarning, 'base_plan_halo_us'):
+                self.assertEqual(validate_plan_binding(saved, base_plan, base_sha),
+                                 2_000_000)
+            self.assertEqual(checkpoint_effective_halo(saved, base_plan), 2_000_000)
+            with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+                validate_checkpoint_plan(saved, base_plan, 'other-sha')
+
     def test_deadline_stops_cleanly(self):
         run = Run(self.tmp.name)
         self.assertEqual(run(3, deadline_unix=time.time()-1), 'deadline')

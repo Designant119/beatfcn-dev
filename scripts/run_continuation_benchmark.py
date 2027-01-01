@@ -67,13 +67,20 @@ def checkpoint_setup(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
+    from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo, plan_tape_digest,
+                                                 validate_checkpoint_plan)
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
     plan_sha = sha_file(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     try:
-        validate_checkpoint_plan(saved, plan, plan_sha)
+        validate_checkpoint_plan(
+            saved, plan, plan_sha,
+            allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    try:
+        tape_sha256 = plan_tape_digest(args.root, plan)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
@@ -86,12 +93,13 @@ def checkpoint_setup(args):
     model.load_state_dict(state, strict=True)
     model.eval()
     updates = saved.get('updates')
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
                     updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
                     plan_history_context=plan.get('history_context'), tape=plan['tape'],
-                    tape_sha256=(plan.get('inputs_sha256') or {}).get(plan.get('tape')))
+                    tape_sha256=tape_sha256)
     return model, panel, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
 
 
@@ -177,6 +185,9 @@ def main():
     p.add_argument('--max-charts-per-mode', type=int, default=None)
     p.add_argument('--skip-teacher', action='store_true')
     p.add_argument('--skip-generation', action='store_true')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     a = p.parse_args()
     if not a.local_smoke:
         missing = [k for k in ('plan', 'checkpoint') if getattr(a, k) is None]
@@ -195,8 +206,11 @@ def main():
             protocol_path = a.protocol
         else:
             tape = TAPE if a.local_smoke else identity['tape']
+            tape_sha = identity.get('tape_sha256')
+            if tape_sha is None and (a.root/tape).is_file():
+                tape_sha = sha_file(a.root/tape)
             protocol = cb.freeze_continuation_panel(panel, windows=a.windows, seed=a.panel_seed,
-                tape_sha256=sha_file(a.root/tape) if (a.root/tape).is_file() else None)
+                tape_sha256=tape_sha)
             if a.local_smoke:
                 protocol['index_space'] = 'tape filtered to locally available audios (smoke only)'
             protocol_path = out/'continuation-teacher-panel.json'

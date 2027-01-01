@@ -11,6 +11,7 @@ import platform
 import shutil
 import time
 import threading
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -18,6 +19,7 @@ import torch
 
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
 from beatfcn.model.full_event_codec import FIELDS
+from beatfcn.data_prep.gpu_util import read_gpu_usage
 from beatfcn.model.local_song_rollout import generate_complete_songs
 from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
@@ -26,7 +28,7 @@ from beatfcn.train.local_panel import collate
 from beatfcn.train.training_objective import (training_loss, exposure_group_loss, update_learning_rate,
     gradient_norms, onset_pos_weight_from_counts)
 from beatfcn.train.exposure_loader import (make_vocabulary, is_default_vocabulary, request_sequence, onset_supervision,
-    plan_loader_settings)
+    plan_loader_settings, CounterfactualExposureDataset, ExposureDataset, GroupedExposureDataset)
 from beatfcn.train.counterfactual_exposure import FORMAT as COUNTERFACTUAL_FORMAT
 from beatfcn.train.ema import ParameterEMA
 from beatfcn.train.heldout_evaluation import diagnostic_density_curves, evaluate_validation
@@ -282,6 +284,621 @@ def finite_or_none(value):
     return value if np.isfinite(value) else None
 
 
+def weighted_mean(entries):
+    """Request-weighted mean of (value, weight) pairs; None when empty."""
+    total = sum(weight for _, weight in entries)
+    return sum(value*weight for value, weight in entries)/total if total else None
+
+
+def _graph_batch_signature(inputs, sequence):
+    """Same key as GraphStep.signature: every input/sequence tensor shape and dtype."""
+    return (tuple(sorted((key, tuple(value.shape), str(value.dtype))
+                         for key, value in inputs.items())),
+            tuple(sorted((key, tuple(value.shape), str(value.dtype))
+                         for key, value in sequence.items())))
+
+
+MAX_GRAPH_SIGNATURES = 64
+_DTYPE_NAMES = {
+    np.dtype('float32'): 'torch.float32', np.dtype('float64'): 'torch.float64',
+    np.dtype('int64'): 'torch.int64', np.dtype('int32'): 'torch.int32',
+    np.dtype('bool'): 'torch.bool', np.dtype('uint8'): 'torch.uint8',
+}
+
+
+def _dtype_name(dtype):
+    dtype = np.dtype(dtype)
+    if dtype in _DTYPE_NAMES:
+        return _DTYPE_NAMES[dtype]
+    return str(torch.from_numpy(np.zeros(1, dtype=dtype)).dtype)
+
+
+def _unwrap_request_panel(panel):
+    from beatfcn.train.local_request_panel import LocalRequestPanel
+    seen = set()
+    current = panel
+    while current is not None and id(current) not in seen:
+        if isinstance(current, LocalRequestPanel):
+            return current
+        seen.add(id(current))
+        current = getattr(current, 'base', None)
+    return None
+
+
+def _unwrap_feature_store(features):
+    from beatfcn.train.local_features import LocalFeatureStore
+    from beatfcn.train.mert_features import MertFeatureStore
+    seen = set()
+    current = features
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (LocalFeatureStore, MertFeatureStore)):
+            return current
+        seen.add(id(current))
+        current = getattr(current, 'base', None)
+    return None
+
+
+def _panel_intensity_cell_us(panel):
+    seen = set()
+    current = panel
+    while current is not None and id(current) not in seen:
+        cell_us = getattr(current, 'cell_us', None)
+        if isinstance(cell_us, int) and hasattr(current, 'version'):
+            return cell_us
+        seen.add(id(current))
+        current = getattr(current, 'base', None)
+    return None
+
+
+def _feature_row_shapes(panel, index, record, request, halo_us=None):
+    """Row-level input tensor shapes/dtypes without loading audio features.
+
+    Real request panels (Local/Mert feature stores) derive the exact window
+    shapes from the already-loaded feature metadata; small test/custom panels
+    fall back to one cheap row() call.
+    """
+    from beatfcn.model import features as FE
+    from beatfcn.train.local_features import LocalFeatureStore
+    from beatfcn.train.mert_features import MertFeatureStore
+    base = _unwrap_request_panel(panel)
+    store = _unwrap_feature_store(getattr(base, 'features', None)) if base is not None else None
+    if base is not None and store is not None:
+        audio = record['audio_sha256']
+        if isinstance(store, MertFeatureStore):
+            meta = store.records.get(audio)
+            if meta is None or 'real_samples' not in meta:
+                raise ValueError(f'Cannot derive graph signature for {audio}: MERT receipt metadata missing')
+            samples = int(meta['real_samples'])
+            frames = (samples + 959)//960
+            halo = int(FE.HALO_US if halo_us is None else halo_us)
+            halo_frames = halo//40_000
+            start, end = int(request.start_us), int(request.end_us)
+            lo = max(0, start//40_000 - halo_frames)
+            right_us = end if getattr(store, 'request_window', False) else start + int(FE.CORE_US)
+            hi = min(frames, -(-(int(right_us) + halo)//40_000))
+            if hi <= lo:
+                raise ValueError('Empty local window')
+            local_shape = (2, hi - lo, 1, 1024)
+            mel_len = min(frames*4, hi*4) - lo*4
+            song_len = (frames + 11)//12
+        elif isinstance(store, LocalFeatureStore):
+            meta = store.records.get(audio)
+            if meta is None or 'decoded_samples' not in meta:
+                raise ValueError(f'Cannot derive graph signature for {audio}: local feature metadata missing')
+            samples = int(meta['decoded_samples'])
+            halo = int(FE.HALO_US if halo_us is None else halo_us)
+            halo_cells = halo//40_000
+            core = -(-int(FE.CORE_US)//40_000)
+            start, end = int(request.start_us), int(request.end_us)
+            lo = max(0, start//40_000 - halo_cells)
+            nominal_hi = start//40_000 + core + halo_cells
+            legacy_cells = samples//960
+            hi = min(legacy_cells, nominal_hi)
+            if hi <= lo:
+                raise ValueError('Empty local window')
+            local_shape = (3, hi - lo, 1024)
+            frames = (samples + 959)//960*4
+            mel_len = min(frames, nominal_hi*4) - lo*4
+            song_len = (((legacy_cells - 1)*40_000 + 20_000)//500_000 + 1
+                        if legacy_cells > 0 else 0)
+        else:
+            raise AssertionError('unreachable feature store')
+        return {
+            'local': (local_shape, 'torch.float32'),
+            'local_times': ((local_shape[1],), 'torch.float32'),
+            'local_valid': ((local_shape[1],), 'torch.bool'),
+            'song': ((song_len, 1024), 'torch.float32'),
+            'song_times': ((song_len,), 'torch.float32'),
+            'song_valid': ((song_len,), 'torch.bool'),
+            'mel': ((mel_len, 128), 'torch.float32'),
+            'mel_times': ((mel_len,), 'torch.float32'),
+            'mel_valid': ((mel_len,), 'torch.bool'),
+            'reference': ((1, 12), 'torch.float32'),
+            'reference_times': ((1,), 'torch.float32'),
+            'reference_valid': ((1,), 'torch.bool'),
+            'controls': ((7, 6), 'torch.float32'),
+            'mode': ((), 'torch.int64'),
+        }
+    controls = np.zeros((7, 6), np.float32)
+    try:
+        row = panel.row(index, controls=controls, halo_us=halo_us)
+    except TypeError:
+        row = panel.row(index, controls=controls)
+    inputs = row['inputs'] if isinstance(row, dict) and 'inputs' in row else row
+    return {key: (tuple(np.asarray(value).shape), _dtype_name(np.asarray(value).dtype))
+            for key, value in inputs.items() if hasattr(value, 'shape')}
+
+
+def _collate_input_signature(rows, input_shapes):
+    """The exact input tensor shapes/dtypes collate() will produce."""
+    if not rows:
+        raise ValueError('Cannot collate an empty batch')
+    input_shapes = input_shapes or {}
+    keys = set(rows[0])
+    if any(set(row) != keys for row in rows):
+        raise ValueError('Batch rows have different fields')
+    result = []
+    for key in sorted(keys):
+        shape0, dtype = rows[0][key]
+        if key in ('mode', 'controls'):
+            out = (len(rows),)+tuple(shape0)
+        elif key == 'local':
+            actual = max(row[key][0][1] for row in rows)
+            fixed = input_shapes.get('local', actual)
+            if fixed < actual:
+                raise ValueError('local exceeds the frozen input shape')
+            out = (len(rows), shape0[0], fixed)+tuple(shape0[2:])
+        else:
+            length = max(row[key][0][0] for row in rows)
+            stream = key.removesuffix('_times').removesuffix('_valid')
+            if stream == 'beat':
+                stream = 'mel'
+            fixed = input_shapes.get(stream, length)
+            if fixed < length or fixed < 1:
+                raise ValueError(f'{key} exceeds the frozen input shape')
+            out = (len(rows), fixed)+tuple(shape0[1:])
+        result.append((key, out, dtype))
+    return tuple(sorted(result))
+
+
+def _batch_signature(rows, token_lengths, input_shapes, sequence_buckets, vocab_size):
+    input_sig = _collate_input_signature(rows, input_shapes)
+    max_len = max(token_lengths)
+    if sequence_buckets:
+        seq_len = next((value for value in sequence_buckets if value >= max_len), None)
+        if seq_len is None:
+            raise ValueError('Sequence exceeds the largest frozen bucket')
+    else:
+        seq_len = ((max_len + 127)//128)*128
+    batch = len(rows)
+    seq_sig = tuple(sorted((
+        ('allowed', (batch, seq_len, vocab_size), 'torch.bool'),
+        ('fields', (batch, seq_len), 'torch.int64'),
+        ('targets', (batch, seq_len), 'torch.int64'),
+        ('times', (batch, seq_len), 'torch.float32'),
+        ('tokens', (batch, seq_len), 'torch.int64'),
+        ('valid', (batch, seq_len), 'torch.bool'),
+    )))
+    return (input_sig, seq_sig), seq_len
+
+
+class _GraphSignatureScanner:
+    """Derive full graph signatures from exposure metadata without loading audio.
+
+    The old pre-capture constructed every dataset item in the main process,
+    loading/hashing features O(steps) times. This scanner only reads the frozen
+    exposure, panel target/token metadata and context draws, then precapture
+    loads at most one real representative item per unique signature.
+    """
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.base = dataset.base if isinstance(dataset, GroupedExposureDataset) else dataset
+        self.panel = self.base.panel
+        self.input_shapes = getattr(self.base, 'input_shapes', None) or {}
+        self.sequence_buckets = getattr(self.base, 'sequence_buckets', None)
+        vocab = getattr(self.base, 'vocab', None)
+        self.vocab_size = int(vocab.size) if vocab is not None and hasattr(vocab, 'size') else None
+        self._chart_onsets = {}
+        self._siblings = {}
+        self._items = {}
+        self._feature_shapes = {}
+
+    def condition_key(self, index):
+        fn = getattr(self.base, 'condition_key', None)
+        if fn is not None:
+            return int(fn(index))
+        keys = getattr(self.base, 'phrase_keys', None)
+        return int(keys.get(int(index), int(index))) if keys is not None else int(index)
+
+    def chart_onsets(self, chart_index):
+        if chart_index not in self._chart_onsets:
+            arrays = self.panel._arrays(chart_index)
+            values = arrays[1] if isinstance(arrays, tuple) else arrays
+            onsets = np.asarray(values['onset_us'], np.int64)
+            if len(onsets) > 1 and not bool(np.all(onsets[1:] >= onsets[:-1])):
+                onsets = np.sort(onsets)
+            self._chart_onsets[chart_index] = onsets
+        return self._chart_onsets[chart_index]
+
+    def count_onsets(self, chart_index, lo, hi):
+        onsets = self.chart_onsets(chart_index)
+        return int(np.searchsorted(onsets, hi) - np.searchsorted(onsets, lo))
+
+    def siblings(self, chart_index):
+        if chart_index not in self._siblings:
+            index = getattr(self.base, 'siblings', None)
+            self._siblings[chart_index] = ([] if index is None
+                                           else list(index.siblings(chart_index)))
+        return self._siblings[chart_index]
+
+    def history_rows(self, record, request, draw):
+        settings = self.base.history
+        if not draw['applied']:
+            return 0
+        start, end, duration = request.start_us, request.end_us, request.duration_us
+        lengths = [v for v in settings['lengths_s'] if v <= draw['prefix_s']][::-1]
+        suffixes = [v for v in settings['suffix_lengths_s'] if v <= draw['suffix_s']][::-1]
+        use_prefix, use_suffix = start > 0, bool(draw['infill'] and end < duration)
+        if not use_prefix and not use_suffix:
+            return 0
+        prefix_options = lengths if use_prefix else [None]
+        suffix_options = suffixes if use_suffix else [None]
+        for prefix_s in prefix_options:
+            for suffix_s in suffix_options:
+                total = 0
+                if prefix_s is not None:
+                    region = (max(0, start - int(round(prefix_s*1e6))), start)
+                    total += 1 + self.count_onsets(record['chart_index'], *region)
+                if suffix_s is not None:
+                    region = (end, min(duration, end + int(round(suffix_s*1e6))))
+                    total += 1 + self.count_onsets(record['chart_index'], *region)
+                if 1 + total > settings['max_reference_rows']:
+                    continue
+                return total
+        return 0
+
+    def alternative_rows(self, record, request, draw):
+        index = getattr(self.base, 'siblings', None)
+        if index is None:
+            return None
+        chart_index = record['chart_index']
+        siblings = self.siblings(chart_index)
+        if not siblings:
+            return None
+        settings = self.base.alternative
+        mine = index.heads(chart_index)
+        denser = [j for j in siblings if index.heads(j) > mine]
+        other = [j for j in siblings if index.heads(j) <= mine]
+        side = denser if (draw['denser'] and denser) or not other else other
+        if not side:
+            return None
+        nearest = settings['nearest']
+        pick = draw['pick']
+        if pick < nearest:
+            j = min(side, key=lambda c: (abs(index.heads(c) - mine), c))
+        else:
+            u = (pick - nearest)/(1 - nearest) if nearest < 1 else 0.
+            j = side[min(len(side) - 1, int(u*len(side)))]
+        pad = int(round(settings['pad_s']*1e6))
+        region = (max(0, request.start_us - pad),
+                  min(request.duration_us, request.end_us + pad))
+        events = self.count_onsets(j, *region)
+        if events + 2 > settings['max_reference_rows']:
+            return None
+        return 1 + events
+
+    def reference_rows(self, index, record, request, slot_key):
+        history = getattr(self.base, 'history', None)
+        alternative = getattr(self.base, 'alternative', None)
+        if history is None and alternative is None:
+            return 1
+        condition_key = self.condition_key(index)
+        seed = int(getattr(self.base, 'history_seed', 0))
+        rows = 1
+        if history is not None:
+            from beatfcn.train.history_context import draw_history
+            rows += self.history_rows(record, request,
+                                      draw_history(history, seed, condition_key, slot_key))
+        if alternative is not None:
+            from beatfcn.train.alternative_context import draw_alternative
+            draw = draw_alternative(alternative, seed, condition_key, slot_key)
+            if draw['applied']:
+                extra = self.alternative_rows(record, request, draw)
+                if extra is not None:
+                    rows += extra
+        return rows
+
+    def sequence_length(self, index, rate, edit_seed):
+        record = self.panel.records[index]
+        if (rate is None and isinstance(self.panel, LocalRequestPanel)
+                and isinstance(record.get('tokens'), int)):
+            return int(record['tokens'])
+        request = event_request(record['request'])
+        events = self.panel.targets(index)
+        if rate is not None:
+            from beatfcn.train.counterfactual_density import edit_events_to_multiplier
+            events, _ = edit_events_to_multiplier(
+                events, request.start_us, request.end_us, float(rate), request.mode,
+                request.duration_us, seed=int(edit_seed))
+        from beatfcn.model.full_event_codec import encode_events
+        return len(encode_events(events, request, vocab=getattr(self.base, 'vocab', None)))
+
+    def row_shapes(self, index, record, request, rate, edit_seed, halo_us, slot_key):
+        feature_key = (index, halo_us)
+        if feature_key not in self._feature_shapes:
+            self._feature_shapes[feature_key] = _feature_row_shapes(
+                self.panel, index, record, request,
+                halo_us=halo_us if isinstance(self.base, CounterfactualExposureDataset) else None)
+        shapes = dict(self._feature_shapes[feature_key])
+        if isinstance(self.base, CounterfactualExposureDataset):
+            cells = max(1, -(-(int(request.end_us) - int(request.start_us))
+                             // int(self.base.cell_us)))
+            shapes['controls'] = ((7, 6), 'torch.float32')
+            shapes['intensity'] = ((cells, 3), 'torch.float32')
+            shapes['intensity_times'] = ((cells,), 'torch.float32')
+            shapes['intensity_valid'] = ((cells,), 'torch.bool')
+            ref_rows = (1 if rate is not None
+                        else self.reference_rows(index, record, request, slot_key))
+            shapes['reference'] = ((ref_rows, 12), 'torch.float32')
+            shapes['reference_times'] = ((ref_rows,), 'torch.float32')
+            shapes['reference_valid'] = ((ref_rows,), 'torch.bool')
+            if getattr(self.base, 'timing', None) is not None:
+                mel_len = shapes['mel'][0][0]
+                shapes['beat'] = ((mel_len, 12), 'torch.float32')
+        else:
+            cell_us = _panel_intensity_cell_us(self.panel)
+            if cell_us is not None:
+                cells = max(1, -(-(int(request.end_us) - int(request.start_us))
+                                 // int(cell_us)))
+                shapes.setdefault('intensity', ((cells, 3), 'torch.float32'))
+                shapes.setdefault('intensity_times', ((cells,), 'torch.float32'))
+                shapes.setdefault('intensity_valid', ((cells,), 'torch.bool'))
+        return shapes
+
+    def item_descriptors(self, base_index):
+        if base_index in self._items:
+            return self._items[base_index]
+        step = self.base.steps[base_index + self.base.start_update]
+        microbatch = int(self.base.microbatch)
+        keys = step.get('occurrences') if 'occurrences' in step else step.get('epochs')
+        rates = step.get('rates')
+        edit_seeds = step.get('edit_seeds')
+        descriptors = []
+        for offset in range(0, 4, microbatch):
+            ids = step['indices'][offset:offset+microbatch]
+            if not ids:
+                continue
+            rows, token_lengths = [], []
+            for slot in range(offset, offset + len(ids)):
+                index = step['indices'][slot]
+                record = self.panel.records[index]
+                request = event_request(record['request'])
+                rate = rates[slot] if rates is not None else None
+                edit_seed = edit_seeds[slot] if edit_seeds is not None else 0
+                slot_key = keys[slot] if keys is not None else 0
+                halo_us = None
+                if (isinstance(self.base, CounterfactualExposureDataset)
+                        and getattr(self.base, 'halo_range', None) is not None):
+                    halo_us = self.base.draw_halo(self.condition_key(index), edit_seed)
+                rows.append(self.row_shapes(index, record, request, rate, edit_seed,
+                                            halo_us, slot_key))
+                token_lengths.append(self.sequence_length(index, rate, edit_seed))
+            if self.vocab_size is None:
+                from beatfcn.model.full_event_codec import EventVocabulary
+                self.vocab_size = EventVocabulary().size
+            signature, seq_len = _batch_signature(
+                rows, token_lengths, self.input_shapes, self.sequence_buckets,
+                self.vocab_size)
+            descriptors.append((len(descriptors), signature, seq_len, len(ids)))
+        self._items[base_index] = descriptors
+        return descriptors
+
+    def merged_signature(self, base_descriptors):
+        rows = []
+        seq_maps = []
+        rows_total = 0
+        for descriptors in base_descriptors:
+            for _, signature, _, count in descriptors:
+                rows_total += count
+                input_map = {key: (shape[1:], dtype)
+                             for key, shape, dtype in signature[0]}
+                rows.extend([input_map]*count)
+                seq_maps.append({key: (shape[1:], dtype)
+                                 for key, shape, dtype in signature[1]})
+        input_sig = _collate_input_signature(rows, {})
+        max_len = max(int(seq['targets'][0][0]) for seq in seq_maps)
+        merged_len = ((max_len + 127)//128)*128
+        seq_sig = []
+        for key in sorted(seq_maps[0]):
+            dtype = seq_maps[0][key][1]
+            tail = seq_maps[0][key][0][1:]
+            seq_sig.append((key, (rows_total, merged_len)+tuple(tail), dtype))
+        return (input_sig, tuple(sorted(seq_sig))), merged_len
+
+    def collect(self, max_signatures):
+        """Return (order, representatives, meta) or (None, count) over limit."""
+        order, representatives, meta = [], {}, {}
+        def add(signature, representative, rows, seq_len):
+            if signature not in representatives:
+                representatives[signature] = representative
+                order.append(signature)
+                meta[signature] = (rows, seq_len)
+            return max_signatures is None or len(representatives) <= max_signatures
+        if isinstance(self.dataset, GroupedExposureDataset):
+            groups, max_tokens = self.dataset.groups, self.dataset.max_tokens
+            for group_index in range(len(self.dataset)):
+                base_indices = [group_index*groups + k for k in range(groups)]
+                base_descs = [self.item_descriptors(index) for index in base_indices]
+                flat = [item for descriptors in base_descs for item in descriptors]
+                if max_tokens and flat and max(item[2] for item in flat) > max_tokens:
+                    for base_index, descriptors in zip(base_indices, base_descs):
+                        for batch_index, signature, seq_len, rows in descriptors:
+                            if not add(signature, ('base', base_index, batch_index),
+                                       rows, seq_len):
+                                return None, len(representatives)
+                else:
+                    signature, seq_len = self.merged_signature(base_descs)
+                    if not add(signature, ('group', group_index, 0),
+                               sum(item[3] for item in flat), seq_len):
+                        return None, len(representatives)
+        else:
+            for item_index in range(len(self.dataset)):
+                for batch_index, signature, seq_len, rows in self.item_descriptors(item_index):
+                    if not add(signature, ('dataset', item_index, batch_index),
+                               rows, seq_len):
+                        return None, len(representatives)
+        return order, representatives, meta
+
+
+def graph_signature_plan(exposure, panel, microbatch, exposure_stride, sequence_buckets,
+                         grouped_max_tokens, *, dataset=None):
+    """Map every (batch_rows, sequence_length) the loader will produce to a source.
+
+    With a real ``dataset`` the shapes come from the actual loader items, so
+    counterfactual target edits, sequence buckets and context inputs are all
+    reflected.  The panel.records estimate remains only for legacy callers
+    without a dataset (native targets and no context).
+    """
+    if dataset is not None:
+        scanner = _GraphSignatureScanner(dataset)
+        collected = scanner.collect(None)
+        order, representatives, meta = collected
+        needed = {}
+        for signature in order:
+            kind, item_index, batch_index = representatives[signature]
+            rows, seq_len = meta[signature]
+            needed.setdefault((rows, seq_len), (kind, item_index, batch_index))
+        return needed
+    buckets = list(sequence_buckets or ())
+
+    def seq_length(raw):
+        if buckets:
+            return next((value for value in buckets if value >= raw), None)
+        return ((raw + 127)//128)*128
+
+    def step_length(update):
+        return seq_length(max(panel.records[i]['tokens'] for i in update['indices']))
+
+    needed = {}
+    if microbatch <= 4:
+        for index, update in enumerate(exposure['steps']):
+            for offset in range(0, 4, microbatch):
+                ids = update['indices'][offset:offset+microbatch]
+                if not ids:
+                    continue
+                length = seq_length(max(panel.records[i]['tokens'] for i in ids))
+                if length is not None:
+                    needed.setdefault((len(ids), length), ('step', index))
+    else:
+        for start in range(0, len(exposure['steps']), exposure_stride):
+            group = exposure['steps'][start:start+exposure_stride]
+            if len(group) != exposure_stride:
+                continue
+            lengths = [step_length(update) for update in group]
+            if any(length is None for length in lengths):
+                continue
+            if grouped_max_tokens and max(lengths) > grouped_max_tokens:
+                for step_index, length in zip(range(start, start+exposure_stride), lengths):
+                    needed.setdefault((4, length), ('step', step_index))
+            else:
+                merged = ((max(lengths) + 127)//128)*128
+                needed.setdefault((4*exposure_stride, merged), ('group', start))
+    return needed
+
+
+def precapture_graph(graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                     prepare_step, to_device, onset_settings, *, dataset=None,
+                     max_signatures=MAX_GRAPH_SIGNATURES):
+    """Capture every microbatch/grouped signature the training loop can need.
+
+    When the production loader is available its dataset signatures are derived
+    from exposure metadata/target tokens/context draws without loading audio
+    features; only one real representative item per unique signature is built
+    to capture. Variable-context signatures are capped by ``max_signatures``
+    (default 64); over the cap or on any prediction mismatch the runner warns
+    and falls back to eager training instead of unbounded graph memory.
+    """
+    if dataset is not None:
+        scanner = _GraphSignatureScanner(dataset)
+        collected = scanner.collect(max_signatures)
+        if collected[0] is None:
+            message = (f'CUDA Graph pre-capture found more than {max_signatures} distinct '
+                       'input/sequence signatures (variable context reference shapes?); '
+                       'falling back to eager training. Fix input_shapes.reference or '
+                       'raise cuda_graph_max_signatures explicitly.')
+            warnings.warn(message, RuntimeWarning, stacklevel=2)
+            graph_step.precapture_disabled = True
+            graph_step.precapture_reason = message
+            return []
+        order, representatives, _ = collected
+        captured = set()
+        captured_buckets = set()
+        item_cache = {}
+        for signature in order:
+            kind, item_index, batch_index = representatives[signature]
+            owner = dataset.base if kind == 'base' else dataset
+            cache_key = (kind, item_index)
+            if cache_key not in item_cache:
+                item_cache[cache_key] = owner[item_index]
+            prepared = item_cache[cache_key]['batches']
+            batch = prepared[0] if kind == 'group' else prepared[batch_index]
+            ids, cpu_inputs, cpu_sequence = batch
+            actual = _graph_batch_signature(cpu_inputs, cpu_sequence)
+            if actual != signature:
+                message = ('CUDA Graph pre-capture signature prediction disagreed with '
+                           'the real loader item; falling back to eager training')
+                warnings.warn(message, RuntimeWarning, stacklevel=2)
+                graph_step.precapture_disabled = True
+                graph_step.precapture_reason = message
+                return []
+            group_type_requests = None
+            if microbatch < 4:
+                group_type_requests, _ = microbatch_group_context(
+                    item_cache[cache_key]['batches'], plan, onset_settings)
+            if group_type_requests is not None:
+                graph_step.set_type_group(group_type_requests)
+            if signature in captured:
+                continue
+            captured.add(signature)
+            captured_buckets.add(int(cpu_sequence['targets'].shape[1]))
+            inp, sequence = to_device(cpu_inputs, cpu_sequence)
+            graph_step.capture(inp, sequence)
+            del inp, sequence
+        return sorted(captured_buckets)
+    needed = graph_signature_plan(exposure, panel, microbatch, exposure_stride,
+                                  plan.get('sequence_buckets'), plan.get('grouped_max_tokens'))
+    descriptors = sorted(set(needed.values()), key=lambda item: (item[0], item[1]))
+    captured = set()
+    for kind, index in descriptors:
+        if kind == 'step':
+            prepared = prepare_step(exposure['steps'][index])
+        else:
+            base_batches = []
+            for step in exposure['steps'][index:index+exposure_stride]:
+                base_batches.extend(prepare_step(step))
+            rows = []
+            for ids, cpu_inputs, cpu_sequence in base_batches:
+                for row in range(len(ids)):
+                    rows.append({section: {key: value[row].numpy() for key, value in tensors.items()}
+                                 for section, tensors in [('inputs', cpu_inputs),
+                                                          ('sequence', cpu_sequence)]})
+            inputs, sequence = collate(rows)
+            ids = [i for batch in base_batches for i in batch[0]]
+            prepared = [(ids, inputs, sequence)]
+        group_type_requests = None
+        if microbatch < 4:
+            group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
+        if group_type_requests is not None:
+            graph_step.set_type_group(group_type_requests)
+        for ids, cpu_inputs, cpu_sequence in prepared:
+            inp, sequence = to_device(cpu_inputs, cpu_sequence)
+            captured.add(int(sequence['targets'].shape[1]))
+            graph_step.capture(inp, sequence)
+            del inp, sequence
+    return sorted(captured)
+
+
 def run(plan_path, resume=False, yield_after=None):
     plan = json.loads(plan_path.read_text())
     continuation_modes = [key for key in ('resume_checkpoint', 'initialize_from', 'stage_from')
@@ -335,8 +952,8 @@ def run(plan_path, resume=False, yield_after=None):
         if plan.get('cuda_graph'):
             raise ValueError('onset_head auxiliary loss is not wired into CUDA Graph capture')
     microbatch = plan.get('physical_microbatch_requests', 2)
-    if microbatch not in (1, 2, 4, 8, 16) or any(len(step['indices']) != 4 for step in exposure['steps']):
-        raise ValueError('Expected four effective requests and physical microbatch one or two')
+    if microbatch not in (1, 2, 3, 4, 8, 16) or any(len(step['indices']) != 4 for step in exposure['steps']):
+        raise ValueError('Expected four effective requests and physical microbatch 1, 2, 3, 4, 8, or 16')
     if microbatch > 4 and not plan.get('multiprocess_loader'):
         raise ValueError('Grouped physical microbatches require the exposure loader')
     exposure_stride = max(1, microbatch//4)
@@ -463,14 +1080,12 @@ def run(plan_path, resume=False, yield_after=None):
     gpu_stop = threading.Event()
 
     def gpu_sampler():
-        import subprocess as sp
         while not gpu_stop.is_set():
             try:
-                out = sp.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
-                              '--format=csv,noheader,nounits'], capture_output=True, text=True,
-                             timeout=5).stdout.strip()
-                util, mem = [int(float(x)) for x in out.splitlines()[0].split(',')]
-                gpu_samples.append((time.monotonic(), util, mem))
+                sample = read_gpu_usage()
+                if sample is not None:
+                    util, mem = sample
+                    gpu_samples.append((time.monotonic(), util, mem))
             except Exception:
                 pass
             gpu_stop.wait(2.0)
@@ -731,10 +1346,13 @@ def run(plan_path, resume=False, yield_after=None):
         if graph_step is not None:
             report['cuda_graph'] = graph_step.summary()
         if gpu_samples:
-            utils=[u for _,u,_ in gpu_samples]
-            report['gpu_util_mean_percent']=round(sum(utils)/len(utils),2)
-            report['gpu_util_max_percent']=max(utils)
-            report['gpu_memory_max_mib']=max(m for _,_,m in gpu_samples)
+            utils = [u for _, u, _ in gpu_samples if u is not None]
+            mems = [m for _, _, m in gpu_samples if m is not None]
+            if utils:
+                report['gpu_util_mean_percent'] = round(sum(utils)/len(utils), 2)
+                report['gpu_util_max_percent'] = max(utils)
+            if mems:
+                report['gpu_memory_max_mib'] = max(mems)
         report.update(phase=phase, attempt_wall_s=time.monotonic()-started, memory=memory(device),
                       observed_at_unix=time.time())
         write_json(output, report)
@@ -940,33 +1558,22 @@ def run(plan_path, resume=False, yield_after=None):
             # This keeps cudaHostAlloc/pin_memory out of capture, and removes
             # warmup/capture stalls from the measured training window.
             capture_tick = time.monotonic()
-            chosen = {}
-            for update_index, update in enumerate(exposure['steps']):
-                tokens = max(panel.records[i]['tokens'] for i in update['indices'])
-                bucket = next((value for value in plan['sequence_buckets'] if value >= tokens), None)
-                if bucket is None or bucket in chosen:
-                    continue
-                chosen[bucket] = (update_index, update)
-                if len(chosen) == len(plan['sequence_buckets']):
-                    break
             graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
-            for bucket in sorted(chosen):
-                update_index, update = chosen[bucket]
-                prepared = prepare_step(update)
-                group_type_requests = None
-                if microbatch < 4:
-                    group_type_requests, _ = microbatch_group_context(prepared, plan, onset_settings)
-                if group_type_requests is not None:
-                    graph_step.set_type_group(group_type_requests)
-                for ids, cpu_inputs, cpu_sequence in prepared:
-                    inp, sequence = to_device(cpu_inputs, cpu_sequence)
-                    graph_step.capture(inp, sequence)
-                    del inp, sequence
-            optimizer.zero_grad(set_to_none=False)
-            sync(device)
+            captured_buckets = precapture_graph(
+                graph_step, exposure, panel, plan, microbatch, exposure_stride,
+                prepare_step, to_device, onset_settings,
+                dataset=getattr(loader, 'dataset', None),
+                max_signatures=int(plan.get('cuda_graph_max_signatures', MAX_GRAPH_SIGNATURES)))
             report['graph_precapture_s'] = time.monotonic()-capture_tick
-            report['graph_precapture_buckets'] = sorted(chosen)
-            report['cuda_graph'] = graph_step.summary()
+            if getattr(graph_step, 'precapture_disabled', False):
+                report['cuda_graph_disabled'] = getattr(
+                    graph_step, 'precapture_reason', 'signature limit or mismatch')
+                graph_step = None
+            else:
+                optimizer.zero_grad(set_to_none=False)
+                sync(device)
+                report['graph_precapture_buckets'] = captured_buckets
+                report['cuda_graph'] = graph_step.summary()
         if device == 'cuda':
             threading.Thread(target=gpu_sampler, daemon=True).start()
         pending = collections.deque() if loader_iter is None else None
@@ -1017,12 +1624,14 @@ def run(plan_path, resume=False, yield_after=None):
                         graph_step.set_scale(scaler.get_scale() if scaler is not None else 1.)
                     loss_sum_gpu = torch.zeros((), device=device)
                     unscaled_sum_gpu = torch.zeros((), device=device)
-                    loss_batches = 0
+                    unscaled_requests = 0
                     replay_events = []
                 step_tokens = 0
                 step_frames = 0
                 step_tok_ce = 0.
+                step_tok_ce_requests = 0
                 step_tok_ce_weight = 0
+                now_loss_entries = []
                 batch_composition = []
                 for ids, cpu_inputs, cpu_sequence in prepared:
                     tick = time.monotonic()
@@ -1061,8 +1670,6 @@ def run(plan_path, resume=False, yield_after=None):
                             allow_capture=False)
                         if graph_loss is not None:
                             loss_sum_gpu.add_(graph_loss.detach() / scale)
-                            unscaled_sum_gpu.add_(graph_loss.detach() / (scale*weight))
-                            loss_batches += 1
                     micro_profiler = None
                     if graph_loss is None and profile_next_micro:
                         micro_profiler = torch.profiler.profile(activities=[
@@ -1095,8 +1702,6 @@ def run(plan_path, resume=False, yield_after=None):
                         else:
                             loss.backward()
                         loss_sum_gpu.add_(loss.detach())
-                        unscaled_sum_gpu.add_(loss.detach() / weight)
-                        loss_batches += 1
                     if micro_profiler is not None:
                         micro_profiler.stop()
                         operators = [event.key for event in micro_profiler.key_averages()
@@ -1112,16 +1717,21 @@ def run(plan_path, resume=False, yield_after=None):
                         replay_events.append((event_start, event_end))
                     micro = (graph_loss.detach()/scale) if graph_loss is not None else loss
                     if micro is not None and weight:
-                        micro_loss = float(micro.detach())/float(weight)
+                        main_loss_value = micro.detach()/float(weight)
+                        micro_loss = float(main_loss_value)
                         if micro_loss == micro_loss and abs(micro_loss) != float('inf'):
-                            loss_window.append(micro_loss)
+                            loss_window.append((micro_loss, len(ids)))
                             del loss_window[:-25]
+                            now_loss_entries.append((micro_loss, len(ids)))
+                            unscaled_sum_gpu.add_(main_loss_value * len(ids))
+                            unscaled_requests += len(ids)
                             try:
                                 micro_tokens = int(sequence['valid'].sum())
                             except (KeyError, TypeError):
                                 micro_tokens = 0
                             if micro_tokens:
-                                step_tok_ce += micro_loss*micro_tokens
+                                step_tok_ce += micro_loss*len(ids)
+                                step_tok_ce_requests += len(ids)
                                 step_tok_ce_weight += micro_tokens
                     report['train_s'] += time.monotonic()-tick
                     # Actual (possibly edited) target tokens, not the native tape count.
@@ -1159,11 +1769,11 @@ def run(plan_path, resume=False, yield_after=None):
                     record_optimizer_update_health(report, step, finite)
                     accum_count = 0
                     report['optimizer_updates'] = report.get('optimizer_updates', 0)+1
-                    count = max(loss_batches, 1)
                     report['latest_train_objective'] = finite_or_none(loss_sum_gpu)
                     report['latest_train_ce'] = finite_or_none(loss_sum_gpu) if not plan.get('loss') else None
-                    report['latest_train_ce_unscaled'] = (finite_or_none(float(unscaled_sum_gpu)/count)
-                        if not plan.get('loss') else None)
+                    report['latest_train_ce_unscaled'] = (
+                        finite_or_none(float(unscaled_sum_gpu)/unscaled_requests)
+                        if not plan.get('loss') and unscaled_requests else None)
                     if (device == 'cuda' and plan.get('empty_cache_every', 5)
                             and step % int(plan.get('empty_cache_every', 5)) == 0):
                         # Reserved memory crept across changing sequence shapes
@@ -1207,15 +1817,15 @@ def run(plan_path, resume=False, yield_after=None):
                     sample = gpu_samples[-1] if gpu_samples else (0, None, None)
                     print(json.dumps(dict(phase='train', step=step,
                         updates=report.get('optimizer_updates'),
-                        tok_ce=(round(step_tok_ce/step_tok_ce_weight, 5)
-                                if step_tok_ce_weight else None),
+                        tok_ce=(round(step_tok_ce/step_tok_ce_requests, 5)
+                                if step_tok_ce_requests else None),
                         loss_scope='composite objective; tok_ce is legacy naming, not pure CE',
                         composition=batch_composition,
                         source_exposures=[dict(step=source['effective_update'],rates=source.get('rates'))
                             for source in exposure['steps'][step-exposure_stride:step]],
                         tokens=step_tok_ce_weight,
-                        loss=(round(sum(loss_window)/len(loss_window), 5) if loss_window else None),
-                        loss_now=(round(loss_window[-1], 5) if loss_window else None),
+                        loss=(round(weighted_mean(loss_window), 5) if loss_window else None),
+                        loss_now=(round(weighted_mean(now_loss_entries), 5) if now_loss_entries else None),
                         objective=report.get('latest_train_objective'),
                         ce=report.get('latest_train_ce_unscaled'),
                         grad=report.get('gradient_norm'),
@@ -1343,7 +1953,7 @@ def run(plan_path, resume=False, yield_after=None):
                 normalize_charter_timing(plan['charter_timing']), root=ROOT)
             timing_provider = lambda state, request: timing_table.segments(state['chart_id'])
         alternative_provider = None
-        if plan.get('alternative_context'):
+        if plan.get('alternative_context') is not None and plan.get('alternative_context') is not False:
             from beatfcn.train.alternative_context import (normalize_alternative_context,
                 sibling_provider)
             from beatfcn.train.history_context import chart_arrays
@@ -1370,7 +1980,8 @@ def run(plan_path, resume=False, yield_after=None):
                     sibling_chart['chart_id'], chart_arrays(panel, sibling_index))
             if sibling_map:
                 alternative_provider = sibling_provider(sibling_map, pad_s=alt_settings['pad_s'])
-        history_reference = bool(plan.get('history_context'))
+        history_reference = (plan.get('history_context') is not None
+                             and plan.get('history_context') is not False)
         generated = generate_complete_songs(model, panel.features, songs, device=device,
             batch_size=plan['generation_batch_size'], token_cap=plan['generation_token_cap'],
             max_wall_s=plan['max_generation_wall_s'], history_reference=history_reference, on_progress=progress,
@@ -1379,7 +1990,9 @@ def run(plan_path, resume=False, yield_after=None):
         gen.update(complete=generated['complete'], wall_s=generated['wall_s'],
             completed_songs=sum(s['complete'] for s in generated['songs']),
             failures={s['chart_id']: s['failure'] for s in generated['songs'] if s['failure']},
-            history_reference=False, human_review_complete=False)
+            history_reference=bool(generated.get('history_reference', history_reference)),
+            history_reference_requested=bool(history_reference),
+            human_review_complete=False)
         write_json(target, gen)
         report['generation'].append(dict(step=report['updates'], report=plan['generation_output'],
             complete_songs=gen['completed_songs'], expected_songs=20, human_review_complete=False))

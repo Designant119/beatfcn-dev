@@ -138,6 +138,126 @@ class BestOfTests(unittest.TestCase):
         self.assertIsNone(wb.onset_probe(FullEventModel(FullEventConfig(d=32, heads=4, kv_heads=2, ffn=64,
             encoder_layers=1, decoder_layers=1, tap_dim=64, taps=2, bands=1, band_slots=1, mel_bins=0)).eval()))
 
+    def test_onset_probe_chunks_large_batches(self):
+        from beatfcn.model.full_event_generate import ENCODE_CHUNK_ROWS
+        seen = []
+
+        class ChunkModel:
+            training = False
+            c = SimpleNamespace(onset_head=True)
+
+            def encode(self, inputs):
+                rows = len(inputs['mode'])
+                seen.append(rows)
+                times = torch.arange(0, 1, .1)[None].repeat(rows, 1)
+                return dict(onset_logits=torch.zeros(rows, times.shape[1], 1),
+                            onset_times=times,
+                            onset_valid=torch.ones_like(times, dtype=torch.bool))
+
+        model = ChunkModel()
+        probe = wb.onset_probe(model)
+        rows = ENCODE_CHUNK_ROWS * 2 + 1
+        requests = [SimpleNamespace(start_us=0, end_us=1_000_000) for _ in range(rows)]
+        out = probe(model, dict(mode=torch.zeros(rows, dtype=torch.long)),
+                    requests, [None]*rows)
+        self.assertEqual(len(out), rows)
+        self.assertTrue(seen and all(n <= ENCODE_CHUNK_ROWS for n in seen))
+        self.assertEqual(sum(seen), rows)
+
+    def test_kind_bias_stays_in_continuous_spec_and_never_reaches_generic_generate(self):
+        from beatfcn.model.full_event_codec import EventRequest
+        args = SimpleNamespace(kind_bias={'drag': 1.0})
+        g = wb.make_generator(1.0, None, 0, decode_options=wb.decode_options(args))
+        self.assertEqual(g.continuous['kind_bias'], {'drag': 1.0})
+        seen = {}
+
+        def fake_generate(model, inputs, requests, max_tokens, *, temperature=None, top_p=None,
+                          generator=None, **kwargs):
+            seen.update(kwargs)
+            return [dict(complete=True, tokens=[], events=[], failure=None) for _ in requests]
+
+        with patch('beatfcn.model.full_event_generate.generate_batch', fake_generate):
+            g(SimpleNamespace(training=False),
+              {'mode': [1], 'local': torch.zeros(1, 2, 2, 1, 4)},
+              [EventRequest('phira', 0, 8_000_000, 8_000_000)], 1)
+        self.assertNotIn('kind_bias', seen)
+
+    def test_kind_bias_does_not_break_legacy_or_preset_first_pass(self):
+        samples, _ = run_pool(1, kind_bias={'drag': 1.0})
+        self.assertEqual(len(samples), 1)
+        with patch('beatfcn.model.local_song_rollout.request_inputs', fake_inputs), \
+             patch('beatfcn.model.full_event_generate.generate_batch', stub_generate_batch):
+            result, decoding = wb.model_drafts(
+                args(scheduler='continuous', kind_bias={'drag': 1.0}),
+                dict(songs=SONGS), FakeOnsetModel(), None, intensity_dim=0, cell_us=100_000)
+        self.assertTrue(result['songs'])
+        self.assertEqual(decoding['rule'], 'ancestral')
+
+    def test_kind_bias_requires_continuous_scheduler(self):
+        import contextlib
+        import io
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ['run_workflow_benchmark', '--local-smoke', '--out-dir', tmp,
+                    '--kind-bias', '{"drag": 1.0}']
+            stderr = io.StringIO()
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stderr(stderr), \
+                 self.assertRaises(SystemExit):
+                wb.main()
+            self.assertIn('--kind-bias needs --scheduler continuous', stderr.getvalue())
+
+    def test_kind_bias_is_recorded_normalized_and_bound_into_resume_identity(self):
+        a = args(kind_bias={'drag': 1, 'flick': .5})
+        decoding = wb.draft_decoding(a, 1.0, 5)
+        self.assertEqual(decoding['kind_bias'], {'drag': 1.0, 'flick': 0.5})
+        self.assertEqual(list(decoding['kind_bias']), ['drag', 'flick'])
+        self.assertNotIn('kind_bias', wb.draft_decoding(args(), 1.0, 5))
+        identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='raw')
+        previous = dict(decoding=decoding, checkpoint=dict(sha256='s', weights='raw'))
+        self.assertTrue(wb.resume_identity_matches(previous, identity, decoding))
+        changed = dict(decoding, kind_bias={'drag': 0.5})
+        self.assertFalse(wb.resume_identity_matches(previous, identity, changed))
+
+    def test_grammar_dead_end_is_finished_and_not_retried_on_resume(self):
+        from beatfcn.train.rollout_resume import resume_deadline_prefix
+        state = dict(chart_id='phira:aaaa', complete=False, failure='grammar_dead_end',
+                     cores=[], events=[], next_start_us=0, duration_us=17_000_000)
+        self.assertTrue(wb.finished_pair(state))
+        self.assertIsNone(resume_deadline_prefix(state))
+        deadline_state = dict(state, failure='generation_deadline')
+        self.assertFalse(wb.finished_pair(deadline_state))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            completed = {(5, 'phira:aaaa'): state,
+                         (5, 'phira:bbbb'): dict(state, chart_id='phira:bbbb')}
+            progress = wb.ProgressWriter(out, SONGS, [5], completed=completed)
+            snapshot = progress.snapshot()
+            self.assertEqual(snapshot['pairs_done'], snapshot['pairs_total'])
+            self.assertEqual(snapshot['pairs_done'], 2)
+            (out/'samples.jsonl').write_text(json.dumps(dict(seed=5, state=state))+'\n')
+            a = SimpleNamespace(seed=5, temperature='1', top_p=None, token_cap=64,
+                                scheduler='legacy', batch_size=4, resume=True,
+                                local_smoke=False, progress=None, decode_stats=None,
+                                best_of=1)
+            decoding = json.loads(json.dumps(wb.draft_decoding(
+                a, wb.parse_temperature(a.temperature), a.seed)))
+            identity = dict(path=None, sha256=None, weights='raw')
+            (out/'run-meta.json').write_text(json.dumps(dict(
+                decoding=decoding, checkpoint=dict(sha256=None, weights='raw'))))
+            seen = {}
+            def fake_sample_pool(*args, **kwargs):
+                seen['completed'] = dict(a.completed)
+                seen['pairs'] = a.progress.pairs
+                return [dict(seed=5, result=dict(songs=[
+                    state, dict(state, chart_id='phira:bbbb')], wall_s=0.))], None
+            with patch.object(wb, 'sample_pool', fake_sample_pool):
+                samples, _ = wb.decode_samples(
+                    a, out, dict(songs=SONGS), FakeOnsetModel(), None, identity,
+                    intensity_dim=0, cell_us=100_000, condition_provider=None, pool_n=1)
+            self.assertEqual(set(seen['completed']), {(5, 'phira:aaaa')})
+            self.assertEqual(seen['pairs'], 1)
+            self.assertEqual(len(samples), 1)
+
     def test_song_score_prefers_complete_then_score_then_lowest_seed(self):
         core = lambda lo, hi, ok=True: dict(start_us=lo, end_us=hi, complete=ok)  # noqa: E731
         tap = lambda t: dict(onset_us=t, end_us=t, type='tap', lane=-1)  # noqa: E731

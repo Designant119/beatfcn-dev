@@ -819,6 +819,9 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
     import inspect
     import torch
     options = dict(decode_options or {})
+    # kind_bias is a ContinuousDecoder-only option; never forward it to the
+    # generic generate_batch closure (legacy/grouped and preset_shaped's first pass).
+    kind_bias = options.pop('kind_bias', None)
     if onset_fusion:
         options['onset_fusion'] = dict(weight=float(onset_fusion))
 
@@ -855,7 +858,10 @@ def make_generator(temperature, top_p, seed, field_temperature=None, decode_opti
         return out
     generator.row_generators = row_generators
     if options.get('fast', True):
-        generator.continuous = dict({k: v for k, v in options.items() if k != 'fast'},
+        continuous = {k: v for k, v in options.items() if k != 'fast'}
+        if kind_bias is not None:
+            continuous['kind_bias'] = kind_bias
+        generator.continuous = dict(continuous,
                                     temperature=None if temperature is None else float(temperature), top_p=top_p,
                                     field_temperature=field_temperature, guidance=guidance, stats=stats,
                                     on_step=on_step)
@@ -873,9 +879,19 @@ def decode_options(args):
         options['autocast'] = args.autocast
     if getattr(args, 'compile_decode', False):
         options['compile_decode'] = True
-    if getattr(args, 'kind_bias', None):
-        options['kind_bias'] = args.kind_bias
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        options['kind_bias'] = kind_bias
     return options
+
+
+def normalize_kind_bias(value):
+    """Canonical {note_type: float log-prob bias} or None when disabled."""
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('kind_bias must be an object mapping note types to biases')
+    return {str(key): float(bias) for key, bias in sorted(value.items())}
 
 
 def onset_probe(model):
@@ -894,7 +910,8 @@ def onset_probe(model):
 
     @torch.no_grad()
     def probe(model, inputs, requests, states):
-        memory = model.encode(inputs)
+        from beatfcn.model.full_event_generate import _encode
+        memory = _encode(model, inputs)
         logits = memory['onset_logits'].float()
         if logits.ndim == 3:
             logits = logits[..., 0]
@@ -967,8 +984,10 @@ def remaining_wall_s(args):
 
 
 def finished_pair(state):
-    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap / legality ones would repeat."""
-    return bool(state['complete']) or state['failure'] in ('core_token_limit', 'independent_legality')
+    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap /
+    legality / deterministic grammar dead-end ones would repeat identically."""
+    return bool(state['complete']) or state['failure'] in (
+        'core_token_limit', 'independent_legality', 'grammar_dead_end')
 
 
 def load_samples(path, *, repair=False):
@@ -1137,6 +1156,9 @@ def draft_decoding(args, temperature, seed):
     if getattr(args, 'onset_fusion', None):
         out['onset_fusion'] = dict(weight=float(args.onset_fusion), window_ms=20, floor=1e-4,
                                    fields=['head_block', 'head_cell', 'head_ms'])
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        out['kind_bias'] = kind_bias
     if getattr(args, 'charter_timing', None):
         out['charter_timing_input'] = dict(getattr(args, 'charter_timing_identity', None) or {},
             label='charter_timing_input', reference='primary reference (freeze_panel hash-chosen chart)',
@@ -1879,59 +1901,54 @@ def local_smoke_model(args, panel):
     return model, store, keep, dict(path=None, sha256=None, note='RANDOM-INIT smoke model; plumbing only'), 3, 100_000
 
 
-def validate_checkpoint_plan(saved, plan, plan_sha):
+def validate_checkpoint_plan(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
     """Reject scoring a checkpoint with a plan that did not produce it.
 
-    ``beatfcn.evolve-checkpoint.v1`` files do not store plan_sha256/progress and
-    surgery may change the model config, so only their vocabulary layout can be
-    checked against the plan; they still load with their own saved config.
+    Delegates to checkpoint_resume.validate_checkpoint_plan so workflow,
+    continuation and benchmark v2 share the exact metadata, base-plan override
+    and legacy opt-in policy; ValueError is surfaced as SystemExit for this CLI.
     """
-    from dataclasses import asdict
-    from beatfcn.model.full_event_codec import EventVocabulary
-    from beatfcn.model.full_event_model import FullEventConfig
-    evolved = saved.get('schema') == 'beatfcn.evolve-checkpoint.v1'
-    if not evolved:
-        if saved.get('plan_sha256') != plan_sha:
-            raise SystemExit('Checkpoint was not produced by the exact --plan file')
-        if saved.get('config') != asdict(FullEventConfig(**plan['config'])):
-            raise SystemExit('Checkpoint model config disagrees with the plan')
-    from beatfcn.train.exposure_loader import checkpoint_vocabulary_matches
-    if not checkpoint_vocabulary_matches(saved, plan.get('vocabulary')):
-        raise SystemExit('Checkpoint vocabulary disagrees with the plan')
-    if not evolved:
-        halo_us = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
-        saved_halo = (saved.get('progress') or {}).get('halo_us')
-        saved_halo = 4_000_000 if saved_halo is None else int(saved_halo)
-        if saved_halo != halo_us:
-            raise SystemExit('Checkpoint halo_us disagrees with the plan')
+    from beatfcn.train.checkpoint_resume import validate_checkpoint_plan as validate
+    try:
+        validate(saved, plan, plan_sha,
+                 allow_legacy_plan_window=allow_legacy_plan_window)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def validate_tape_binding(root, tape, plan):
     """A checkpoint benchmark must score the synthetic tape its plan trained on."""
+    from beatfcn.train.checkpoint_resume import (plan_tape_digest, plan_tape_expected_sha,
+                                                 plan_tape_path)
     plan_tape = plan.get('tape')
-    expected = (plan.get('inputs_sha256') or {}).get(plan_tape) if plan_tape else None
-    if expected:
-        tape_path = Path(tape)
-        if not tape_path.is_absolute():
-            tape_path = Path(root) / tape_path
-        actual = sha_file(tape_path)
-        if actual != expected:
-            raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
-        return actual
     if not plan_tape:
         raise SystemExit('--plan has no tape to bind --tape against')
-    plan_tape_path = Path(plan_tape)
-    if not plan_tape_path.is_absolute():
-        plan_tape_path = Path(root) / plan_tape_path
+    plan_tape_path = plan_tape_path(root, plan)
+    expected = plan_tape_expected_sha(root, plan)
+    tape_path = Path(tape)
+    if not tape_path.is_absolute():
+        tape_path = Path(root) / tape_path
+    if expected:
+        if not plan_tape_path.is_file():
+            raise SystemExit('--plan tape file is missing')
+        plan_actual = sha_file(plan_tape_path)
+        if plan_actual != expected:
+            raise SystemExit('--plan tape digest disagrees with inputs_sha256; refusing to score a modified tape')
+        if not tape_path.is_file() or sha_file(tape_path) != plan_actual:
+            raise SystemExit('--tape digest disagrees with the plan tape; refusing to score the wrong panel')
+        return plan_actual
     if plan_tape_path.is_file():
-        actual_path = Path(tape)
-        if not actual_path.is_absolute():
-            actual_path = Path(root) / actual_path
-        actual = sha_file(actual_path)
+        if not tape_path.is_file():
+            raise SystemExit('--tape file is missing')
+        actual = sha_file(tape_path)
         if sha_file(plan_tape_path) != actual:
             raise SystemExit('--tape is not the tape recorded in --plan')
         return actual
-    return None
+    try:
+        plan_tape_digest(root, plan)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    raise SystemExit('--plan tape file is missing')
 
 
 def checkpoint_model(args):
@@ -1943,7 +1960,9 @@ def checkpoint_model(args):
     plan_sha = sha_file(args.plan)
     validate_tape_binding(getattr(args, 'root', ROOT), getattr(args, 'tape', TAPE), plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
-    validate_checkpoint_plan(saved, plan, plan_sha)
+    validate_checkpoint_plan(
+        saved, plan, plan_sha,
+        allow_legacy_plan_window=bool(getattr(args, 'allow_legacy_plan_window', False)))
     config = FullEventConfig(**saved['config'])
     model = FullEventModel(config, EventVocabulary(**saved.get('vocabulary', {}))).to(args.device)
     weights = getattr(args, 'weights', 'raw')
@@ -1954,8 +1973,10 @@ def checkpoint_model(args):
         raise SystemExit(str(exc)) from None
     model.load_state_dict(state, strict=True)
     model.eval()
+    from beatfcn.train.checkpoint_resume import checkpoint_effective_halo
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
                     plan_sha256=plan_sha, weights=getattr(args, 'weights', 'raw'))
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
@@ -2249,6 +2270,9 @@ def run_main():
     p.add_argument('--human-splits', default='val,train', help='splits used by --human-as-draft')
     p.add_argument('--device', default='cpu')
     p.add_argument('--weights', choices=('raw', 'ema'), default='raw', help='checkpoint weights to evaluate')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--human-baseline', type=Path, help='reuse human_playability from a previous workflow-benchmark.json on the same tape')
     p.add_argument('--temperature', default='1', help="sampling temperature, or 'none' for greedy")
     p.add_argument('--field-temperature', type=json.loads, default=None, help='JSON per-grammar-field temperatures, e.g. {"kind": 0.3, "mania": 0.5}')
@@ -2352,6 +2376,8 @@ def run_main():
         p.error('--no-score, --resume and --scheduler need model drafts (--checkpoint or --local-smoke)')
     if a.scheduler == 'continuous' and a.reference_decode:
         p.error('--scheduler continuous is built on the fast decoder; drop --reference-decode')
+    if a.kind_bias is not None and a.scheduler != 'continuous':
+        p.error('--kind-bias needs --scheduler continuous')
     if a.consensus_votes is not None and not (a.consensus and 1 <= a.consensus_votes <= a.consensus):
         p.error('--consensus-votes needs --consensus N and 1 <= votes <= N')
     if a.field_temperature is not None and (set(a.field_temperature) - set(FIELD_TEMPERATURE_KEYS)

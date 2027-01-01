@@ -23,6 +23,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -47,10 +48,13 @@ from beatfcn.model.full_event_codec import FIELDS, EventVocabulary  # noqa: E402
 from beatfcn.model.full_event_model import FullEventConfig, FullEventModel  # noqa: E402
 from beatfcn.train.counterfactual_exposure import phrase_key_map, build_exposure  # noqa: E402
 from beatfcn.train.ema import ParameterEMA  # noqa: E402
-from beatfcn.train.evolve_objective import evolve_loss, field_ce_sums, token_weight_table  # noqa: E402
+from beatfcn.train.evolve_objective import (evolve_loss, field_ce_sums, microbatch_group_context,
+                                             token_weight_table)  # noqa: E402
 from beatfcn.train.local_request_panel import event_request  # noqa: E402
 from beatfcn.train.peer_rl import PeerRL  # noqa: E402
-from beatfcn.train.exposure_loader import build_exposure_loader, make_vocabulary, plan_loader_settings  # noqa: E402
+from beatfcn.train.exposure_loader import (build_exposure_loader, make_vocabulary,
+                                           normalize_halo_range, plan_loader_settings,
+                                           plan_onset_settings)  # noqa: E402
 from beatfcn.train.training_objective import update_learning_rate  # noqa: E402
 from scripts.evolve_surgery import file_sha, load_checkpoint_model  # noqa: E402
 
@@ -245,17 +249,37 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
     temporary = path.with_suffix('.partial')
     base_plan = spec.get('base_plan')
     base_plan_sha = None
+    base_document = None
     if base_plan:
         base_path = Path(base_plan)
         if base_path.is_file():
             base_plan_sha = hashlib.sha256(base_path.read_bytes()).hexdigest()
+            try:
+                base_document = json.loads(base_path.read_text())
+            except (OSError, ValueError):
+                base_document = None
+    base_halo = (None if base_document is None else
+                 (4_000_000 if base_document.get('halo_us') is None
+                  else int(base_document['halo_us'])))
+    base_range = (None if base_document is None or base_document.get('halo_range_us') is None
+                  else list(normalize_halo_range(base_document['halo_range_us'])))
+    base_style_doc = None if base_document is None else base_document.get('song_style')
+    base_style = (None if not base_style_doc else
+                  {'p': float(base_style_doc['p'] if isinstance(base_style_doc, dict)
+                              else base_style_doc)})
     value = dict(schema='beatfcn.evolve-checkpoint.v1', id=spec['id'], config=config, vocabulary=vocabulary, weights='ema',
                  model=ema.model_state_dict(model), raw={k: v.detach().cpu() for k, v in model.state_dict().items()},
                  ema=dict(decay=ema.decay, updates=ema.updates), updates=updates, init=spec['init'],
                  window_mode='request' if recipe and recipe.get('request_window') else 'legacy',
                  halo_us=(4_000_000 if not recipe or recipe.get('halo_us') is None
                           else int(recipe['halo_us'])),
-                 base_plan=base_plan, base_plan_sha256=base_plan_sha, rng=rng_state())
+                 halo_range_us=(None if not recipe or recipe.get('halo_range_us') is None
+                                else list(normalize_halo_range(recipe['halo_range_us']))),
+                 song_style=(None if not recipe or not recipe.get('song_style')
+                             else {'p': float(recipe['song_style']['p'])}),
+                 base_plan=base_plan, base_plan_sha256=base_plan_sha,
+                 base_plan_halo_us=base_halo, base_plan_halo_range_us=base_range,
+                 base_plan_song_style=base_style, rng=rng_state())
     if save_optimizer:
         value['optimizer'] = optimizer.state_dict()
     torch.save(value, temporary)
@@ -292,6 +316,22 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         start_updates = int(saved.get('updates', 0)) if previous is not None else 0
         progress.update(updates=start_updates, start_updates=start_updates)
         recipe = load_recipe(spec, config)
+        if previous is not None:
+            from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
+                validate_evolve_checkpoint_metadata)
+            if evolve_checkpoint_has_metadata(saved):
+                base_plan = spec.get('base_plan')
+                base_path = Path(base_plan) if base_plan else None
+                base_plan_sha = (file_sha(base_path)
+                                 if base_path is not None and base_path.is_file() else None)
+                try:
+                    validate_evolve_checkpoint_metadata(saved, recipe, base_plan_sha)
+                except ValueError as exc:
+                    raise ValueError(str(exc)) from None
+            else:
+                warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
+                              'base_plan_sha256 metadata; only vocabulary layout is validated',
+                              RuntimeWarning, stacklevel=2)
         torch.set_num_threads(int(recipe.get('cpu_threads', 2)))
         if previous is not None and saved.get('rng'):
             restore_rng(saved['rng'])   # 断点续训沿用当时的随机流，和一口气跑完全程等价
@@ -353,6 +393,7 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         table = token_weight_table(vocab, spec.get('field_weights'), spec.get('kind_class_weights'))
         layerdrop = float(spec.get('layerdrop', 0.))
         loss_settings = recipe['loss']
+        onset_settings = plan_onset_settings(recipe)
         amp_dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}.get(recipe.get('autocast'))
         if amp_dtype is torch.float16:
             raise ValueError('Fine-tune supports bf16 or fp32 only')
@@ -407,6 +448,8 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                 tick = time.monotonic()
                 item = next(loader_iter)
                 wait_s += time.monotonic()-tick
+                group_context = (microbatch_group_context(item['batches'], loss_settings, onset_settings)
+                                 if microbatch < 4 else {})
                 for ids, cpu_inputs, cpu_sequence in item['batches']:
                     inp = {k: v.to(device, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_inputs.items()}
                     seq = {k: v.to(device, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_sequence.items()}
@@ -421,7 +464,10 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                         with layer_dropped(model, keep) if layerdrop else nullcontext():
                             logits, aux = model(inp, seq, return_aux=True) if with_aux else (model(inp, seq), None)
                         loss = evolve_loss(logits, seq, loss_settings, aux=aux, token_weights=table,
-                                           teacher_logits=teacher_logits, kd=kd)
+                                           teacher_logits=teacher_logits, kd=kd,
+                                           type_ce_group_requests=group_context.get('type_ce_group_requests'),
+                                           onset_pos_weight=group_context.get('onset_pos_weight'),
+                                           kd_group_requests=group_context.get('kd_group_requests'))
                     (loss*weight).backward()
                     total += loss.detach()*weight
                     summed, counted = field_ce_sums(logits, seq)
