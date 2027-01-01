@@ -167,6 +167,34 @@ class FineTuneRunTest(unittest.TestCase):
             self.assertEqual(saved['song_style'], {'p': .25})
             self.assertEqual(run(2, resume=True), 'done')
 
+    def test_spec_overrides_export_and_validate_with_base_plan(self):
+        import hashlib
+        from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
+        from scripts.export_final_model import validate_plan_binding
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, halo_us=2_000_000,
+                      halo_range_us=[0, 2_000_000], song_style={'p': .25})
+            run(1)
+            saved = run.checkpoint(1)
+            base_path = Path(run.spec['base_plan'])
+            base_plan = json.loads(base_path.read_text())
+            base_sha = hashlib.sha256(base_path.read_bytes()).hexdigest()
+            self.assertEqual(saved['halo_us'], 2_000_000)
+            self.assertEqual(saved['base_plan_halo_us'], 4_000_000)
+            self.assertEqual(saved['base_plan_halo_range_us'], None)
+            self.assertEqual(saved['base_plan_song_style'], None)
+            validate_checkpoint_plan(saved, base_plan, base_sha)
+            self.assertEqual(validate_plan_binding(saved, base_plan, base_sha), 2_000_000)
+            with self.assertRaisesRegex(ValueError, 'halo_us'):
+                validate_checkpoint_plan(saved, dict(base_plan, halo_us=3_000_000), base_sha)
+            with self.assertRaisesRegex(ValueError, 'halo_range_us'):
+                validate_checkpoint_plan(saved, dict(base_plan, halo_range_us=[0, 1_000_000]),
+                                         base_sha)
+            with self.assertRaisesRegex(ValueError, 'song_style'):
+                validate_checkpoint_plan(saved, dict(base_plan, song_style={'p': .5}), base_sha)
+            with self.assertRaisesRegex(ValueError, 'base_plan_sha256'):
+                validate_checkpoint_plan(saved, base_plan, 'other-sha')
+
     def test_deadline_stops_cleanly(self):
         run = Run(self.tmp.name)
         self.assertEqual(run(3, deadline_unix=time.time()-1), 'deadline')

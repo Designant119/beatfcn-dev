@@ -273,6 +273,57 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'window_mode'):
                 cb.checkpoint_setup(args_cb)
 
+    def test_benchmark_uses_effective_halo_from_validated_spec_override(self):
+        from unittest.mock import patch
+        from scripts import run_benchmark_v2 as b2
+        from scripts import run_continuation_benchmark as cb
+        from scripts import run_workflow_benchmark as wb
+        from beatfcn.model.full_event_codec import EventVocabulary
+        from beatfcn.model.full_event_model import FullEventModel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'tape.json'; tape.write_text('{"tape": 1}')
+            tape_sha = __import__('hashlib').sha256(tape.read_bytes()).hexdigest()
+            torch.manual_seed(0)
+            cfg = FullEventConfig(d=8, heads=2, kv_heads=1, ffn=16, encoder_layers=1,
+                                  decoder_layers=1, tap_dim=4, taps=2, bands=1,
+                                  band_slots=1, dropout=0.)
+            model = FullEventModel(cfg, EventVocabulary())
+            plan_path = root/'plan.json'
+            plan_path.write_text(json.dumps(dict(
+                id='p', config=asdict(cfg), vocabulary={}, halo_us=4_000_000,
+                tape='tape.json', inputs_sha256={'tape.json': tape_sha},
+                mel_normalization='none', accum_steps=4, request_window=False)))
+            plan_sha = __import__('hashlib').sha256(plan_path.read_bytes()).hexdigest()
+            checkpoint = root/'step-000012.pt'
+            torch.save(dict(schema='beatfcn.evolve-checkpoint.v1', config=asdict(cfg),
+                vocabulary={}, weights='ema', model=model.state_dict(), raw=model.state_dict(),
+                ema=dict(decay=.9, updates=3), updates=12, init='base.pt',
+                window_mode='legacy', halo_us=2_000_000, base_plan_halo_us=4_000_000,
+                halo_range_us=None, song_style=None, base_plan_halo_range_us=None,
+                base_plan_song_style=None, base_plan_sha256=plan_sha), checkpoint)
+            seen = []
+            def fake_panel(root, plan):
+                seen.append(plan.get('halo_us'))
+                return SimpleNamespace(features=object(), records=[], charts=[])
+            args = SimpleNamespace(plan=plan_path, checkpoint=checkpoint, root=root,
+                                   device='cpu', weights='ema', max_wall_s=10.,
+                                   tape='tape.json',
+                                   teacher_protocol=root/'teacher.json',
+                                   generation_protocol=root/'generation.json',
+                                   out_dir=root/'runs', max_batch_rows=4, seeds=1,
+                                   field_temperature=None, charter_timing=None,
+                                   onset_fusion=None, guidance=None)
+            (root/'teacher.json').write_text('{}')
+            (root/'generation.json').write_text('{}')
+            with patch('beatfcn.train.training_panel.build_training_panel', fake_panel):
+                cb.checkpoint_setup(args)
+                wb.checkpoint_model(args)
+                with patch('beatfcn.train.periodic_requirements.run_periodic_screen',
+                           return_value=dict(complete=True)):
+                    b2.checkpoint_run(args)
+            self.assertEqual(seen, [2_000_000, 2_000_000, 2_000_000])
+
 
 if __name__ == '__main__':
     unittest.main()

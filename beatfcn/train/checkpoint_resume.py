@@ -113,26 +113,48 @@ def _song_style_value(value):
     return float(value)
 
 
+def _halo_us_value(value):
+    return 4_000_000 if value is None else int(value)
+
+
 def validate_evolve_checkpoint_metadata(saved, plan, plan_sha):
     """Check an evolve checkpoint's saved window/halo/base-plan against the plan."""
     if saved.get('window_mode') is not None:
         expected = 'request' if bool(plan.get('request_window')) else 'legacy'
         if saved['window_mode'] != expected:
             raise ValueError('Checkpoint window_mode disagrees with the plan')
-    if saved.get('halo_us') is not None:
-        plan_halo = 4_000_000 if plan.get('halo_us') is None else int(plan['halo_us'])
-        if int(saved['halo_us']) != plan_halo:
-            raise ValueError('Checkpoint halo_us disagrees with the plan')
     if saved.get('base_plan_sha256') is not None:
         if saved['base_plan_sha256'] != plan_sha:
             raise ValueError('Checkpoint base_plan_sha256 disagrees with the --plan file')
     from beatfcn.train.exposure_loader import normalize_halo_range
+    base_matches = (saved.get('base_plan_sha256') is not None
+                    and saved['base_plan_sha256'] == plan_sha)
+    if saved.get('halo_us') is not None:
+        plan_halo = _halo_us_value(plan.get('halo_us'))
+        if _halo_us_value(saved['halo_us']) != plan_halo:
+            base_halo = saved.get('base_plan_halo_us')
+            if not (base_matches and base_halo is not None
+                    and _halo_us_value(base_halo) == plan_halo):
+                raise ValueError('Checkpoint halo_us disagrees with the plan')
     saved_range = normalize_halo_range(saved.get('halo_range_us'))
     plan_range = normalize_halo_range(plan.get('halo_range_us'))
     if saved_range != plan_range:
-        raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+        base_range = normalize_halo_range(saved.get('base_plan_halo_range_us'))
+        if not (base_matches and 'base_plan_halo_range_us' in saved
+                and base_range == plan_range):
+            raise ValueError('Checkpoint halo_range_us disagrees with the plan')
     if _song_style_value(saved.get('song_style')) != _song_style_value(plan.get('song_style')):
-        raise ValueError('Checkpoint song_style disagrees with the plan')
+        base_style = _song_style_value(saved.get('base_plan_song_style'))
+        if not (base_matches and 'base_plan_song_style' in saved
+                and base_style == _song_style_value(plan.get('song_style'))):
+            raise ValueError('Checkpoint song_style disagrees with the plan')
+
+
+def checkpoint_effective_halo(saved, plan):
+    """The halo the checkpoint actually trained with (after validating its metadata)."""
+    if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1' and saved.get('halo_us') is not None:
+        return int(saved['halo_us'])
+    return _halo_us_value(plan.get('halo_us'))
 
 
 def validate_checkpoint_plan(saved, plan, plan_sha):

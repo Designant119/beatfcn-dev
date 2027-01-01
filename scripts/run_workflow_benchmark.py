@@ -1977,8 +1977,10 @@ def checkpoint_model(args):
         raise SystemExit(str(exc)) from None
     model.load_state_dict(state, strict=True)
     model.eval()
+    from beatfcn.train.checkpoint_resume import checkpoint_effective_halo
+    effective_halo = checkpoint_effective_halo(saved, plan)
     del saved
-    panel = build_training_panel(args.root, plan)
+    panel = build_training_panel(args.root, dict(plan, halo_us=effective_halo))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), plan=str(args.plan),
                     plan_sha256=plan_sha, weights=getattr(args, 'weights', 'raw'))
     return model, panel.features, identity, config.intensity_dim, int(plan.get('counterfactual_cell_us', 100_000))
