@@ -62,6 +62,16 @@ class ControlArmsModelVocabularyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'halo_us disagrees'):
             build_model(plan, self.saved(self.vocab, progress=dict(halo_us=0)))
 
+    def test_control_arms_accept_legacy_config_missing_new_default_fields(self):
+        plan = dict(config=self.config, vocabulary=dict(relative_blocks=True, tail_query=True))
+        saved = self.saved(self.vocab)
+        for key in ('beat_features', 'onset_head', 'timed_intensity'):
+            saved['config'].pop(key, None)
+        self.assertIsNotNone(build_model(plan, saved))
+        saved['config']['dropout'] = 0.9
+        with self.assertRaisesRegex(ValueError, 'config disagrees'):
+            build_model(plan, saved)
+
 
 if __name__ == '__main__':
     unittest.main()
