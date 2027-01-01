@@ -974,8 +974,10 @@ def remaining_wall_s(args):
 
 
 def finished_pair(state):
-    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap / legality ones would repeat."""
-    return bool(state['complete']) or state['failure'] in ('core_token_limit', 'independent_legality')
+    """A pair worth keeping on --resume. Wall-limit failures are retried; token-cap /
+    legality / deterministic grammar dead-end ones would repeat identically."""
+    return bool(state['complete']) or state['failure'] in (
+        'core_token_limit', 'independent_legality', 'grammar_dead_end')
 
 
 def load_samples(path, *, repair=False):

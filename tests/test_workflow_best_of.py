@@ -206,6 +206,46 @@ class BestOfTests(unittest.TestCase):
                 wb.main()
             self.assertIn('--kind-bias needs --scheduler continuous', stderr.getvalue())
 
+    def test_grammar_dead_end_is_finished_and_not_retried_on_resume(self):
+        from beatfcn.train.rollout_resume import resume_deadline_prefix
+        state = dict(chart_id='phira:aaaa', complete=False, failure='grammar_dead_end',
+                     cores=[], events=[], next_start_us=0, duration_us=17_000_000)
+        self.assertTrue(wb.finished_pair(state))
+        self.assertIsNone(resume_deadline_prefix(state))
+        deadline_state = dict(state, failure='generation_deadline')
+        self.assertFalse(wb.finished_pair(deadline_state))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            completed = {(5, 'phira:aaaa'): state,
+                         (5, 'phira:bbbb'): dict(state, chart_id='phira:bbbb')}
+            progress = wb.ProgressWriter(out, SONGS, [5], completed=completed)
+            snapshot = progress.snapshot()
+            self.assertEqual(snapshot['pairs_done'], snapshot['pairs_total'])
+            self.assertEqual(snapshot['pairs_done'], 2)
+            (out/'samples.jsonl').write_text(json.dumps(dict(seed=5, state=state))+'\n')
+            a = SimpleNamespace(seed=5, temperature='1', top_p=None, token_cap=64,
+                                scheduler='legacy', batch_size=4, resume=True,
+                                local_smoke=False, progress=None, decode_stats=None,
+                                best_of=1)
+            decoding = json.loads(json.dumps(wb.draft_decoding(
+                a, wb.parse_temperature(a.temperature), a.seed)))
+            identity = dict(path=None, sha256=None, weights='raw')
+            (out/'run-meta.json').write_text(json.dumps(dict(
+                decoding=decoding, checkpoint=dict(sha256=None, weights='raw'))))
+            seen = {}
+            def fake_sample_pool(*args, **kwargs):
+                seen['completed'] = dict(a.completed)
+                seen['pairs'] = a.progress.pairs
+                return [dict(seed=5, result=dict(songs=[
+                    state, dict(state, chart_id='phira:bbbb')], wall_s=0.))], None
+            with patch.object(wb, 'sample_pool', fake_sample_pool):
+                samples, _ = wb.decode_samples(
+                    a, out, dict(songs=SONGS), FakeOnsetModel(), None, identity,
+                    intensity_dim=0, cell_us=100_000, condition_provider=None, pool_n=1)
+            self.assertEqual(set(seen['completed']), {(5, 'phira:aaaa')})
+            self.assertEqual(seen['pairs'], 1)
+            self.assertEqual(len(samples), 1)
+
     def test_song_score_prefers_complete_then_score_then_lowest_seed(self):
         core = lambda lo, hi, ok=True: dict(start_us=lo, end_us=hi, complete=ok)  # noqa: E731
         tap = lambda t: dict(onset_us=t, end_us=t, type='tap', lane=-1)  # noqa: E731
