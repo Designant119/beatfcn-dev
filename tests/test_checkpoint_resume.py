@@ -32,6 +32,27 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsupported physical microbatch'):
             self.check(plan, parent, saved)
 
+    def test_physical_microbatch_change_is_rejected_with_dropout(self):
+        plan, parent, saved = self.fixture()
+        parent['physical_microbatch_requests'] = 4
+        plan['physical_microbatch_requests'] = 2
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            self.check(plan, parent, saved)
+        # Same physical microbatch with dropout still resumes.
+        plan, parent, saved = self.fixture()
+        plan['physical_microbatch_requests'] = parent['physical_microbatch_requests'] = 3
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+
+    def test_physical_microbatch_change_is_allowed_with_zero_dropout(self):
+        for parent_mb, plan_mb in ((4, 1), (4, 2), (4, 3), (2, 8), (16, 4)):
+            plan, parent, saved = self.fixture()
+            config = asdict(FullEventConfig(dropout=0.))
+            plan['config'] = parent['config'] = config
+            saved['config'] = config
+            parent['physical_microbatch_requests'] = parent_mb
+            plan['physical_microbatch_requests'] = plan_mb
+            self.assertEqual(self.check(plan, parent, saved), 1504)
+
     def test_data_loss_and_optimizer_changes_are_rejected(self):
         for field in ['seed', 'loss', 'inputs_sha256', 'optimizer']:
             plan, parent, saved = self.fixture()

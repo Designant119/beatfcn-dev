@@ -331,8 +331,16 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
-    if plan.get('physical_microbatch_requests', 4) not in (1, 2, 3, 4, 8, 16):
+    physical_microbatch = plan.get('physical_microbatch_requests', 4)
+    if physical_microbatch not in (1, 2, 3, 4, 8, 16):
         raise ValueError('Unsupported physical microbatch')
+    parent_microbatch = parent.get('physical_microbatch_requests', 4)
+    dropout = float(normalized_config(plan.get('config')).get('dropout', 0.))
+    if dropout > 0 and int(physical_microbatch) != int(parent_microbatch):
+        raise ValueError(
+            'Resume changes physical_microbatch_requests with dropout>0; dropout RNG '
+            'consumption depends on the physical microbatch, so exact continuation is only '
+            'allowed across 1/2/3/4/8/16 when dropout=0')
     progress = saved.get('progress')
     if not isinstance(progress, dict):
         raise ValueError('Resume checkpoint lacks progress state')
