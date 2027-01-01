@@ -79,8 +79,11 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
         legacy = dict(schema='beatfcn.evolve-checkpoint.v1', config=dict(d=999),
                       vocabulary=asdict(EventVocabulary()))
         plan = dict(config={}, vocabulary={}, halo_us=None, request_window=False)
+        with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
+            validate_plan_binding(legacy, plan, 'any-sha')
         with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
-            self.assertEqual(validate_plan_binding(legacy, plan, 'any-sha'), 4_000_000)
+            self.assertEqual(validate_plan_binding(legacy, plan, 'any-sha',
+                                                   allow_legacy_plan_window=True), 4_000_000)
         saved = dict(legacy, window_mode='request', halo_us=2_000_000,
                      base_plan_sha256='base-plan-sha')
         matching = dict(plan, request_window=True, halo_us=2_000_000)

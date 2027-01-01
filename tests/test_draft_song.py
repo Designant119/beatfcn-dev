@@ -423,6 +423,18 @@ class EvolveCheckpointLoadTests(unittest.TestCase):
             self.assertEqual((resolved['window_mode'], resolved['halo_us']), ('request', 2_000_000))
             self.assertTrue(resolved['legacy_plan_window_assumed'])
 
+    def test_request_window_truthiness_is_consistent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp)/'plan.json'
+            plan_path.write_text(json.dumps(dict(request_window=1, halo_us=4_000_000)))
+            plan = json.loads(plan_path.read_text())
+            identity = dict(window_mode='request', halo_us=4_000_000, plan_sha256=None)
+            self.assertEqual(ds.validate_plan_identity(identity, plan_path, plan),
+                             sha(plan_path))
+            legacy = dict(window_mode='legacy', halo_us=4_000_000, plan_sha256=None)
+            with self.assertRaisesRegex(SystemExit, 'request_window'):
+                ds.validate_plan_identity(legacy, plan_path, plan)
+
     def test_evolve_checkpoint_loads_ema_and_raw_without_nested_ema_model(self):
         config = tiny_config()
         torch.manual_seed(1)

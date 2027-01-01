@@ -154,3 +154,13 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'configuration mismatch'):
             validate_stage(stage_plan, stage_parent, without,
                            parent_sha='parent', checkpoint_sha='ckpt')
+
+    def test_evolve_request_window_truthiness_is_consistent(self):
+        from beatfcn.train.checkpoint_resume import validate_evolve_checkpoint_metadata
+        saved = dict(window_mode='request', halo_us=4_000_000,
+                     base_plan_sha256='plan-sha', halo_range_us=None, song_style=None)
+        plan = dict(request_window=1, halo_us=4_000_000)
+        validate_evolve_checkpoint_metadata(saved, plan, 'plan-sha')
+        with self.assertRaisesRegex(ValueError, 'window_mode'):
+            validate_evolve_checkpoint_metadata(dict(saved, window_mode='legacy'),
+                                                plan, 'plan-sha')

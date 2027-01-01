@@ -23,7 +23,7 @@ def sha(path):
     return digest.hexdigest()
 
 
-def validate_plan_binding(saved, plan, plan_sha):
+def validate_plan_binding(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
     """Reject exporting a checkpoint with a plan that did not produce it.
 
     ``beatfcn.evolve-checkpoint.v1`` files have no plan_sha256/progress and surgery
@@ -52,8 +52,14 @@ def validate_plan_binding(saved, plan, plan_sha):
             except ValueError as exc:
                 raise SystemExit(str(exc)) from None
         else:
+            if not allow_legacy_plan_window:
+                raise SystemExit(
+                    'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                    'metadata; cannot verify --plan against it. Use a checkpoint with metadata '
+                    'or pass --allow-legacy-plan-window to explicitly adopt --plan window/halo values')
             warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                          'base_plan_sha256 metadata; only vocabulary layout is validated',
+                          'base_plan_sha256 metadata; adopting --plan window/halo values '
+                          'because --allow-legacy-plan-window was passed',
                           RuntimeWarning, stacklevel=2)
         if saved.get('halo_us') is not None:
             return int(saved['halo_us'])
@@ -75,6 +81,9 @@ def main():
     p.add_argument('--plan', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--weights', choices=('ema', 'raw'), default='ema')
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window_mode/halo_us for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     p.add_argument('--trained-core-us', type=int, default=0,
                    help='core length (us) these weights were trained on; written to provenance '
                         'so a decoder never widens a short-window model')
@@ -90,7 +99,8 @@ def main():
     model.load_state_dict(state, strict=True)
     plan = json.loads(a.plan.read_text())
     plan_sha = sha(a.plan)
-    halo_us = validate_plan_binding(saved, plan, plan_sha)
+    halo_us = validate_plan_binding(saved, plan, plan_sha,
+                                    allow_legacy_plan_window=a.allow_legacy_plan_window)
     window_mode = saved.get('window_mode') or ('request' if plan.get('request_window') else 'legacy')
     accum = int(plan.get('accum_steps', 1))
     if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1':
