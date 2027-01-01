@@ -67,13 +67,17 @@ def checkpoint_setup(args):
     import torch
     from beatfcn.model.full_event_codec import EventVocabulary
     from beatfcn.model.full_event_model import FullEventConfig, FullEventModel
-    from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
+    from beatfcn.train.checkpoint_resume import plan_tape_digest, validate_checkpoint_plan
     from beatfcn.train.training_panel import build_training_panel
     plan = json.loads(args.plan.read_text())
     plan_sha = sha_file(args.plan)
     saved = torch.load(args.checkpoint, map_location='cpu', weights_only=False, mmap=True)
     try:
         validate_checkpoint_plan(saved, plan, plan_sha)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    try:
+        tape_sha256 = plan_tape_digest(args.root, plan)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     config = FullEventConfig(**saved['config'])
@@ -88,11 +92,6 @@ def checkpoint_setup(args):
     updates = saved.get('updates')
     del saved
     panel = build_training_panel(args.root, plan)
-    tape_path = Path(plan['tape'])
-    if not tape_path.is_absolute():
-        tape_path = Path(args.root) / tape_path
-    tape_sha256 = (sha_file(tape_path) if tape_path.is_file()
-                   else (plan.get('inputs_sha256') or {}).get(plan.get('tape')))
     identity = dict(path=str(args.checkpoint), sha256=sha_file(args.checkpoint), weights=args.weights,
                     updates=updates, plan=str(args.plan), plan_sha256=plan_sha,
                     plan_history_context=plan.get('history_context'), tape=plan['tape'],
@@ -200,8 +199,11 @@ def main():
             protocol_path = a.protocol
         else:
             tape = TAPE if a.local_smoke else identity['tape']
+            tape_sha = identity.get('tape_sha256')
+            if tape_sha is None and (a.root/tape).is_file():
+                tape_sha = sha_file(a.root/tape)
             protocol = cb.freeze_continuation_panel(panel, windows=a.windows, seed=a.panel_seed,
-                tape_sha256=sha_file(a.root/tape) if (a.root/tape).is_file() else None)
+                tape_sha256=tape_sha)
             if a.local_smoke:
                 protocol['index_space'] = 'tape filtered to locally available audios (smoke only)'
             protocol_path = out/'continuation-teacher-panel.json'

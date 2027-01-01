@@ -9,6 +9,8 @@ import torch
 
 from beatfcn.model.full_event_model import FullEventConfig
 
+ROOT = Path(__file__).resolve().parents[2]
+
 SCIENTIFIC_FIELDS = (
     'data_contract_version', 'seed', 'config', 'tape', 'mert_features', 'features',
     'exposure', 'steps', 'accum_steps', 'autocast',
@@ -161,6 +163,67 @@ def file_sha(path):
         for chunk in iter(lambda: stream.read(8*2**20), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def plan_tape_path(root, plan):
+    tape = plan.get('tape')
+    if not tape:
+        raise ValueError('Plan has no tape')
+    path = Path(tape)
+    return path if path.is_absolute() else Path(root)/path
+
+
+def _plan_input_keys(root, path, original):
+    """All plausible inputs_sha256 key spellings for one plan input path."""
+    keys = []
+
+    def add(value):
+        if value and value not in keys:
+            keys.append(value)
+
+    candidates = [Path(path)]
+    if not Path(original).is_absolute():
+        candidates += [Path(root)/original, ROOT/original]
+    for candidate in candidates:
+        add(str(candidate))
+        resolved = candidate.resolve()
+        add(str(resolved))
+        for base in (Path(root), ROOT):
+            try:
+                add(str(resolved.relative_to(Path(base).resolve())))
+            except (ValueError, OSError):
+                pass
+    return keys
+
+
+def plan_tape_expected_sha(root, plan):
+    """Recorded digest for plan['tape'], accepting relative/absolute key spellings."""
+    tape = plan.get('tape')
+    if not tape:
+        return None
+    path = plan_tape_path(root, plan)
+    inputs = plan.get('inputs_sha256') or {}
+    for key in _plan_input_keys(root, path, tape):
+        if key in inputs and inputs[key]:
+            return inputs[key]
+    return None
+
+
+def plan_tape_digest(root, plan):
+    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest."""
+    tape = plan.get('tape')
+    if not tape:
+        raise ValueError('Plan has no tape')
+    expected = plan_tape_expected_sha(root, plan)
+    if not expected:
+        raise ValueError('Plan has no inputs_sha256 digest for its tape')
+    path = plan_tape_path(root, plan)
+    if not path.is_file():
+        raise ValueError('Plan tape file is missing')
+    actual = file_sha(path)
+    if actual != expected:
+        raise ValueError('Plan tape digest disagrees with inputs_sha256')
+    return actual
 
 
 def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):

@@ -775,7 +775,8 @@ def run_checkpoint_screen(model, panel, plan, *, root, device):
     if file_sha(protocol_path) != settings['protocol_sha256']:
         raise ValueError('Learning evaluation protocol identity changed')
     protocol = json.loads(protocol_path.read_text())
-    if protocol['tape_sha256'] != plan['inputs_sha256'][plan['tape']]:
+    from beatfcn.train.checkpoint_resume import plan_tape_digest
+    if protocol.get('tape_sha256') != plan_tape_digest(root, plan):
         raise ValueError('Evaluation tape differs from training data')
     output = root/settings['output']
     checkpoints = settings['checkpoints']

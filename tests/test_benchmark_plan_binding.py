@@ -135,6 +135,82 @@ class BenchmarkPlanBindingTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 validate_tape_binding(root, 'other.json', plan)
 
+    def test_workflow_tape_binding_rejects_modified_plan_tape_with_any_key_spelling(self):
+        from scripts.run_workflow_benchmark import validate_tape_binding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'inputs'/'tape.json'
+            tape.parent.mkdir()
+            tape.write_bytes(b'original')
+            old = __import__('hashlib').sha256(b'original').hexdigest()
+            plan = dict(tape=str(tape), inputs_sha256={'inputs/tape.json': old})
+            tape.write_bytes(b'modified')
+            with self.assertRaisesRegex(SystemExit, 'modified tape'):
+                validate_tape_binding(root, 'inputs/tape.json', plan)
+            copy = root/'copy.json'
+            copy.write_bytes(b'original')
+            plan2 = dict(tape=str(tape), inputs_sha256={str(tape): old})
+            with self.assertRaisesRegex(SystemExit, 'modified tape'):
+                validate_tape_binding(root, 'copy.json', plan2)
+
+    def test_continuation_checkpoint_setup_rejects_modified_plan_tape(self):
+        from unittest.mock import patch
+        from scripts import run_continuation_benchmark as cb
+        from beatfcn.model.full_event_codec import EventVocabulary
+        from beatfcn.model.full_event_model import FullEventModel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'inputs'/'tape.json'
+            tape.parent.mkdir()
+            tape.write_bytes(b'original')
+            old = __import__('hashlib').sha256(b'original').hexdigest()
+            torch.manual_seed(0)
+            cfg = FullEventConfig(d=8, heads=2, kv_heads=1, ffn=16, encoder_layers=1,
+                                  decoder_layers=1, tap_dim=4, taps=2, bands=1, band_slots=1,
+                                  dropout=0.)
+            model = FullEventModel(cfg, EventVocabulary())
+            plan_path = root/'plan.json'
+            plan_path.write_text(json.dumps(dict(
+                id='p', config=asdict(cfg), vocabulary={}, halo_us=4_000_000,
+                tape=str(tape), inputs_sha256={'inputs/tape.json': old},
+                mel_normalization='none', accum_steps=4)))
+            plan_sha = __import__('hashlib').sha256(plan_path.read_bytes()).hexdigest()
+            checkpoint = root/'step-000008.pt'
+            torch.save(dict(plan_sha256=plan_sha, config=asdict(cfg), vocabulary={},
+                            model=model.state_dict(),
+                            ema=dict(decay=.999, model=model.state_dict()),
+                            progress=dict(halo_us=4_000_000), updates=8), checkpoint)
+            args = SimpleNamespace(plan=plan_path, checkpoint=checkpoint, root=root,
+                                   device='cpu', weights='raw')
+            tape.write_bytes(b'modified')
+            with patch('beatfcn.train.training_panel.build_training_panel', return_value=object()):
+                with self.assertRaisesRegex(SystemExit, 'digest|tape'):
+                    cb.checkpoint_setup(args)
+
+    def test_requirement_checkpoint_eval_normalizes_tape_key(self):
+        from beatfcn.train.periodic_requirements import evaluate_training_checkpoint
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tape = root/'inputs'/'tape.json'
+            tape.parent.mkdir()
+            tape.write_bytes(b'original')
+            old = __import__('hashlib').sha256(b'original').hexdigest()
+            protocol = root/'protocol.json'
+            protocol.write_text(json.dumps(dict(tape_sha256='0'*64)))
+            checkpoint = root/'step-0004.pt'
+            checkpoint.write_bytes(b'weights')
+            plan = dict(accum_steps=4, tape=str(tape),
+                        inputs_sha256={'inputs/tape.json': old},
+                        requirement_eval=dict(protocol='protocol.json',
+                                              protocol_sha256=__import__('hashlib').sha256(
+                                                  protocol.read_bytes()).hexdigest()))
+            report = dict(updates=4, optimizer_updates=1, checkpoint='step-0004.pt',
+                          checkpoint_sha256=__import__('hashlib').sha256(
+                              checkpoint.read_bytes()).hexdigest())
+            with self.assertRaisesRegex(ValueError, 'different data'):
+                evaluate_training_checkpoint(None, None, plan, report, root=root,
+                                             device='cpu', remaining_wall_s=200)
+
     def test_workflow_resume_identity_includes_weights(self):
         from scripts.run_workflow_benchmark import resume_identity_matches
         identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='ema')

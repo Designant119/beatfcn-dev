@@ -361,6 +361,30 @@ class PeriodicScreenTests(unittest.TestCase):
                 run_periodic_screen(model, panel, plan, root=root, device='cpu', update=20,
                                     checkpoint=dict(path='x.pt', sha256='ab'*32))
 
+    def test_periodic_screen_rejects_modified_plan_tape_with_relative_key(self):
+        from beatfcn.train.periodic_requirements import run_periodic_screen
+        from beatfcn.train.checkpoint_resume import file_sha
+        model, panel = fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tape = root/'inputs'/'tape.json'
+            tape.parent.mkdir()
+            tape.write_bytes(b'original')
+            digest = file_sha(tape)
+            (root/'teacher.json').write_text(json.dumps(dict(tape_sha256=digest)))
+            (root/'generation.json').write_text(json.dumps(dict(tape_sha256=digest)))
+            plan = dict(tape=str(tape), inputs_sha256={'inputs/tape.json': digest},
+                benchmark_v2=dict(every_optimizer_updates=10, max_wall_s=120,
+                    teacher_protocol='teacher.json',
+                    teacher_protocol_sha256=file_sha(root/'teacher.json'),
+                    generation_protocol='generation.json',
+                    generation_protocol_sha256=file_sha(root/'generation.json'),
+                    history_dir='bench', latest_output='bench/latest.json'))
+            tape.write_bytes(b'modified')
+            with self.assertRaisesRegex(ValueError, 'Plan tape digest'):
+                run_periodic_screen(model, panel, plan, root=root, device='cpu', update=20,
+                                    checkpoint=dict(path='x.pt', sha256='ab'*32))
+
 
 class CheckpointScreenTests(unittest.TestCase):
     def test_v1_plan_entrypoint_uses_batched_v2_engine(self):
@@ -369,15 +393,18 @@ class CheckpointScreenTests(unittest.TestCase):
         model, panel = fixture()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root/'tape').write_bytes(b'frozen tape')
+            tape_sha = file_sha(root/'tape')
             protocol = L.freeze_generation_panel(panel, per_mode_positive=2, per_mode_silence=1, anchors_per_mode=0)
-            protocol = dict(schema='learning-watch-fixed-panel-v1', tape_sha256='t'*64,
+            protocol = dict(schema='learning-watch-fixed-panel-v1', tape_sha256=tape_sha,
                             samples=protocol['samples'])   # v1 shape: samples only
             (root/'panel.json').write_text(json.dumps(protocol))
             torch.save(dict(model=model.state_dict(), config=asdict(model.c), updates=32,
                             vocabulary=asdict(model.vocab)), root/'step.pt')
             (root/'plan.json').write_text('{}')
             checkpoint = dict(path='step.pt', sha256=file_sha(root/'step.pt'), exposure_step=32)
-            plan = dict(tape='tape', inputs_sha256=dict(tape='t'*64), accum_steps=16, resume_checkpoint=checkpoint,
+            plan = dict(tape=str(root/'tape'), inputs_sha256={'tape': tape_sha}, accum_steps=16,
+                resume_checkpoint=checkpoint,
                 learning_eval=dict(protocol='panel.json', protocol_sha256=file_sha(root/'panel.json'),
                     output='eval.json', plan_path='plan.json', checkpoints=[checkpoint], max_wall_s=120,
                     checkpoint_wall_s=100, per_case_s=12, max_tokens=2048,
@@ -386,6 +413,9 @@ class CheckpointScreenTests(unittest.TestCase):
             meta = L.run_checkpoint_screen(model, panel, plan, root=root, device='cpu')
             self.assertTrue(model.training)
             value = json.loads((root/'eval.json').read_text())
+            (root/'tape').write_bytes(b'modified tape')
+            with self.assertRaisesRegex(ValueError, 'digest|Evaluation tape'):
+                L.run_checkpoint_screen(model, panel, plan, root=root, device='cpu')
         self.assertEqual(value['schema'], 'learning-watch-evaluation-v2')
         self.assertEqual(value['decoding']['ignored_v1_settings'], dict(per_case_s=12, max_tokens=2048))
         entry = value['checkpoints'][0]

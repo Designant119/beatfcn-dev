@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import time
 
-from beatfcn.train.checkpoint_resume import file_sha
+from beatfcn.train.checkpoint_resume import file_sha, plan_tape_digest
 from beatfcn.train.requirement_screen import run_requirement_screen, write_result
 
 
@@ -27,7 +27,7 @@ def evaluate_training_checkpoint(model,panel,plan,report,*,root,device,remaining
     if file_sha(protocol_path)!=settings['protocol_sha256']:
         raise ValueError('Frozen requirement protocol changed')
     protocol=json.loads(protocol_path.read_text())
-    if protocol['tape_sha256']!=plan['inputs_sha256'][plan['tape']]:
+    if protocol.get('tape_sha256')!=plan_tape_digest(root,plan):
         raise ValueError('Requirement protocol belongs to different data')
     protocol['_file_sha256']=settings['protocol_sha256']
     budget=min(float(settings.get('max_wall_s',150)),max(0.,remaining_wall_s-30.))
@@ -139,9 +139,10 @@ def run_periodic_screen(model, panel, plan, *, root, device, update, checkpoint=
         return result
     teacher_protocol = _load_protocol(root, settings, 'teacher_protocol')
     generation_protocol = _load_protocol(root, settings, 'generation_protocol')
-    if plan.get('inputs_sha256') and plan.get('tape') in plan['inputs_sha256']:
+    if plan.get('tape') and plan.get('inputs_sha256'):
+        expected_tape = plan_tape_digest(root, plan)
         for protocol in (teacher_protocol, generation_protocol):
-            if protocol.get('tape_sha256') and protocol['tape_sha256'] != plan['inputs_sha256'][plan['tape']]:
+            if protocol.get('tape_sha256') and protocol['tape_sha256'] != expected_tape:
                 raise ValueError('Benchmark protocol belongs to different data')
     identity = dict(checkpoint or {})
     if identity.get('path') and not identity.get('sha256'):
