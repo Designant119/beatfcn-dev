@@ -203,7 +203,7 @@ def checkpoint_effective_halo(saved, plan):
     return _halo_us_value(plan.get('halo_us'))
 
 
-def validate_checkpoint_plan(saved, plan, plan_sha):
+def validate_checkpoint_plan(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
     """Reject evaluating a checkpoint with a plan that did not produce it.
 
     Standard training checkpoints bind the exact plan SHA, model config, token
@@ -211,8 +211,9 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     and surgery may change the model config, so their vocabulary layout is
     checked, and when they carry window_mode/halo_us/base_plan_sha256 metadata
     those must agree with the plan (and the plan SHA for base_plan_sha256).
-    Only legacy evolve files with no metadata keep the vocabulary-only check,
-    with an explicit warning.
+    Legacy evolve files with no metadata require an explicit opt-in
+    (``allow_legacy_plan_window=True``), which warns that --plan window/halo
+    values are adopted.
     """
     from dataclasses import asdict
     from beatfcn.model.full_event_model import FullEventConfig
@@ -235,8 +236,14 @@ def validate_checkpoint_plan(saved, plan, plan_sha):
     elif evolve_checkpoint_has_metadata(saved):
         validate_evolve_checkpoint_metadata(saved, plan, plan_sha, allow_base_override=True)
     else:
+        if not allow_legacy_plan_window:
+            raise ValueError(
+                'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                'metadata; cannot verify --plan against it. Use a checkpoint with metadata '
+                'or pass --allow-legacy-plan-window to explicitly adopt --plan window/halo values')
         warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                      'base_plan_sha256 metadata; only vocabulary layout is validated',
+                      'base_plan_sha256 metadata; adopting --plan window/halo values '
+                      'because --allow-legacy-plan-window was passed',
                       RuntimeWarning, stacklevel=2)
 
 

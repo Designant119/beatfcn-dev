@@ -47,11 +47,11 @@ class WorkflowCheckpointPlanTests(unittest.TestCase):
         plan = dict(id='p', config={}, vocabulary={}, request_window=False, halo_us=4_000_000)
         legacy = dict(schema='beatfcn.evolve-checkpoint.v1', config={'d': 1},
                       vocabulary={}, updates=12)
-        import warnings
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
+        with self.assertRaisesRegex(SystemExit, 'allow-legacy-plan-window'):
             validate_checkpoint_plan(legacy, plan, 'plan-sha')
-        self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
+        with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
+            validate_checkpoint_plan(legacy, plan, 'plan-sha',
+                                     allow_legacy_plan_window=True)
         saved = dict(legacy, window_mode='legacy', halo_us=4_000_000,
                      base_plan_sha256='base-plan-sha',
                      base_plan_halo_us=4_000_000, halo_range_us=None,
