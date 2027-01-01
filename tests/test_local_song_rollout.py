@@ -43,6 +43,18 @@ class WholeSongTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hidden'):
             generate_complete_songs(SimpleNamespace(training=False), None, [dict(song, events=[])], device='cpu', generator=predict)
 
+    def test_record_core_preserves_generator_failure_classification(self):
+        self.references = []
+        def predict(model, inputs, reqs, cap, **kw):
+            return [dict(complete=False, tokens=[], events=[], failure='grammar_dead_end',
+                         deadline_reached=False, token_limit_reached=False) for r in reqs]
+        song = dict(chart_id='test', audio_sha256='a'*64, mode='phira', duration_us=16_000_000)
+        with patch('beatfcn.model.local_song_rollout.request_inputs', self.inputs):
+            result = generate_complete_songs(SimpleNamespace(training=False), None, [song], device='cpu',
+                                             generator=predict)
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['songs'][0]['failure'], 'grammar_dead_end')
+
     def test_mania_history_reference_accepts_lane_sentinel(self):
         self.references = []
         def predict(model, inputs, reqs, cap, **kw):

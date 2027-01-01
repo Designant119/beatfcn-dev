@@ -295,7 +295,9 @@ def _record_core(state, request, prediction, built, probe, wall_s, on_progress):
         core['alternative'] = built['alternative']
     state['cores'].append(core)
     if not prediction['complete']:
-        state['failure'] = 'generation_deadline' if prediction.get('deadline_reached') else 'core_token_limit'
+        state['failure'] = (prediction.get('failure')
+                            or ('generation_deadline' if prediction.get('deadline_reached')
+                                else 'core_token_limit'))
     else:
         state['next_start_us'] = request.end_us
         state['complete'] = request.end_us == state['duration_us']
