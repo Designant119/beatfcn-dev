@@ -247,18 +247,24 @@ def plan_tape_expected_sha(root, plan):
 
 
 def plan_tape_digest(root, plan):
-    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest."""
+    """Verify plan['tape'] on disk against its recorded inputs_sha256 digest.
+
+    Legacy plans written before inputs_sha256 was recorded are still bound to
+    the actual tape file on disk: when the digest is absent the file must exist
+    and its actual SHA-256 is returned so protocols can be checked against it.
+    """
     tape = plan.get('tape')
     if not tape:
         raise ValueError('Plan has no tape')
     expected = plan_tape_expected_sha(root, plan)
-    if not expected:
-        raise ValueError('Plan has no inputs_sha256 digest for its tape')
     path = plan_tape_path(root, plan)
     if not path.is_file():
+        if not expected:
+            raise ValueError('Plan has no inputs_sha256 digest for its tape and '
+                             'the tape file is missing')
         raise ValueError('Plan tape file is missing')
     actual = file_sha(path)
-    if actual != expected:
+    if expected and actual != expected:
         raise ValueError('Plan tape digest disagrees with inputs_sha256')
     return actual
 
