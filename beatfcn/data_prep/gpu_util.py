@@ -30,7 +30,11 @@ def _nvidia_selection():
     if not tokens:
         return 'none', None
     token = tokens[0]
-    return ('index', int(token)) if token.isdigit() else ('id', token)
+    if token.isdigit():
+        return 'index', int(token)
+    if re.fullmatch(r'(GPU|MIG)-[A-Za-z0-9-]+', token):
+        return 'id', token
+    return 'none', None
 
 
 def _amd_sysfs_usage():
@@ -98,12 +102,14 @@ def read_gpu_usage(*, amd_only=False):
             try:
                 command = ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
                            '--format=csv,noheader,nounits']
-                if kind == 'id':
-                    command += ['-i', value]
+                if kind in ('index', 'id'):
+                    command += ['-i', str(value)]
                 out = subprocess.run(command, capture_output=True, text=True,
                                      timeout=5).stdout.strip()
                 lines = out.splitlines()
-                if kind == 'index':
+                # Real nvidia-smi -i returns one line; a mocked/older stream may
+                # still contain all GPUs, so map the physical index when needed.
+                if kind == 'index' and len(lines) > 1:
                     lines = [lines[value]] if 0 <= value < len(lines) else []
                 if lines:
                     util, mem = lines[0].split(',')[:2]

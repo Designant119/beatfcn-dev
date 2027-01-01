@@ -178,8 +178,11 @@ class GpuUsageTests(unittest.TestCase):
                 self.assertEqual(gpu_util.read_gpu_usage(), (20.0, 200))
             with visible_env(CUDA_VISIBLE_DEVICES='2,0'):
                 self.assertEqual(gpu_util.read_gpu_usage(), (30.0, 300))
-            with visible_env(CUDA_VISIBLE_DEVICES='gpu-uuid'):
+            with visible_env(CUDA_VISIBLE_DEVICES='GPU-1234-5678'):
                 self.assertEqual(gpu_util.read_gpu_usage(), (10.0, 100))
+            with visible_env(CUDA_VISIBLE_DEVICES='not-a-gpu'), \
+                 patch.object(gpu_util, '_amd_gpu_usage', return_value=None):
+                self.assertIsNone(gpu_util.read_gpu_usage())
             with visible_env(CUDA_VISIBLE_DEVICES='9'), \
                  patch.object(gpu_util, '_amd_gpu_usage', return_value=None):
                 self.assertIsNone(gpu_util.read_gpu_usage())
