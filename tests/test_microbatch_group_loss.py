@@ -184,5 +184,22 @@ class EvolveMicrobatchParityTests(unittest.TestCase):
                 teacher_logits=teacher, kd=kd)), float(full), places=5)
 
 
+class RunnerDiagnosticsTests(unittest.TestCase):
+    def test_mb3_request_weighted_diagnostics_match_complete_group(self):
+        from beatfcn.model.full_event_model import event_loss
+        from scripts.run_local_song_baseline import weighted_mean
+        torch.manual_seed(0)
+        valid = torch.ones(4, 4, dtype=torch.bool)
+        targets = torch.zeros(4, 4, dtype=torch.long)
+        allowed = torch.ones(4, 4, 8, dtype=torch.bool)
+        sequence = dict(valid=valid, targets=targets, allowed=allowed)
+        logits = torch.randn(4, 4, 8)
+        full = float(event_loss(logits, sequence))
+        mean3 = float(event_loss(logits[:3], {k: v[:3] for k, v in sequence.items()}))
+        mean1 = float(event_loss(logits[3:4], {k: v[3:4] for k, v in sequence.items()}))
+        self.assertAlmostEqual(weighted_mean([(mean3, 3), (mean1, 1)]), full, places=5)
+        self.assertAlmostEqual((mean3*3 + mean1*1)/4, full, places=5)
+
+
 if __name__ == '__main__':
     unittest.main()
