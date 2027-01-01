@@ -138,6 +138,32 @@ class BestOfTests(unittest.TestCase):
         self.assertIsNone(wb.onset_probe(FullEventModel(FullEventConfig(d=32, heads=4, kv_heads=2, ffn=64,
             encoder_layers=1, decoder_layers=1, tap_dim=64, taps=2, bands=1, band_slots=1, mel_bins=0)).eval()))
 
+    def test_onset_probe_chunks_large_batches(self):
+        from beatfcn.model.full_event_generate import ENCODE_CHUNK_ROWS
+        seen = []
+
+        class ChunkModel:
+            training = False
+            c = SimpleNamespace(onset_head=True)
+
+            def encode(self, inputs):
+                rows = len(inputs['mode'])
+                seen.append(rows)
+                times = torch.arange(0, 1, .1)[None].repeat(rows, 1)
+                return dict(onset_logits=torch.zeros(rows, times.shape[1], 1),
+                            onset_times=times,
+                            onset_valid=torch.ones_like(times, dtype=torch.bool))
+
+        model = ChunkModel()
+        probe = wb.onset_probe(model)
+        rows = ENCODE_CHUNK_ROWS * 2 + 1
+        requests = [SimpleNamespace(start_us=0, end_us=1_000_000) for _ in range(rows)]
+        out = probe(model, dict(mode=torch.zeros(rows, dtype=torch.long)),
+                    requests, [None]*rows)
+        self.assertEqual(len(out), rows)
+        self.assertTrue(seen and all(n <= ENCODE_CHUNK_ROWS for n in seen))
+        self.assertEqual(sum(seen), rows)
+
     def test_kind_bias_stays_in_continuous_spec_and_never_reaches_generic_generate(self):
         from beatfcn.model.full_event_codec import EventRequest
         args = SimpleNamespace(kind_bias={'drag': 1.0})

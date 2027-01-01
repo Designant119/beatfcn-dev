@@ -900,7 +900,8 @@ def onset_probe(model):
 
     @torch.no_grad()
     def probe(model, inputs, requests, states):
-        memory = model.encode(inputs)
+        from beatfcn.model.full_event_generate import _encode
+        memory = _encode(model, inputs)
         logits = memory['onset_logits'].float()
         if logits.ndim == 3:
             logits = logits[..., 0]
