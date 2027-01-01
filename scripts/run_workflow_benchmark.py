@@ -879,9 +879,19 @@ def decode_options(args):
         options['autocast'] = args.autocast
     if getattr(args, 'compile_decode', False):
         options['compile_decode'] = True
-    if getattr(args, 'kind_bias', None):
-        options['kind_bias'] = args.kind_bias
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        options['kind_bias'] = kind_bias
     return options
+
+
+def normalize_kind_bias(value):
+    """Canonical {note_type: float log-prob bias} or None when disabled."""
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('kind_bias must be an object mapping note types to biases')
+    return {str(key): float(bias) for key, bias in sorted(value.items())}
 
 
 def onset_probe(model):
@@ -1146,6 +1156,9 @@ def draft_decoding(args, temperature, seed):
     if getattr(args, 'onset_fusion', None):
         out['onset_fusion'] = dict(weight=float(args.onset_fusion), window_ms=20, floor=1e-4,
                                    fields=['head_block', 'head_cell', 'head_ms'])
+    kind_bias = normalize_kind_bias(getattr(args, 'kind_bias', None))
+    if kind_bias:
+        out['kind_bias'] = kind_bias
     if getattr(args, 'charter_timing', None):
         out['charter_timing_input'] = dict(getattr(args, 'charter_timing_identity', None) or {},
             label='charter_timing_input', reference='primary reference (freeze_panel hash-chosen chart)',

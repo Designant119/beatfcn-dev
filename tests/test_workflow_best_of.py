@@ -206,6 +206,18 @@ class BestOfTests(unittest.TestCase):
                 wb.main()
             self.assertIn('--kind-bias needs --scheduler continuous', stderr.getvalue())
 
+    def test_kind_bias_is_recorded_normalized_and_bound_into_resume_identity(self):
+        a = args(kind_bias={'drag': 1, 'flick': .5})
+        decoding = wb.draft_decoding(a, 1.0, 5)
+        self.assertEqual(decoding['kind_bias'], {'drag': 1.0, 'flick': 0.5})
+        self.assertEqual(list(decoding['kind_bias']), ['drag', 'flick'])
+        self.assertNotIn('kind_bias', wb.draft_decoding(args(), 1.0, 5))
+        identity = dict(path='ckpt.pt', sha256='s', plan='p', plan_sha256='ps', weights='raw')
+        previous = dict(decoding=decoding, checkpoint=dict(sha256='s', weights='raw'))
+        self.assertTrue(wb.resume_identity_matches(previous, identity, decoding))
+        changed = dict(decoding, kind_bias={'drag': 0.5})
+        self.assertFalse(wb.resume_identity_matches(previous, identity, changed))
+
     def test_grammar_dead_end_is_finished_and_not_retried_on_resume(self):
         from beatfcn.train.rollout_resume import resume_deadline_prefix
         state = dict(chart_id='phira:aaaa', complete=False, failure='grammar_dead_end',

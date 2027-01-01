@@ -1091,7 +1091,7 @@ def run(args, *, extractor=None, decoder=None):
                            if len(seeds) > 1 else None)
         consensus_pattern = ('anchor (medoid; majority fallback)' if args.consensus_pattern == 'anchor'
                              else 'majority (ties: earliest sample)')
-        receipt['decoding'] = dict(
+        decoding = dict(
             rule='greedy' if temperature is None else 'ancestral', temperature=temperature, top_p=None,
             field_temperature=args.field_temperature, seeds=seeds, samples=len(seeds),
             rng='per-row torch.Generator seeded from (seed, mode, duration, core start)',
@@ -1112,7 +1112,13 @@ def run(args, *, extractor=None, decoder=None):
             charter_timing_input=None if timing is None else timing['beat_features'],
             product_default=dict(consensus=PRODUCT_CONSENSUS, temperature=PRODUCT_TEMPERATURE,
                                  field_temperature=PRODUCT_FIELD_TEMPERATURE, source=PRODUCT_SOURCE),
-            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS and temperature == PRODUCT_TEMPERATURE))
+            matches_product_default=bool(len(seeds) == PRODUCT_CONSENSUS
+                                         and temperature == PRODUCT_TEMPERATURE
+                                         and not args.kind_bias))
+        if args.kind_bias:
+            decoding['kind_bias'] = {str(key): float(value)
+                                     for key, value in sorted(args.kind_bias.items())}
+        receipt['decoding'] = decoding
         receipt['samples'] = [dict(seed=seed, complete=st['complete'], failure=st['failure'], notes=len(st['events']),
                                    cores=len(st['cores']), tokens=sum(len(c['tokens']) for c in st['cores']),
                                    conditioned_cores=sum(c.get('condition') is not None for c in st['cores']),
