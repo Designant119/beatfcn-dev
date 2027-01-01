@@ -48,6 +48,8 @@ def normalized_config(config):
 
 def config_matches(saved_config, plan_config):
     """Compare normalized configs; an unloadable saved config is simply a mismatch."""
+    if not isinstance(saved_config, dict):
+        return False
     plan = normalized_config(plan_config)
     try:
         saved = normalized_config(saved_config)
