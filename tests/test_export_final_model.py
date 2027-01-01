@@ -71,14 +71,25 @@ class ExportEvolveCheckpointTests(unittest.TestCase):
                                         accum_steps=4, tape='missing-tape.json')))
         return checkpoint, plan, raw, ema
 
-    def test_evolve_plan_binding_checks_vocabulary_only(self):
-        saved = dict(schema='beatfcn.evolve-checkpoint.v1', config=dict(d=999),
-                     vocabulary=asdict(EventVocabulary()))
-        plan = dict(config={}, vocabulary={}, halo_us=None)
-        self.assertEqual(validate_plan_binding(saved, plan, 'any-sha'), 4_000_000)
+    def test_evolve_plan_binding_checks_metadata_and_legacy_warns(self):
+        legacy = dict(schema='beatfcn.evolve-checkpoint.v1', config=dict(d=999),
+                      vocabulary=asdict(EventVocabulary()))
+        plan = dict(config={}, vocabulary={}, halo_us=None, request_window=False)
+        with self.assertWarnsRegex(RuntimeWarning, 'metadata'):
+            self.assertEqual(validate_plan_binding(legacy, plan, 'any-sha'), 4_000_000)
+        saved = dict(legacy, window_mode='request', halo_us=2_000_000,
+                     base_plan_sha256='base-plan-sha')
+        matching = dict(plan, request_window=True, halo_us=2_000_000)
+        self.assertEqual(validate_plan_binding(saved, matching, 'base-plan-sha'), 2_000_000)
+        with self.assertRaisesRegex(SystemExit, 'window_mode'):
+            validate_plan_binding(saved, plan, 'base-plan-sha')
+        with self.assertRaisesRegex(SystemExit, 'halo_us'):
+            validate_plan_binding(saved, dict(matching, halo_us=0), 'base-plan-sha')
+        with self.assertRaisesRegex(SystemExit, 'base_plan_sha256'):
+            validate_plan_binding(saved, matching, 'other-plan-sha')
         plan['vocabulary'] = dict(relative_blocks=True)
         with self.assertRaisesRegex(SystemExit, 'vocabulary disagrees'):
-            validate_plan_binding(saved, plan, 'any-sha')
+            validate_plan_binding(saved, plan, 'base-plan-sha')
 
     def test_main_exports_both_evolve_weight_choices(self):
         with tempfile.TemporaryDirectory() as tmp:
