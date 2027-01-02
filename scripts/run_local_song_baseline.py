@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 
-from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, event_loss
+from beatfcn.model.full_event_model import FullEventConfig, FullEventModel, ONSET_CHANNELS, event_loss
 from beatfcn.model.full_event_codec import FIELDS
 from beatfcn.data_prep.gpu_util import read_gpu_usage
 from beatfcn.model.local_song_rollout import generate_complete_songs
@@ -25,7 +25,7 @@ from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
 from beatfcn.train.checkpoint_resume import DEFAULT_PHYSICAL_MICROBATCH
 from beatfcn.train.density_curve import grid_density_curve
-from beatfcn.train.local_panel import collate
+from beatfcn.train.local_panel import ONSET_KEYS, collate
 from beatfcn.train.training_objective import (training_loss, exposure_group_loss, update_learning_rate,
     gradient_norms, onset_pos_weight_from_counts)
 from beatfcn.train.exposure_loader import (make_vocabulary, is_default_vocabulary, request_sequence, onset_supervision,
@@ -462,7 +462,8 @@ def _collate_input_signature(rows, input_shapes):
     return tuple(sorted(result))
 
 
-def _batch_signature(rows, token_lengths, input_shapes, sequence_buckets, vocab_size):
+def _batch_signature(rows, token_lengths, input_shapes, sequence_buckets, vocab_size,
+                     *, onset_stream=None):
     input_sig = _collate_input_signature(rows, input_shapes)
     max_len = max(token_lengths)
     if sequence_buckets:
@@ -472,15 +473,27 @@ def _batch_signature(rows, token_lengths, input_shapes, sequence_buckets, vocab_
     else:
         seq_len = ((max_len + 127)//128)*128
     batch = len(rows)
-    seq_sig = tuple(sorted((
+    entries = [
         ('allowed', (batch, seq_len, vocab_size), 'torch.bool'),
         ('fields', (batch, seq_len), 'torch.int64'),
         ('targets', (batch, seq_len), 'torch.int64'),
         ('times', (batch, seq_len), 'torch.float32'),
         ('tokens', (batch, seq_len), 'torch.int64'),
         ('valid', (batch, seq_len), 'torch.bool'),
-    )))
-    return (input_sig, seq_sig), seq_len
+    ]
+    if onset_stream is not None:
+        frames = None
+        for key, shape, dtype in input_sig:
+            if key == onset_stream:
+                frames = shape[1] if onset_stream == 'mel' else shape[2]
+                break
+        if frames is None:
+            raise ValueError(f'Onset supervision stream {onset_stream!r} is missing from inputs')
+        entries.extend((
+            ('onset_targets', (batch, frames, ONSET_CHANNELS), 'torch.float32'),
+            ('onset_valid', (batch, frames), 'torch.bool'),
+        ))
+    return (input_sig, tuple(sorted(entries))), seq_len
 
 
 class _GraphSignatureScanner:
@@ -504,6 +517,11 @@ class _GraphSignatureScanner:
         self._siblings = {}
         self._items = {}
         self._feature_shapes = {}
+
+    def onset_stream(self):
+        if getattr(self.base, 'onset', None) is None:
+            return None
+        return 'mel' if getattr(self.base, 'mel_bins', 0) else 'local'
 
     def condition_key(self, index):
         fn = getattr(self.base, 'condition_key', None)
@@ -690,7 +708,7 @@ class _GraphSignatureScanner:
                 self.vocab_size = EventVocabulary().size
             signature, seq_len = _batch_signature(
                 rows, token_lengths, self.input_shapes, self.sequence_buckets,
-                self.vocab_size)
+                self.vocab_size, onset_stream=self.onset_stream())
             descriptors.append((len(descriptors), signature, seq_len, len(ids)))
         self._items[base_index] = descriptors
         return descriptors
@@ -710,11 +728,23 @@ class _GraphSignatureScanner:
         input_sig = _collate_input_signature(rows, {})
         max_len = max(int(seq['targets'][0][0]) for seq in seq_maps)
         merged_len = ((max_len + 127)//128)*128
+        stream = self.onset_stream()
+        frames = None
+        if stream is not None:
+            for key, shape, dtype in input_sig:
+                if key == stream:
+                    frames = shape[1] if stream == 'mel' else shape[2]
+                    break
+            if frames is None:
+                raise ValueError(f'Onset supervision stream {stream!r} is missing from inputs')
         seq_sig = []
         for key in sorted(seq_maps[0]):
             dtype = seq_maps[0][key][1]
             tail = seq_maps[0][key][0][1:]
-            seq_sig.append((key, (rows_total, merged_len)+tuple(tail), dtype))
+            length = frames if key in ONSET_KEYS else merged_len
+            if length is None:
+                raise ValueError('Onset supervision keys without an onset stream')
+            seq_sig.append((key, (rows_total, length)+tuple(tail), dtype))
         return (input_sig, tuple(sorted(seq_sig))), merged_len
 
     def collect(self, max_signatures):

@@ -217,6 +217,44 @@ class RealDatasetGraphPrecaptureTests(unittest.TestCase):
         keys = {key for inputs, _ in graph.signatures for key, _, _ in inputs}
         self.assertIn('beat', keys)
 
+    def test_onset_supervision_sequence_keys_match_scanner(self):
+        from beatfcn.train.counterfactual_exposure import build_exposure
+        from beatfcn.train.exposure_loader import (CounterfactualExposureDataset,
+                                                   build_exposure_loader)
+        from beatfcn.model.full_event_model import ONSET_CHANNELS
+        from tests.test_history_context import ChartPanel
+        panel = ChartPanel()
+        mix = [dict(name='x2.0', multiplier=2.0, probability=1.0)]
+        exposure = build_exposure(list(range(8)), steps=2, seed=3, mix=mix,
+                                  unconditional_native=False)
+        buckets = [128, 256, 512, 1024]
+        plan = dict(sequence_buckets=buckets, grouped_max_tokens=None, loss=None)
+        for mel_bins, frames in ((2, 1200), (0, 300)):
+            for microbatch in (1, 4):
+                dataset = CounterfactualExposureDataset(
+                    panel, exposure, microbatch=microbatch, sequence_buckets=buckets,
+                    onset={}, mel_bins=mel_bins)
+                graph, _ = self.capture_real(dataset, exposure, panel, microbatch, plan)
+                self.assertTrue(graph.signatures)
+                for inputs, sequence in graph.signatures:
+                    seq = {key: (shape, dtype) for key, shape, dtype in sequence}
+                    self.assertEqual(seq['onset_targets'],
+                                     ((microbatch, frames, ONSET_CHANNELS), 'torch.float32'))
+                    self.assertEqual(seq['onset_valid'], ((microbatch, frames), 'torch.bool'))
+        # Grouped microbatches merge the onset rows to the merged audio stream length.
+        exposure = build_exposure(list(range(8)), steps=4, seed=3, mix=mix,
+                                  unconditional_native=False)
+        loader = build_exposure_loader(
+            panel, exposure, microbatch=8, num_workers=0, pin_memory=False,
+            sequence_buckets=buckets, grouped_max_tokens=384, onset={}, mel_bins=2)
+        graph, _ = self.capture_real(loader.dataset, exposure, panel, 8, plan)
+        for inputs, sequence in graph.signatures:
+            input_map = {key: shape for key, shape, _ in inputs}
+            seq = {key: (shape, dtype) for key, shape, dtype in sequence}
+            self.assertEqual(seq['onset_targets'][0][1:],
+                             (input_map['mel'][1], ONSET_CHANNELS))
+            self.assertEqual(seq['onset_valid'][0][1], input_map['mel'][1])
+
     def test_signature_collection_does_not_load_features_per_item(self):
         import tempfile
         from pathlib import Path
