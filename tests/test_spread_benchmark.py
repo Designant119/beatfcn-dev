@@ -97,5 +97,26 @@ class SpreadProbeTest(unittest.TestCase):
         self.assertIsNotNone(gaps['sibling_vs_none']['joint']['paired_mean_nats'])
 
 
+    def test_spread_probe_cli_passes_legacy_plan_window_opt_in(self):
+        import sys
+        from unittest.mock import patch
+        from scripts import run_spread_probe as probe
+        seen = []
+
+        def fake_setup(args):
+            seen.append(args.allow_legacy_plan_window)
+            raise RuntimeError('stop after checkpoint_setup')
+
+        base_argv = ['run_spread_probe', '--plan', 'plan.json', '--checkpoint', 'step.pt',
+                     '--out-dir', 'out']
+        with patch.object(probe, 'checkpoint_setup', side_effect=fake_setup):
+            with patch.object(sys, 'argv', base_argv):
+                with self.assertRaisesRegex(RuntimeError, 'stop after checkpoint_setup'):
+                    probe.main()
+            with patch.object(sys, 'argv', base_argv + ['--allow-legacy-plan-window']):
+                with self.assertRaisesRegex(RuntimeError, 'stop after checkpoint_setup'):
+                    probe.main()
+        self.assertEqual(seen, [False, True])
+
 if __name__ == '__main__':
     unittest.main()

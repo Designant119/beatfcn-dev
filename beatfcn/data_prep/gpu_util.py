@@ -22,6 +22,13 @@ def _visible_tokens(name):
     return [token.strip() for token in raw.split(',') if token.strip()]
 
 
+def _decimal_index(token):
+    """Non-negative ASCII decimal index, or None (rejects '²' and other Unicode digits)."""
+    if token.isascii() and token.isdecimal():
+        return int(token)
+    return None
+
+
 def _nvidia_selection():
     """(kind, value): default/all, no-visible, physical index, or explicit id."""
     tokens = _visible_tokens('CUDA_VISIBLE_DEVICES')
@@ -30,9 +37,12 @@ def _nvidia_selection():
     if not tokens:
         return 'none', None
     token = tokens[0]
-    if token.isdigit():
-        return 'index', int(token)
-    if re.fullmatch(r'(GPU|MIG)-[A-Za-z0-9-]+', token):
+    index = _decimal_index(token)
+    if index is not None:
+        return 'index', index
+    if re.fullmatch(r'GPU-[A-Za-z0-9-]+', token):
+        return 'id', token
+    if re.fullmatch(r'MIG-(?:GPU-)?[A-Za-z0-9-]+(?:/[0-9]+/[0-9]+)?', token):
         return 'id', token
     return 'none', None
 
@@ -43,10 +53,8 @@ def _amd_sysfs_usage():
     paths.sort(key=lambda p: int(re.search(r'card(\d+)', p).group(1)))
     tokens = _visible_tokens('ROCR_VISIBLE_DEVICES')
     if tokens is not None:
-        if not tokens or not tokens[0].isdigit():
-            return None
-        index = int(tokens[0])
-        if not 0 <= index < len(paths):
+        index = _decimal_index(tokens[0]) if tokens else None
+        if index is None or not 0 <= index < len(paths):
             return None
         paths = [paths[index]]
     for busy_path in paths:
@@ -75,9 +83,10 @@ def _rocm_smi_usage():
         return None
     tokens = _visible_tokens('ROCR_VISIBLE_DEVICES')
     if tokens is not None:
-        if not tokens or not tokens[0].isdigit():
+        index = _decimal_index(tokens[0]) if tokens else None
+        if index is None:
             return None
-        match = next((item for item in matches if int(item[0]) == int(tokens[0])), None)
+        match = next((item for item in matches if int(item[0]) == index), None)
         if match is None:
             return None
         return float(match[1]), None
@@ -97,7 +106,10 @@ def _amd_gpu_usage():
 def read_gpu_usage(*, amd_only=False):
     """Return (utilisation_percent, vram_used_mib_or_None), or None if unavailable."""
     if not amd_only and shutil.which('nvidia-smi'):
-        kind, value = _nvidia_selection()
+        try:
+            kind, value = _nvidia_selection()
+        except Exception:
+            kind, value = 'none', None
         if kind != 'none':
             try:
                 command = ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used',
@@ -127,7 +139,10 @@ class GpuUtil:
         self._period_s = max(period_ms / 1000.0, 0.05)
         self._amd_started = False
         if shutil.which('nvidia-smi'):
-            kind, value = _nvidia_selection()
+            try:
+                kind, value = _nvidia_selection()
+            except Exception:
+                kind, value = 'none', None
             if kind != 'none':
                 command = ['nvidia-smi', '--query-gpu=utilization.gpu',
                            '--format=csv,noheader,nounits', f'-lms={period_ms}']

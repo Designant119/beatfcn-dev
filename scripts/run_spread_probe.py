@@ -55,6 +55,9 @@ def main():
     p.add_argument('--panel-seed', type=int, default=20261102)
     p.add_argument('--batch-size', type=int, default=8)
     p.add_argument('--max-wall-s', type=float, default=3000.)
+    p.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt --plan window/halo values for an old evolve checkpoint '
+                        'that lacks window/halo metadata (default: reject)')
     args = p.parse_args()
     started = time.monotonic()
     model, panel, identity, _, _ = checkpoint_setup(args)

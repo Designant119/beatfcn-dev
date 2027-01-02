@@ -133,6 +133,33 @@ class StageTransitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'optimizer boundary'):
             check(bad, parent, saved_stage1())
 
+    def test_stage_rejects_microbatch_change_with_dropout(self):
+        parent = parent_plan()
+        child = stage_child(parent)
+        child['physical_microbatch_requests'] = 4
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            validate_stage_parent(child, parent)
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            check(child, parent, saved_stage1())
+        child['physical_microbatch_requests'] = 2
+        validate_stage_parent(child, parent)
+        self.assertEqual(check(child, parent, saved_stage1()), 8)
+        parent_same = parent_plan()
+        parent_same['physical_microbatch_requests'] = 2
+        child_same = stage_child(parent_same)
+        child_same['physical_microbatch_requests'] = 2
+        validate_stage_parent(child_same, parent_same)
+        self.assertEqual(check(child_same, parent_same, saved_stage1()), 8)
+        parent_zero = parent_plan()
+        parent_zero['config'] = {'dropout': 0.}
+        child_zero = stage_child(parent_zero)
+        child_zero['config'] = {'dropout': 0.}
+        child_zero['physical_microbatch_requests'] = 4
+        validate_stage_parent(child_zero, parent_zero)
+        saved = saved_stage1()
+        saved['config']['dropout'] = 0.
+        self.assertEqual(check(child_zero, parent_zero, saved), 8)
+
     def test_stage_requires_ema_and_gpu_auxiliary_state_when_plans_use_it(self):
         parent = parent_plan()
         child = stage_child(parent)

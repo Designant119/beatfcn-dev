@@ -53,6 +53,25 @@ class ResumeTests(unittest.TestCase):
             plan['physical_microbatch_requests'] = plan_mb
             self.assertEqual(self.check(plan, parent, saved), 1504)
 
+    def test_missing_physical_microbatch_defaults_to_runner_value_two(self):
+        # Parent omits the field (runner default 2); child explicit 4 is a change.
+        plan, parent, saved = self.fixture()
+        plan['physical_microbatch_requests'] = 4
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            self.check(plan, parent, saved)
+        # Parent explicit 2 -> child omits (actual 2) is the same physical microbatch.
+        plan, parent, saved = self.fixture()
+        parent['physical_microbatch_requests'] = 2
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+        # Parent explicit 4 -> child omits (actual 2) is rejected.
+        plan, parent, saved = self.fixture()
+        parent['physical_microbatch_requests'] = 4
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            self.check(plan, parent, saved)
+        # Both omitted are equal (2), not the old default 4.
+        plan, parent, saved = self.fixture()
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+
     def test_data_loss_and_optimizer_changes_are_rejected(self):
         for field in ['seed', 'loss', 'inputs_sha256', 'optimizer']:
             plan, parent, saved = self.fixture()
@@ -227,6 +246,34 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'halo_us'):
             validate_evolve_checkpoint_metadata(legacy, dict(recipe, halo_us=4_000_000),
                                                 'plan-sha')
+
+    def test_evolve_partial_new_metadata_is_rejected_not_legacy(self):
+        from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
+            validate_evolve_checkpoint_metadata)
+        saved = dict(window_mode='legacy', halo_us=2_000_000,
+                     halo_range_us=[0, 2_000_000], song_style={'p': .5},
+                     base_plan_sha256='plan-sha', base_plan_halo_us=4_000_000,
+                     base_plan_halo_range_us=None, base_plan_song_style=None)
+        plan = dict(request_window=False, halo_us=2_000_000,
+                    halo_range_us=[0, 2_000_000], song_style={'p': .5})
+        validate_evolve_checkpoint_metadata(saved, plan, 'plan-sha')
+        self.assertTrue(evolve_checkpoint_has_metadata(saved))
+        self.assertTrue(evolve_checkpoint_has_metadata(dict(base_plan_halo_us=None)))
+        self.assertFalse(evolve_checkpoint_has_metadata(dict(schema='x', config={})))
+        for field in ('halo_us', 'halo_range_us', 'song_style'):
+            tampered = dict(saved)
+            tampered.pop(field)
+            with self.assertRaisesRegex(ValueError, field):
+                validate_evolve_checkpoint_metadata(tampered, plan, 'plan-sha')
+        for field in ('base_plan_halo_us', 'base_plan_halo_range_us', 'base_plan_song_style'):
+            tampered = dict(saved)
+            tampered.pop(field)
+            with self.assertRaisesRegex(ValueError, 'base-plan metadata'):
+                validate_evolve_checkpoint_metadata(tampered, plan, 'plan-sha')
+        # An old-schema checkpoint missing halo_us is rejected too, never skipped.
+        with self.assertRaisesRegex(ValueError, 'halo_us'):
+            validate_evolve_checkpoint_metadata(
+                dict(window_mode='legacy', base_plan_sha256='plan-sha'), plan, 'plan-sha')
 
     def test_evolve_legacy_halo_override_export_accepts_pinned_base_plan(self):
         from beatfcn.train.checkpoint_resume import (checkpoint_effective_halo,

@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+EVOLVE_DEFAULT_PHYSICAL_MICROBATCH = 4
+
 
 def check_accum_stride(accum_steps, stride, microbatch):
     """一个 update 由 accum_steps 个「4 请求单元」组成；stride 是每个 loader item 覆盖几个单元。
@@ -267,6 +269,7 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
     base_style = (None if not base_style_doc else
                   {'p': float(base_style_doc['p'] if isinstance(base_style_doc, dict)
                               else base_style_doc)})
+    from beatfcn.train.checkpoint_resume import normalized_config
     value = dict(schema='beatfcn.evolve-checkpoint.v1', id=spec['id'], config=config, vocabulary=vocabulary, weights='ema',
                  model=ema.model_state_dict(model), raw={k: v.detach().cpu() for k, v in model.state_dict().items()},
                  ema=dict(decay=ema.decay, updates=ema.updates), updates=updates, init=spec['init'],
@@ -277,6 +280,11 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
                                 else list(normalize_halo_range(recipe['halo_range_us']))),
                  song_style=(None if not recipe or not recipe.get('song_style')
                              else {'p': float(recipe['song_style']['p'])}),
+                 physical_microbatch_requests=(
+                     EVOLVE_DEFAULT_PHYSICAL_MICROBATCH if not recipe else
+                     int(recipe.get('physical_microbatch_requests',
+                                    EVOLVE_DEFAULT_PHYSICAL_MICROBATCH))),
+                 dropout=float(normalized_config(config).get('dropout', 0.)),
                  base_plan=base_plan, base_plan_sha256=base_plan_sha,
                  base_plan_halo_us=base_halo, base_plan_halo_range_us=base_range,
                  base_plan_song_style=base_style, rng=rng_state())
@@ -290,7 +298,7 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
 
 
 def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', compile_regions=True, save_optimizer=False,
-             panel=None, progress_every_s=30., log_every=10):
+             panel=None, progress_every_s=30., log_every=10, allow_legacy_plan_window=False):
     """Returns the terminal phase ('done' or 'deadline'). ``panel`` is injected by tests, else built from the r5 plan."""
     out = Path(spec['out_dir'])
     out.mkdir(parents=True, exist_ok=True)
@@ -318,7 +326,7 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         recipe = load_recipe(spec, config)
         if previous is not None:
             from beatfcn.train.checkpoint_resume import (evolve_checkpoint_has_metadata,
-                validate_evolve_checkpoint_metadata)
+                validate_evolve_checkpoint_metadata, validate_evolve_microbatch)
             if evolve_checkpoint_has_metadata(saved):
                 base_plan = spec.get('base_plan')
                 base_path = Path(base_plan) if base_plan else None
@@ -329,9 +337,18 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                 except ValueError as exc:
                     raise ValueError(str(exc)) from None
             else:
-                warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                              'base_plan_sha256 metadata; only vocabulary layout is validated',
-                              RuntimeWarning, stacklevel=2)
+                if not allow_legacy_plan_window:
+                    raise ValueError(
+                        'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                        'metadata; cannot verify the spec recipe against it. Pass '
+                        '--allow-legacy-plan-window to explicitly adopt the spec recipe')
+                warnings.warn(
+                    'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                    'metadata; adopting the spec recipe because --allow-legacy-plan-window '
+                    'was passed (window/halo/base-plan/recipe cannot be verified)',
+                    RuntimeWarning, stacklevel=2)
+            validate_evolve_microbatch(saved, recipe,
+                allow_legacy_plan_window=allow_legacy_plan_window)
         torch.set_num_threads(int(recipe.get('cpu_threads', 2)))
         if previous is not None and saved.get('rng'):
             restore_rng(saved['rng'])   # 断点续训沿用当时的随机流，和一口气跑完全程等价
@@ -344,7 +361,8 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
         progress.update(phase='build_exposure')
         exposure = ensure_exposure(spec, recipe, panel)
         accum = int(recipe['accum_steps'])
-        microbatch = int(recipe.get('physical_microbatch_requests', 4))
+        microbatch = int(recipe.get('physical_microbatch_requests',
+                                    EVOLVE_DEFAULT_PHYSICAL_MICROBATCH))
         stride = max(1, microbatch//4)
         check_accum_stride(accum, stride, microbatch)
         # Workers must fork before any CUDA context exists in this process.
@@ -536,9 +554,13 @@ def main():
     a.add_argument('--save-optimizer', action='store_true', help='adds Adam state, about 2x the file size')
     a.add_argument('--no-compile', action='store_true', help='eager decoder blocks, if regional compile fails')
     a.add_argument('--device', default='cuda')
+    a.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt the spec recipe for an old evolve checkpoint that '
+                        'lacks window/halo metadata (default: reject)')
     args = a.parse_args()
     finetune(json.loads(args.plan.read_text()), updates=args.updates, deadline_unix=args.deadline_unix, resume=args.resume,
-             device=args.device, compile_regions=not args.no_compile, save_optimizer=args.save_optimizer)
+             device=args.device, compile_regions=not args.no_compile, save_optimizer=args.save_optimizer,
+             allow_legacy_plan_window=args.allow_legacy_plan_window)
 
 
 if __name__ == '__main__':
