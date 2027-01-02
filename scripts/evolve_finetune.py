@@ -290,7 +290,7 @@ def save_checkpoint(out, *, model, ema, optimizer, updates, spec, config, vocabu
 
 
 def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', compile_regions=True, save_optimizer=False,
-             panel=None, progress_every_s=30., log_every=10):
+             panel=None, progress_every_s=30., log_every=10, allow_legacy_plan_window=False):
     """Returns the terminal phase ('done' or 'deadline'). ``panel`` is injected by tests, else built from the r5 plan."""
     out = Path(spec['out_dir'])
     out.mkdir(parents=True, exist_ok=True)
@@ -329,9 +329,16 @@ def finetune(spec, *, updates, deadline_unix=None, resume=False, device='cuda', 
                 except ValueError as exc:
                     raise ValueError(str(exc)) from None
             else:
-                warnings.warn('Legacy evolve checkpoint has no window_mode/halo_us/'
-                              'base_plan_sha256 metadata; only vocabulary layout is validated',
-                              RuntimeWarning, stacklevel=2)
+                if not allow_legacy_plan_window:
+                    raise ValueError(
+                        'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                        'metadata; cannot verify the spec recipe against it. Pass '
+                        '--allow-legacy-plan-window to explicitly adopt the spec recipe')
+                warnings.warn(
+                    'Legacy evolve checkpoint has no window_mode/halo_us/base_plan_sha256 '
+                    'metadata; adopting the spec recipe because --allow-legacy-plan-window '
+                    'was passed (window/halo/base-plan/recipe cannot be verified)',
+                    RuntimeWarning, stacklevel=2)
         torch.set_num_threads(int(recipe.get('cpu_threads', 2)))
         if previous is not None and saved.get('rng'):
             restore_rng(saved['rng'])   # 断点续训沿用当时的随机流，和一口气跑完全程等价
@@ -536,9 +543,13 @@ def main():
     a.add_argument('--save-optimizer', action='store_true', help='adds Adam state, about 2x the file size')
     a.add_argument('--no-compile', action='store_true', help='eager decoder blocks, if regional compile fails')
     a.add_argument('--device', default='cuda')
+    a.add_argument('--allow-legacy-plan-window', action='store_true',
+                   help='explicitly adopt the spec recipe for an old evolve checkpoint that '
+                        'lacks window/halo metadata (default: reject)')
     args = a.parse_args()
     finetune(json.loads(args.plan.read_text()), updates=args.updates, deadline_unix=args.deadline_unix, resume=args.resume,
-             device=args.device, compile_regions=not args.no_compile, save_optimizer=args.save_optimizer)
+             device=args.device, compile_regions=not args.no_compile, save_optimizer=args.save_optimizer,
+             allow_legacy_plan_window=args.allow_legacy_plan_window)
 
 
 if __name__ == '__main__':

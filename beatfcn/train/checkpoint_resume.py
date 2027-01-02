@@ -100,10 +100,19 @@ def validate_stage_parent(plan, parent):
             raise ValueError('Stage changes locked field: '+field)
 
 
+_EVOLVE_METADATA_FIELDS = (
+    'window_mode', 'halo_us', 'base_plan_sha256', 'halo_range_us', 'song_style',
+    'base_plan_halo_us', 'base_plan_halo_range_us', 'base_plan_song_style')
+_EVOLVE_NEW_METADATA_FIELDS = (
+    'halo_range_us', 'song_style', 'base_plan_halo_us',
+    'base_plan_halo_range_us', 'base_plan_song_style')
+_EVOLVE_BASE_PLAN_FIELDS = (
+    'base_plan_halo_us', 'base_plan_halo_range_us', 'base_plan_song_style')
+
+
 def evolve_checkpoint_has_metadata(saved):
-    """True when an evolve checkpoint records its window/halo/base-plan contract."""
-    return any(saved.get(field) is not None for field in (
-        'window_mode', 'halo_us', 'base_plan_sha256', 'halo_range_us', 'song_style'))
+    """True when an evolve checkpoint records any window/halo/base-plan contract field."""
+    return any(field in saved for field in _EVOLVE_METADATA_FIELDS)
 
 
 def _song_style_value(value):
@@ -127,9 +136,11 @@ def validate_evolve_checkpoint_metadata(saved, plan, plan_sha, *, allow_base_ove
     reverting a spec override is rejected.  Export/benchmark/eval pass
     ``allow_base_override=True``: the saved base_plan_sha256 pins the exact base
     plan file, so saved effective overrides may differ from the base plan's
-    values.  Legacy checkpoints written before halo_range_us/song_style/base-plan
-    value fields existed are accepted with a warning when that base SHA pins the
-    plan; any fields that are present are still validated strictly.
+    values.  Only old-schema checkpoints that lack every later metadata field
+    (halo_range_us/song_style/base_plan_*) take the legacy path; they are
+    accepted with a warning when base_plan_sha256 pins the plan.  Any checkpoint
+    that has any new metadata field but is missing a valid effective field is
+    rejected instead of being treated as legacy.
     """
     if saved.get('window_mode') is not None:
         expected = 'request' if bool(plan.get('request_window')) else 'legacy'
@@ -141,58 +152,76 @@ def validate_evolve_checkpoint_metadata(saved, plan, plan_sha, *, allow_base_ove
     from beatfcn.train.exposure_loader import normalize_halo_range
     base_matches = (saved.get('base_plan_sha256') is not None
                     and saved['base_plan_sha256'] == plan_sha)
+    base_fields = [field for field in _EVOLVE_BASE_PLAN_FIELDS if field in saved]
+    if base_fields and len(base_fields) != len(_EVOLVE_BASE_PLAN_FIELDS):
+        missing = [field for field in _EVOLVE_BASE_PLAN_FIELDS if field not in saved]
+        raise ValueError(
+            'Evolve checkpoint has incomplete base-plan metadata (missing '
+            + '/'.join(missing) + '); refusing to treat it as legacy')
+    has_new_metadata = any(field in saved for field in _EVOLVE_NEW_METADATA_FIELDS)
+    if saved.get('halo_us') is None:
+        raise ValueError(
+            'Evolve checkpoint lacks valid halo_us metadata; refusing to skip halo validation')
+    if has_new_metadata:
+        missing = [field for field in ('halo_range_us', 'song_style') if field not in saved]
+        if missing:
+            raise ValueError(
+                'Evolve checkpoint has incomplete metadata (missing '
+                + '/'.join(missing) + '); refusing to treat it as legacy')
     legacy_fields = []
-    if saved.get('halo_us') is not None:
-        plan_halo = _halo_us_value(plan.get('halo_us'))
-        if _halo_us_value(saved['halo_us']) != plan_halo:
-            if allow_base_override and base_matches:
-                if 'base_plan_halo_us' in saved:
-                    if _halo_us_value(saved.get('base_plan_halo_us')) != plan_halo:
-                        raise ValueError('Checkpoint halo_us disagrees with the plan')
-                else:
-                    # Legacy checkpoint predating base_plan_halo_us: the plan
-                    # file is pinned by base_plan_sha256, so the saved effective
-                    # halo is a spec override of that exact base plan.
-                    warnings.warn(
-                        'Legacy evolve checkpoint lacks base_plan_halo_us metadata; '
-                        'adopting its saved effective halo_us because base_plan_sha256 matches',
-                        RuntimeWarning, stacklevel=2)
+    plan_halo = _halo_us_value(plan.get('halo_us'))
+    if _halo_us_value(saved['halo_us']) != plan_halo:
+        if allow_base_override and base_matches:
+            if 'base_plan_halo_us' in saved:
+                if _halo_us_value(saved.get('base_plan_halo_us')) != plan_halo:
+                    raise ValueError('Checkpoint halo_us disagrees with the plan')
             else:
-                raise ValueError('Checkpoint halo_us disagrees with the plan')
-    saved_range = normalize_halo_range(saved.get('halo_range_us'))
+                # Legacy checkpoint predating base_plan_halo_us: the plan
+                # file is pinned by base_plan_sha256, so the saved effective
+                # halo is a spec override of that exact base plan.
+                warnings.warn(
+                    'Legacy evolve checkpoint lacks base_plan_halo_us metadata; '
+                    'adopting its saved effective halo_us because base_plan_sha256 matches',
+                    RuntimeWarning, stacklevel=2)
+        else:
+            raise ValueError('Checkpoint halo_us disagrees with the plan')
     plan_range = normalize_halo_range(plan.get('halo_range_us'))
-    if saved_range != plan_range:
+    saved_range = normalize_halo_range(saved.get('halo_range_us'))
+    if 'halo_range_us' not in saved:
+        if not base_matches:
+            raise ValueError('Checkpoint halo_range_us disagrees with the plan')
+        legacy_fields.append('halo_range_us')
+    elif saved_range != plan_range:
         if allow_base_override and base_matches:
             if 'base_plan_halo_range_us' in saved:
                 base_range = normalize_halo_range(saved.get('base_plan_halo_range_us'))
                 if base_range != plan_range:
                     raise ValueError('Checkpoint halo_range_us disagrees with the plan')
-            elif 'halo_range_us' in saved:
+            else:
                 raise ValueError('Checkpoint halo_range_us disagrees with the plan')
-            # else legacy checkpoint has no halo_range_us metadata; the base
-            # plan file is pinned by SHA so its base value is adopted.
-        elif not allow_base_override and base_matches and 'halo_range_us' not in saved:
-            legacy_fields.append('halo_range_us')
         else:
             raise ValueError('Checkpoint halo_range_us disagrees with the plan')
     plan_style = _song_style_value(plan.get('song_style'))
-    if _song_style_value(saved.get('song_style')) != plan_style:
+    saved_style = _song_style_value(saved.get('song_style'))
+    if 'song_style' not in saved:
+        if not base_matches:
+            raise ValueError('Checkpoint song_style disagrees with the plan')
+        legacy_fields.append('song_style')
+    elif saved_style != plan_style:
         if allow_base_override and base_matches:
             if 'base_plan_song_style' in saved:
                 base_style = _song_style_value(saved.get('base_plan_song_style'))
                 if base_style != plan_style:
                     raise ValueError('Checkpoint song_style disagrees with the plan')
-            elif 'song_style' in saved:
+            else:
                 raise ValueError('Checkpoint song_style disagrees with the plan')
-            # else legacy checkpoint has no song_style metadata; base plan pinned.
-        elif not allow_base_override and base_matches and 'song_style' not in saved:
-            legacy_fields.append('song_style')
         else:
             raise ValueError('Checkpoint song_style disagrees with the plan')
     if legacy_fields:
         warnings.warn(
             'Legacy evolve checkpoint lacks ' + '/'.join(legacy_fields) +
-            ' metadata; base_plan_sha256 matches so the effective recipe values are adopted',
+            ' metadata; base_plan_sha256 matches so the effective recipe values are adopted '
+            '(cannot verify whether old overrides were removed)',
             RuntimeWarning, stacklevel=2)
 
 

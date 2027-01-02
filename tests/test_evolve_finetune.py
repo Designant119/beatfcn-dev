@@ -212,6 +212,53 @@ class FineTuneRunTest(unittest.TestCase):
                 resumed = run.checkpoint(2)
                 self.assertEqual(resumed[field], value)
 
+    def test_resume_rejects_tampered_partial_or_metadata_less_checkpoints(self):
+        for field, value in (('halo_us', 2_000_000), ('halo_range_us', [0, 2_000_000]),
+                             ('song_style', {'p': .5})):
+            with tempfile.TemporaryDirectory() as directory:
+                run = Run(directory)
+                run(1)
+                path = Path(run.spec['out_dir'])/'step-000001.pt'
+                saved = torch.load(path, weights_only=False)
+                saved.pop(field)
+                torch.save(saved, path)
+                run.spec[field] = value
+                with self.assertRaisesRegex(ValueError, field):
+                    run(2, resume=True)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory)
+            run(1)
+            path = Path(run.spec['out_dir'])/'step-000001.pt'
+            saved = torch.load(path, weights_only=False)
+            for key in ('window_mode', 'halo_us', 'halo_range_us', 'song_style',
+                        'base_plan_sha256', 'base_plan_halo_us',
+                        'base_plan_halo_range_us', 'base_plan_song_style'):
+                saved.pop(key, None)
+            torch.save(saved, path)
+            run.spec['halo_us'] = 2_000_000
+            with self.assertRaisesRegex(ValueError, 'allow-legacy-plan-window'):
+                run(2, resume=True)
+            with self.assertWarnsRegex(RuntimeWarning, 'allow-legacy-plan-window'):
+                self.assertEqual(run(2, resume=True, allow_legacy_plan_window=True), 'done')
+
+    def test_legacy_checkpoint_removing_overrides_warns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, song_style={'p': .7}, halo_range_us=[0, 2_000_000])
+            run(1)
+            path = Path(run.spec['out_dir'])/'step-000001.pt'
+            saved = torch.load(path, weights_only=False)
+            for key in ('halo_range_us', 'song_style', 'base_plan_halo_us',
+                        'base_plan_halo_range_us', 'base_plan_song_style'):
+                saved.pop(key, None)
+            torch.save(saved, path)
+            run.spec.pop('song_style')
+            run.spec.pop('halo_range_us')
+            with self.assertWarnsRegex(RuntimeWarning, 'cannot verify whether old overrides were removed'):
+                self.assertEqual(run(2, resume=True), 'done')
+            resumed = run.checkpoint(2)
+            self.assertIsNone(resumed['song_style'])
+            self.assertIsNone(resumed['halo_range_us'])
+
     def test_spec_overrides_export_and_validate_with_base_plan(self):
         import hashlib
         from beatfcn.train.checkpoint_resume import validate_checkpoint_plan
