@@ -15,6 +15,7 @@ import numpy as np
 
 from beatfcn.train.exposure_loader import build_exposure_loader, plan_loader_settings
 from beatfcn.train.local_request_panel import LocalRequestPanel
+from beatfcn.train.checkpoint_resume import DEFAULT_PHYSICAL_MICROBATCH
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,7 +106,7 @@ def main():
             raise ValueError('Leave at least two CPU cores for the consumer and pinning/I/O')
         panel = build_panel(plan)
         loader = build_exposure_loader(panel, exposure,
-            microbatch=plan.get('physical_microbatch_requests', 4),
+            microbatch=plan.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH),
             input_shapes=plan.get('input_shapes'),
             sequence_buckets=plan.get('sequence_buckets'),
             num_workers=workers, pin_memory=False,

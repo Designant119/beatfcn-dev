@@ -11,6 +11,9 @@ from beatfcn.model.full_event_model import FullEventConfig
 
 ROOT = Path(__file__).resolve().parents[2]
 
+DEFAULT_PHYSICAL_MICROBATCH = 2
+SUPPORTED_PHYSICAL_MICROBATCHES = (1, 2, 3, 4, 8, 16)
+
 SCIENTIFIC_FIELDS = (
     'data_contract_version', 'seed', 'config', 'tape', 'mert_features', 'features',
     'exposure', 'steps', 'accum_steps', 'autocast',
@@ -98,6 +101,17 @@ def validate_stage_parent(plan, parent):
     for field in STAGE_LOCKED_FIELDS:
         if _stage_value(plan, field) != _stage_value(parent, field):
             raise ValueError('Stage changes locked field: '+field)
+    dropout = float(normalized_config(plan.get('config')).get('dropout', 0.))
+    if dropout > 0:
+        physical_microbatch = plan.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH)
+        parent_microbatch = parent.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH)
+        if physical_microbatch not in SUPPORTED_PHYSICAL_MICROBATCHES:
+            raise ValueError('Unsupported physical microbatch')
+        if int(physical_microbatch) != int(parent_microbatch):
+            raise ValueError(
+                'Stage changes physical_microbatch_requests with dropout>0; dropout RNG '
+                'consumption depends on the physical microbatch, so exact continuation is only '
+                'allowed across 1/2/3/4/8/16 when dropout=0')
 
 
 _EVOLVE_METADATA_FIELDS = (
@@ -230,6 +244,54 @@ def checkpoint_effective_halo(saved, plan):
     if saved.get('schema') == 'beatfcn.evolve-checkpoint.v1' and saved.get('halo_us') is not None:
         return int(saved['halo_us'])
     return _halo_us_value(plan.get('halo_us'))
+
+
+def validate_evolve_microbatch(saved, recipe, *, allow_legacy_plan_window=False):
+    """Guard exact continuation when an evolve checkpoint resumes with dropout>0.
+
+    New checkpoints record the effective physical_microbatch_requests and
+    normalized dropout.  Old checkpoints without the microbatch field are
+    never silently accepted when dropout>0: they require
+    ``allow_legacy_plan_window=True`` (and still warn); with dropout=0 a
+    missing field only warns because physical microbatch sizes are equivalent.
+    """
+    physical_microbatch = recipe.get('physical_microbatch_requests', 4)
+    if physical_microbatch not in SUPPORTED_PHYSICAL_MICROBATCHES:
+        raise ValueError('Unsupported physical microbatch')
+    physical_microbatch = int(physical_microbatch)
+    dropout = float(normalized_config(recipe.get('config')).get('dropout', 0.))
+    saved_dropout = saved.get('dropout')
+    if saved_dropout is not None and abs(float(saved_dropout) - dropout) > 1e-12:
+        raise ValueError('Checkpoint dropout metadata disagrees with the recipe config')
+    saved_microbatch = saved.get('physical_microbatch_requests')
+    if saved_microbatch is None:
+        if dropout > 0:
+            if not allow_legacy_plan_window:
+                raise ValueError(
+                    'Legacy evolve checkpoint lacks physical_microbatch_requests metadata; '
+                    'with dropout>0 exact continuation cannot be verified. Re-save with the '
+                    'current schema or pass --allow-legacy-plan-window to explicitly adopt the '
+                    'spec physical_microbatch_requests')
+            warnings.warn(
+                'Legacy evolve checkpoint lacks physical_microbatch_requests metadata; '
+                'dropout>0 continuation may differ; adopting the spec '
+                'physical_microbatch_requests because --allow-legacy-plan-window was passed',
+                RuntimeWarning, stacklevel=2)
+        else:
+            warnings.warn(
+                'Legacy evolve checkpoint lacks physical_microbatch_requests metadata; '
+                'dropout=0 so physical microbatch changes are equivalent',
+                RuntimeWarning, stacklevel=2)
+        return physical_microbatch
+    saved_microbatch = int(saved_microbatch)
+    if saved_microbatch not in SUPPORTED_PHYSICAL_MICROBATCHES:
+        raise ValueError('Unsupported physical microbatch')
+    if dropout > 0 and saved_microbatch != physical_microbatch:
+        raise ValueError(
+            'Resume changes physical_microbatch_requests with dropout>0; dropout RNG '
+            'consumption depends on the physical microbatch, so exact continuation is only '
+            'allowed across 1/2/3/4/8/16 when dropout=0')
+    return physical_microbatch
 
 
 def validate_checkpoint_plan(saved, plan, plan_sha, *, allow_legacy_plan_window=False):
@@ -367,10 +429,10 @@ def validate_resume(plan, parent, saved, *, parent_sha, checkpoint_sha):
         raise ValueError('Checkpoint vocabulary mismatch')
     if plan.get('ema') and not saved.get('ema'):
         raise ValueError('Plan enables EMA but the checkpoint has no EMA state')
-    physical_microbatch = plan.get('physical_microbatch_requests', 4)
-    if physical_microbatch not in (1, 2, 3, 4, 8, 16):
+    physical_microbatch = plan.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH)
+    if physical_microbatch not in SUPPORTED_PHYSICAL_MICROBATCHES:
         raise ValueError('Unsupported physical microbatch')
-    parent_microbatch = parent.get('physical_microbatch_requests', 4)
+    parent_microbatch = parent.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH)
     dropout = float(normalized_config(plan.get('config')).get('dropout', 0.))
     if dropout > 0 and int(physical_microbatch) != int(parent_microbatch):
         raise ValueError(

@@ -23,6 +23,7 @@ from beatfcn.data_prep.gpu_util import read_gpu_usage
 from beatfcn.model.local_song_rollout import generate_complete_songs
 from beatfcn.train.local_audio_audit import tensor_health
 from beatfcn.train.local_request_panel import LocalRequestPanel, event_request
+from beatfcn.train.checkpoint_resume import DEFAULT_PHYSICAL_MICROBATCH
 from beatfcn.train.density_curve import grid_density_curve
 from beatfcn.train.local_panel import collate
 from beatfcn.train.training_objective import (training_loss, exposure_group_loss, update_learning_rate,
@@ -951,7 +952,7 @@ def run(plan_path, resume=False, yield_after=None):
             raise ValueError('onset_head needs loss.onset_weight > 0, else the head is untrained')
         if plan.get('cuda_graph'):
             raise ValueError('onset_head auxiliary loss is not wired into CUDA Graph capture')
-    microbatch = plan.get('physical_microbatch_requests', 2)
+    microbatch = plan.get('physical_microbatch_requests', DEFAULT_PHYSICAL_MICROBATCH)
     if microbatch not in (1, 2, 3, 4, 8, 16) or any(len(step['indices']) != 4 for step in exposure['steps']):
         raise ValueError('Expected four effective requests and physical microbatch 1, 2, 3, 4, 8, or 16')
     if microbatch > 4 and not plan.get('multiprocess_loader'):

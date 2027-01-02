@@ -53,6 +53,25 @@ class ResumeTests(unittest.TestCase):
             plan['physical_microbatch_requests'] = plan_mb
             self.assertEqual(self.check(plan, parent, saved), 1504)
 
+    def test_missing_physical_microbatch_defaults_to_runner_value_two(self):
+        # Parent omits the field (runner default 2); child explicit 4 is a change.
+        plan, parent, saved = self.fixture()
+        plan['physical_microbatch_requests'] = 4
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            self.check(plan, parent, saved)
+        # Parent explicit 2 -> child omits (actual 2) is the same physical microbatch.
+        plan, parent, saved = self.fixture()
+        parent['physical_microbatch_requests'] = 2
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+        # Parent explicit 4 -> child omits (actual 2) is rejected.
+        plan, parent, saved = self.fixture()
+        parent['physical_microbatch_requests'] = 4
+        with self.assertRaisesRegex(ValueError, 'physical_microbatch_requests.*dropout'):
+            self.check(plan, parent, saved)
+        # Both omitted are equal (2), not the old default 4.
+        plan, parent, saved = self.fixture()
+        self.assertEqual(self.check(plan, parent, saved), 1504)
+
     def test_data_loss_and_optimizer_changes_are_rejected(self):
         for field in ['seed', 'loss', 'inputs_sha256', 'optimizer']:
             plan, parent, saved = self.fixture()
