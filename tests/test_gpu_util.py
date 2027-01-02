@@ -197,6 +197,115 @@ class GpuUsageTests(unittest.TestCase):
                 self.assertEqual(gpu_util.read_gpu_usage(), (42.0, 1024))
                 run.assert_not_called()
 
+    def test_nvidia_selection_parses_indices_uuids_and_mig_ids(self):
+        mig = 'MIG-GPU-12345678-1234-1234-1234-123456789012/1/0'
+        cases = [
+            (None, ('default', None)),
+            ('', ('none', None)),
+            ('0', ('index', 0)),
+            ('12', ('index', 12)),
+            ('-1', ('none', None)),
+            ('GPU-1234-5678', ('id', 'GPU-1234-5678')),
+            (mig, ('id', mig)),
+            (mig + ',0', ('id', mig)),
+            ('MIG-GPU-12345678-1234-1234-1234-123456789012/0/1',
+             ('id', 'MIG-GPU-12345678-1234-1234-1234-123456789012/0/1')),
+            ('MIG-1234-5678', ('id', 'MIG-1234-5678')),
+            ('²', ('none', None)),
+            ('١٢', ('none', None)),
+            ('not-a-gpu', ('none', None)),
+            ('MIG-GPU-uuid/1', ('none', None)),
+            ('MIG-GPU-uuid/1/0/2', ('none', None)),
+            ('GPU-uuid/1/0', ('none', None)),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                with visible_env(CUDA_VISIBLE_DEVICES=value):
+                    self.assertEqual(gpu_util._nvidia_selection(), expected)
+
+    def test_nvidia_sampling_accepts_mig_uuid_and_falls_back_on_bad_env(self):
+        mig = 'MIG-GPU-12345678-1234-1234-1234-123456789012/1/0'
+        result = subprocess.CompletedProcess([], 0, stdout='55, 1024\n')
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            return result
+
+        with patch.object(gpu_util.shutil, 'which', return_value='/usr/bin/nvidia-smi'), \
+             patch.object(gpu_util.subprocess, 'run', side_effect=run):
+            with visible_env(CUDA_VISIBLE_DEVICES=mig):
+                self.assertEqual(gpu_util.read_gpu_usage(), (55.0, 1024))
+                self.assertIn('-i', commands[-1])
+                self.assertEqual(commands[-1][commands[-1].index('-i') + 1], mig)
+            with visible_env(CUDA_VISIBLE_DEVICES='²'), \
+                 patch.object(gpu_util, '_amd_gpu_usage', return_value=(42.0, 1024)) as amd:
+                self.assertEqual(gpu_util.read_gpu_usage(), (42.0, 1024))
+                amd.assert_called_once()
+
+    def test_bad_nvidia_selection_falls_back_without_crashing(self):
+        with patch.object(gpu_util.shutil, 'which', return_value='/usr/bin/nvidia-smi'), \
+             patch.object(gpu_util, '_nvidia_selection', side_effect=ValueError('bad')), \
+             patch.object(gpu_util, '_amd_gpu_usage', return_value=(42.0, 1024)), \
+             patch.object(gpu_util.subprocess, 'run') as run:
+            self.assertEqual(gpu_util.read_gpu_usage(), (42.0, 1024))
+            run.assert_not_called()
+        with patch.object(gpu_util.shutil, 'which',
+                          side_effect=lambda name: '/usr/bin/nvidia-smi'
+                          if name == 'nvidia-smi' else None), \
+             patch.object(gpu_util, '_nvidia_selection', side_effect=ValueError('bad')), \
+             patch.object(gpu_util.subprocess, 'Popen') as popen, \
+             patch.object(gpu_util.glob, 'glob', return_value=[]):
+            monitor = gpu_util.GpuUtil(period_ms=20)
+            try:
+                self.assertIsNone(monitor._proc)
+                popen.assert_not_called()
+            finally:
+                monitor.close()
+
+    def test_gpu_util_constructs_nvidia_command_for_mig_uuid(self):
+        mig = 'MIG-GPU-12345678-1234-1234-1234-123456789012/1/0'
+        commands = []
+
+        class GoodProc:
+            def __init__(self):
+                self.stdout = iter(['77\n'])
+
+            def terminate(self):
+                pass
+
+        def popen(command, **kwargs):
+            commands.append(command)
+            return GoodProc()
+
+        with visible_env(CUDA_VISIBLE_DEVICES=mig), \
+             patch.object(gpu_util.shutil, 'which',
+                          side_effect=lambda name: '/usr/bin/nvidia-smi'
+                          if name == 'nvidia-smi' else None), \
+             patch.object(gpu_util.subprocess, 'Popen', side_effect=popen), \
+             patch.object(gpu_util.glob, 'glob', return_value=[]):
+            monitor = gpu_util.GpuUtil(period_ms=20)
+            try:
+                deadline = time.monotonic() + 2
+                sample = monitor.take()
+                while sample['samples'] == 0 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    sample = monitor.take()
+                self.assertEqual(sample['util_mean'], 77.0)
+                self.assertIn('-i', commands[0])
+                self.assertEqual(commands[0][commands[0].index('-i') + 1], mig)
+            finally:
+                monitor.close()
+
+    def test_amd_visible_devices_reject_non_decimal_unicode(self):
+        with visible_env(ROCR_VISIBLE_DEVICES='²'):
+            self.assertIsNone(gpu_util._amd_sysfs_usage())
+        out = 'GPU[0] : GPU use (%): 35\n'
+        result = subprocess.CompletedProcess([], 0, stdout=out)
+        with visible_env(ROCR_VISIBLE_DEVICES='²'), \
+             patch.object(gpu_util.subprocess, 'run', return_value=result):
+            self.assertIsNone(gpu_util._rocm_smi_usage())
+
     def test_amd_sysfs_filters_by_rocr_visible_devices(self):
         paths = [f'/sys/class/drm/card{i}/device/gpu_busy_percent' for i in range(3)]
         values = {'card0': '11', 'card1': '22', 'card2': '33'}
