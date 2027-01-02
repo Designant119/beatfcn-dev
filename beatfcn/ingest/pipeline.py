@@ -312,21 +312,25 @@ def assign_splits(rows: list, seed: int = SEED) -> tuple[dict, dict, dict]:
     return groups, c2g, g2s
 
 
-def finalize_rows(rows: list, seed: int = SEED, th=OFF.V1) -> tuple[list, dict]:
-    """Assign split, c, decisions and flags. Returns (manifest rows, c table)."""
-    groups, c2g, g2s = assign_splits(rows, seed)
-    for r in rows:
-        r['song_group'] = c2g[r['chart_id']]
-        r['split'] = g2s[r['song_group']]
+def apply_offset_decisions(rows: list, th=OFF.V1) -> dict:
+    """Fit the per-(source, codec) clock constant on train rows and decide every row.
+
+    This is the split-agnostic half of ``finalize_rows``: callers that already
+    froze splits (the Phira zip ingest writes one chart at a time and later
+    backfills manifest rows from receipts) still get the exact same c table,
+    keep/shift/quarantine decision and quarantine bookkeeping.  Rows are mutated
+    in place; returns the c table keyed by (source, codec).
+    """
     # c per (source, codec) on train charts with a valid diagnostic and no P0 quarantine
     pools, src_pool = defaultdict(list), defaultdict(list)
     for r in rows:
         o = r.get('offset') or {}
-        if r['status'] == 'parsed' and r['split'] == 'train' and o.get('status') == 'ok' and not r['p0_quarantine']:
-            pools[(r['source'], r['codec'])].append(o['delta_ms'])
+        if (r.get('status') == 'parsed' and r.get('split') == 'train'
+                and o.get('status') == 'ok' and not (r.get('p0_quarantine') or [])):
+            pools[(r['source'], r.get('codec'))].append(o['delta_ms'])
             src_pool[r['source']].append(o['delta_ms'])
     ctab = {}
-    for key in {(r['source'], r.get('codec')) for r in rows if r['status'] == 'parsed'}:
+    for key in {(r['source'], r.get('codec')) for r in rows if r.get('status') == 'parsed'}:
         d = pools.get(key, [])
         if len(d) >= 20:
             ctab[key] = {'c_ms': OFF.train_constant(d), 'n_train': len(d), 'basis': 'source_codec'}
@@ -334,25 +338,41 @@ def finalize_rows(rows: list, seed: int = SEED, th=OFF.V1) -> tuple[list, dict]:
             ctab[key] = {'c_ms': OFF.train_constant(src_pool[key[0]]) or 0, 'n_train': len(d),
                          'basis': 'source_pooled' if src_pool[key[0]] else 'default_zero'}
     for r in rows:
-        if r['status'] != 'parsed':
-            r['quarantine_reasons'] = [r['status_code']]
+        if r.get('status') != 'parsed':
+            r['quarantine_reasons'] = [r.get('status_code')]
             r['quarantined'], r['kept'] = True, False
             continue
-        c = ctab[(r['source'], r['codec'])]
-        dec = OFF.decide(r['offset'], c['c_ms'], th)
+        c = ctab[(r['source'], r.get('codec'))]
+        dec = OFF.decide(r.get('offset') or {}, c['c_ms'], th)
         dec['c_basis'] = c['basis']
         r['offset_decision'] = dec
-        r['timing_unreliable'] = r['timing']['unreliable']
-    dis = OFF.disagreement_flags((r['chart_id'], r.get('audio_sha256'), r['offset_decision']['r_ms'])
-                                 for r in rows if r['status'] == 'parsed' and r['offset'].get('status') == 'ok')
+    dis = OFF.disagreement_flags(
+        (r['chart_id'], r.get('audio_sha256'), r['offset_decision'].get('r_ms'))
+        for r in rows if r.get('status') == 'parsed'
+        and (r.get('offset') or {}).get('status') == 'ok')
     for r in rows:
-        if r['status'] != 'parsed':
+        if r.get('status') != 'parsed':
             continue
         r['offset_disagreement'] = r['chart_id'] in dis
-        reasons = r['p0_quarantine'] + r['validation_quarantine'] + r['offset_decision']['reasons']
+        reasons = (list(r.get('p0_quarantine') or [])
+                   + list(r.get('validation_quarantine') or [])
+                   + list(r['offset_decision']['reasons']))
         r['quarantine_reasons'] = list(dict.fromkeys(reasons))
         r['quarantined'] = bool(reasons)
         r['kept'] = not reasons
+    return ctab
+
+
+def finalize_rows(rows: list, seed: int = SEED, th=OFF.V1) -> tuple[list, dict]:
+    """Assign split, c, decisions and flags. Returns (manifest rows, c table)."""
+    groups, c2g, g2s = assign_splits(rows, seed)
+    for r in rows:
+        r['song_group'] = c2g[r['chart_id']]
+        r['split'] = g2s[r['song_group']]
+    ctab = apply_offset_decisions(rows, th)
+    for r in rows:
+        if r.get('status') == 'parsed':
+            r['timing_unreliable'] = r['timing']['unreliable']
     return rows, {f'{s}|{c}': v for (s, c), v in sorted(ctab.items(), key=lambda x: (x[0][0], str(x[0][1])))}
 
 

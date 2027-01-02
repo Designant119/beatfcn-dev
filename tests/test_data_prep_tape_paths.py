@@ -73,7 +73,9 @@ class ManifestBackfillTests(unittest.TestCase):
         canonical.parent.mkdir(parents=True, exist_ok=True)
         doc = dict(chart_id=chart_id, source='phira', native_id='123', mode='phira',
                    title='Song', artist='Artist', audio_sha256='a' * 64, audio_sec=123.4,
-                   codec='mp3', audio_ext='mp3')
+                   codec='mp3', audio_ext='mp3',
+                   diagnostics=dict(offset=dict(status='ok', n=1, delta_ms=0, conf=5.0,
+                       edge=False, agree0=1.0, agree_delta=1.0, agree_counts=[1] * 401)))
         canonical.write_text(json.dumps(doc), encoding='utf-8')
         sha = canonical_sha or hashlib.sha256(canonical.read_bytes()).hexdigest()
         import numpy as np
@@ -111,6 +113,47 @@ class ManifestBackfillTests(unittest.TestCase):
         self.assertEqual(row['audio_sha256'], 'a' * 64)
         self.assertTrue(tape.manifest_row_admitted(row))
         self.assertEqual((row['title'], row['artist'], row['audio_sec']), ('Song', 'Artist', 123.4))
+        self.assertEqual(row['offset_decision']['decision_version'], 2)
+        self.assertEqual(row['offset_decision']['action'], 'keep')
+        self.assertNotIn('agree_counts', row['offset'])
+        self.assertTrue(row['kept'])
+
+    def test_backfill_applies_offset_decision_and_rebakes_targets(self):
+        from scripts.ingest_phira_dataset import write_manifest_from_db
+        import numpy as np
+        canonical = self.out / 'canon' / 'phira' / '123.json'
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        agree = [0] * 401
+        agree[200] = 80          # baseline at c=0: 0.8
+        agree[240] = 100         # candidate at c+r=+40ms: 1.0, gain 0.2 >= 0.15
+        doc = dict(chart_id='phira:123', source='phira', native_id='123', mode='phira',
+                   source_format='rpe_json', title='Song', artist='Artist',
+                   audio_sha256='a' * 64, audio_sec=123.4, codec='mp3', audio_ext='mp3',
+                   events=[dict(event_id='e0', onset_us=1_000_000, end_us=1_000_000, type='tap',
+                       location=dict(kind='line', line_id='0', side='above', native_x=0.0), fake=False)],
+                   diagnostics=dict(offset=dict(status='ok', n=100, delta_ms=40, conf=5.0,
+                       edge=False, agree0=0.8, agree_delta=1.0, agree_counts=agree)))
+        canonical.write_text(json.dumps(doc), encoding='utf-8')
+        sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        values = np.array([[1_000_000, 1_000_000, 0, -1]], dtype=np.int64)
+        from beatfcn.train.full_database import safe_key
+        folder, files, rule = self._write_arrays(
+            values, folder=self.out / 'targets' / safe_key('phira:123:' + sha))
+        (folder / 'receipt.json').write_text(json.dumps(dict(
+            chart_id='phira:123', audio_sha256='a' * 64, split='val',
+            canonical_sha256=sha, mode='phira', targets_prepared=True,
+            rule=rule, files=files,
+            statistics=dict(model_shift_us=0, clock_verified=False))), encoding='utf-8')
+        result = write_manifest_from_db(self.out)
+        self.assertEqual((result['rows'], result['rebaked']), (1, 1))
+        row = json.loads((self.out / 'manifest' / 'charts.jsonl').read_text())
+        self.assertEqual(row['offset_decision']['action'], 'shift')
+        self.assertEqual(row['offset_decision']['shift_ms'], 40)
+        receipt = json.loads((folder / 'receipt.json').read_text())
+        self.assertEqual(receipt['statistics']['model_shift_us'], 40_000)
+        self.assertTrue(receipt['statistics']['clock_verified'])
+        target = np.load(folder / 'filtered.npy')
+        self.assertEqual(int(target[0, 0]), 1_040_000)
 
     def test_rejects_target_events_beyond_audio_clock_and_quantization_collisions(self):
         from scripts.ingest_phira_dataset import write_manifest_from_db

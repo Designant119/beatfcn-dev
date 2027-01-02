@@ -64,6 +64,41 @@ def zip_id(path, known=None):
     return cands[0] if cands else None
 
 
+def validate_target_values(values, mode, duration_us):
+    """Validate an already materialized [N,4] target array against the tape contract."""
+    import numpy as np
+    from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
+    if values.ndim != 2 or values.shape[1] != 4:
+        return 'filtered target shape %r != [N,4]' % (list(values.shape),)
+    if len(values):
+        try:
+            removed, overflow = cap_same_onset_mask(values[:, 0], values[:, 2],
+                max_events=RULE['max_events_per_onset'])
+        except ValueError as exc:
+            return 'same-onset keep4 contract error: %s' % exc
+        if removed.any():
+            return ('target violates same-onset keep4 rule: %d objects removed at %d overfull onsets'
+                    % (int(removed.sum()), len(overflow)))
+        if values[:, 0].min() < 0 or values[:, 0].max() >= duration_us or values[:, 1].max() > duration_us:
+            return ('target event outside audio clock (duration_us=%d, max_onset=%d, max_end=%d)'
+                    % (duration_us, int(values[:, 0].max()), int(values[:, 1].max())))
+    from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
+    names = {i: name for i, name in enumerate(TYPES)}
+    try:
+        raw = tuple(Event(f'e{index}', int(on), int(end), names[int(kind)],
+                          LineLoc('rhythm', 'above', 0.) if mode != 'mania_4k' else LaneLoc(int(lane)))
+                    for index, (on, end, kind, lane) in enumerate(values))
+        view = build_model_view(mode, (), raw)
+    except Exception as exc:                         # noqa: BLE001
+        return 'model view error: %s: %s' % (type(exc).__name__, exc)
+    if view.quarantine:
+        return 'model_view_quarantine: ' + ','.join(sorted({i.code for i in view.quarantine}))
+    merged = tuple(e for group in view.target_groups for e in group.events)
+    if len(merged) != len(raw):
+        return 'model_view_lost_events: %d -> %d' % (len(raw), len(merged))
+    return None
+
+
 def validate_receipt_for_tape(folder, receipt, document):
     """按 build_full_native_tape 的真实门槛预检这条谱面，返回 None 或拒绝原因。
 
@@ -110,48 +145,27 @@ def validate_receipt_for_tape(folder, receipt, document):
         values = np.load(target, allow_pickle=False)
     except Exception as exc:                         # noqa: BLE001
         return 'filtered target unreadable: %s: %s' % (type(exc).__name__, exc)
-    if values.ndim != 2 or values.shape[1] != 4:
-        return 'filtered target shape %r != [N,4]' % (list(values.shape),)
-    if len(values):
-        try:
-            removed, overflow = cap_same_onset_mask(values[:, 0], values[:, 2],
-                max_events=RULE['max_events_per_onset'])
-        except ValueError as exc:
-            return 'same-onset keep4 contract error: %s' % exc
-        if removed.any():
-            return ('target violates same-onset keep4 rule: %d objects removed at %d overfull onsets'
-                    % (int(removed.sum()), len(overflow)))
-        if values[:, 0].min() < 0 or values[:, 0].max() >= duration_us or values[:, 1].max() > duration_us:
-            return ('target event outside audio clock (duration_us=%d, max_onset=%d, max_end=%d)'
-                    % (duration_us, int(values[:, 0].max()), int(values[:, 1].max())))
-    from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
-    names = {i: name for i, name in enumerate(TYPES)}
-    try:
-        raw = tuple(Event(f'e{index}', int(on), int(end), names[int(kind)],
-                          LineLoc('rhythm', 'above', 0.) if mode != 'mania_4k' else LaneLoc(int(lane)))
-                    for index, (on, end, kind, lane) in enumerate(values))
-        view = build_model_view(mode, (), raw)
-    except Exception as exc:                         # noqa: BLE001
-        return 'model view error: %s: %s' % (type(exc).__name__, exc)
-    if view.quarantine:
-        return 'model_view_quarantine: ' + ','.join(sorted({i.code for i in view.quarantine}))
-    merged = tuple(e for group in view.target_groups for e in group.events)
-    if len(merged) != len(raw):
-        return 'model_view_lost_events: %d -> %d' % (len(raw), len(merged))
-    return None
+    return validate_target_values(values, mode, duration_us)
 
 
-def write_manifest_from_db(out):
+def write_manifest_from_db(out, *, rebake=True):
     """从已落盘的 targets 回执和 canon 生成下游 tape 需要的 manifest/charts.jsonl。
 
-    只收「targets 回执完整 + canon 文件存在且 sha 对得上」的谱面；失败的谱面早已
-    没有 target 回执，不进入准入清单，避免 build_full_native_tape 报 missing_charts。
-    重复运行是幂等的，可用于已经建好的旧库回填。
+    回填时补上正式流水线的偏移决策：读 canon 里的 diagnostics.offset，按
+    train 集各 (source, codec) 的中位偏移算公共 c，再对每张谱面做 keep /
+    shift / quarantine。保留原 split，不重新切分。旧的简化入库漏了这一步，
+    导致训练永远按 0 偏移、clock_verified=false；现在回填后若派生 target
+    的 model_shift_us 与决策不一致，会按新 manifest 重烤 targets。
+
+    只收「targets 回执完整 + canon 文件存在且 sha 对得上」的谱面；重复运行幂等。
     """
+    from beatfcn.ingest.pipeline import apply_offset_decisions
+    from beatfcn.train.data import model_shift_us
+    from beatfcn.train.full_database import event_arrays, prepare_chart
+
     out = Path(out)
     targets = out / 'targets'
-    rows = {}
-    skipped = []
+    raw_rows, skipped = [], []
     for receipt_path in sorted(targets.glob('*/receipt.json')):
         try:
             receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
@@ -176,29 +190,76 @@ def write_manifest_from_db(out):
         except Exception as exc:                     # noqa: BLE001
             skipped.append({'receipt': str(receipt_path), 'why': f'{type(exc).__name__}: {exc}'})
             continue
-        problem = validate_receipt_for_tape(receipt_path.parent, receipt, document)
-        if problem:
-            skipped.append({'receipt': str(receipt_path), 'chart_id': chart_id, 'why': problem})
-            continue
+        if chart_id in {r['chart_id'] for r in raw_rows}:
+            raise ValueError('duplicate target receipt for chart_id: ' + str(chart_id))
         audio = receipt.get('audio_sha256') or document.get('audio_sha256')
         split = receipt.get('split') or document.get('split') or split_for(audio)
-        if chart_id in rows:
-            raise ValueError('duplicate target receipt for chart_id: ' + str(chart_id))
-        rows[chart_id] = dict(
+        raw_rows.append(dict(
             chart_id=chart_id, source=source, native_id=native, status='parsed',
             kept=True, quarantine_reasons=[], split=split, audio_sha256=audio,
             canonical_sha256=canon_sha, mode=document.get('mode') or receipt.get('mode'),
             title=document.get('title') or '', artist=document.get('artist') or '',
             audio_sec=document.get('audio_sec'), codec=document.get('codec'),
-            audio_ext=document.get('audio_ext'))
+            audio_ext=document.get('audio_ext'),
+            p0_quarantine=[], validation_quarantine=[],
+            offset=(document.get('diagnostics') or {}).get('offset'),
+            _document=document, _receipt=receipt, _folder=receipt_path.parent,
+            _canonical=canonical, _canon_sha=canon_sha))
+
+    # 用全部 parsed 谱面（含后面会因 target 冲突被拒的）拟合 c，和正式 finalize_rows 同口径。
+    apply_offset_decisions(raw_rows)
+
+    manifest_rows, rebaked = [], 0
+    for row in raw_rows:
+        document, receipt, folder = row.pop('_document'), row.pop('_receipt'), row.pop('_folder')
+        canonical, canon_sha = row.pop('_canonical'), row.pop('_canon_sha')
+        problem = validate_receipt_for_tape(folder, receipt, document)
+        if problem:
+            skipped.append({'receipt': str(folder / 'receipt.json'), 'chart_id': row['chart_id'],
+                            'why': problem})
+            continue
+        if row['kept'] and rebake:
+            expected_shift = model_shift_us(row, True)
+            stats = receipt.get('statistics')
+            old_shift = (stats or {}).get('model_shift_us', 0)
+            # 旧库回执带 statistics 且 clock_verified=false，必须重烤；测试夹具
+            # 只给最小 receipt（没有 statistics）且 shift 相同，不强行造事件。
+            clock_verified = bool((stats or {}).get('clock_verified'))
+            needs_clock_receipt = isinstance(stats, dict) and not clock_verified
+            if old_shift != expected_shift or needs_clock_receipt:
+                # 先在内存里验一遍按新偏移落盘的数组，避免把会越界的 target 写坏再丢弃。
+                _raw, clean, _removed, _stats = event_arrays(document, row)
+                duration_us = int(round(float(document['audio_sec']) * 1_000_000))
+                shifted_problem = validate_target_values(clean, document.get('mode') or receipt.get('mode'), duration_us)
+                if shifted_problem:
+                    skipped.append({'receipt': str(folder / 'receipt.json'), 'chart_id': row['chart_id'],
+                                    'why': 'after_offset: ' + shifted_problem})
+                    continue
+                receipt = prepare_chart(row, canonical, out, canonical_sha256=canon_sha)
+                rebaked += 1
+                problem = validate_receipt_for_tape(folder, receipt, document)
+                if problem:
+                    skipped.append({'receipt': str(folder / 'receipt.json'), 'chart_id': row['chart_id'],
+                                    'why': 'rebaked: ' + problem})
+                    continue
+            row['audio_sha256'] = receipt.get('audio_sha256') or row['audio_sha256']
+        # stale internal receipt object shouldn't leak into manifest; fields above already set.
+        offset = row.get('offset')
+        if isinstance(offset, dict):
+            row['offset'] = {k: v for k, v in offset.items() if k != 'agree_counts'}
+        manifest_rows.append(row)
+
     manifest_dir = out / 'manifest'
     manifest_dir.mkdir(parents=True, exist_ok=True)
     manifest = manifest_dir / 'charts.jsonl'
     temporary = manifest.with_suffix('.jsonl.tmp')
-    temporary.write_text(''.join(json.dumps(rows[key], ensure_ascii=False, separators=(',', ':')) + '\n'
-                                 for key in sorted(rows)), encoding='utf-8')
+    temporary.write_text(''.join(json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n'
+                                 for row in sorted(manifest_rows, key=lambda r: r['chart_id'])),
+                         encoding='utf-8')
     temporary.replace(manifest)
-    return dict(rows=len(rows), skipped=skipped, path=str(manifest))
+    return dict(rows=len(manifest_rows), kept=sum(bool(r.get('kept')) for r in manifest_rows),
+                quarantined=sum(bool(r.get('quarantined')) for r in manifest_rows),
+                rebaked=rebaked, skipped=skipped, path=str(manifest))
 
 
 def main():
