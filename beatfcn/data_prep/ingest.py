@@ -17,6 +17,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 
+from beatfcn.ingest.clock import check_clock_mode
+
 ROOT = '/data'
 HF_REPO = 'project-riz/osu-beatmaps'
 HF_REV = 'b82117a5de13b7df5290482aed7cffc49cb76e6d'
@@ -304,7 +306,7 @@ def phira_process(batch: list) -> dict:
 
 
 # ---------------------------------------------------------------- pass 2
-def finalize(phira_candidates: list, download_status: dict) -> dict:
+def finalize(phira_candidates: list, download_status: dict, *, clock_mode='original') -> dict:
     import glob
     from beatfcn.ingest import pipeline as P
     t0 = time.time()
@@ -332,7 +334,7 @@ def finalize(phira_candidates: list, download_status: dict) -> dict:
             st = download_status.get(pid, 'not_attempted')
             rows.append(P.failed_row({'chart_id': f'phira:{pid}', 'source': 'phira', 'native_id': pid,
                                       'title': c.get('name') or ''}, f'download_{st}'))
-    rows, ctab = P.finalize_rows(rows)
+    rows, ctab = P.finalize_rows(rows, clock_mode=clock_mode)
     os.makedirs(_p('manifest'), exist_ok=True)
     P._atomic_write(_p('manifest', 'charts.jsonl'), ''.join(
         json.dumps(P.manifest_row(r), ensure_ascii=False, separators=(',', ':')) + '\n' for r in rows).encode())
@@ -345,9 +347,11 @@ def finalize(phira_candidates: list, download_status: dict) -> dict:
         ff = __import__('subprocess').run(['ffmpeg', '-version'], capture_output=True, text=True).stdout.split('\n')[0]
     except FileNotFoundError:
         ff = 'ffmpeg not installed (osu audio decode will fail)'
-    stats = P.corpus_stats(rows, ctab, {'osu_scan': osu_scan, 'ffmpeg': ff, 'hf_revision': HF_REV})
-    stamps = {r['chart_id']: {k: r.get(k) for k in ('split', 'song_group', 'offset_decision', 'offset_disagreement',
-                                                    'timing_unreliable', 'quarantined', 'quarantine_reasons', 'kept')}
+    stats = P.corpus_stats(rows, ctab, {'osu_scan': osu_scan, 'ffmpeg': ff, 'hf_revision': HF_REV,
+                                       'clock_mode': clock_mode})
+    stamps = {r['chart_id']: {k: r[k] for k in ('split', 'song_group', 'offset_decision', 'offset_disagreement',
+                                               'timing_unreliable', 'quarantined', 'quarantine_reasons', 'kept')
+                              if k in r}
               for r in rows if r['status'] == 'parsed'}
     _commit()
     return _done('finalize', {'stats': stats, 'stamps': stamps, 't0': t0, 't1': time.time()}, n=len(rows))
@@ -407,8 +411,9 @@ def _acct(name, results):
             'cost_usd': round(secs * (cpu * PRICE_CPU + mem * PRICE_MEM), 3), 'cpu': cpu, 'mem_gib': mem}
 
 
-def run_all(cands: list, shards: list, workers: int = 4) -> dict:
+def run_all(cands: list, shards: list, workers: int = 4, *, clock_mode='original') -> dict:
     """Same stage graph as the original orchestrator, bounded by local threads."""
+    check_clock_mode(clock_mode)
     T0 = time.time()
     stages, errors = {}, []
     os.makedirs(_p('manifest'), exist_ok=True)
@@ -480,7 +485,7 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
         f_osu.result()
         f_phira.result()
     t = time.time()
-    fin = finalize(cands, dl_status)
+    fin = finalize(cands, dl_status, clock_mode=clock_mode)
     stages['finalize'] = {**_acct('finalize', [fin]), 'wall_s': round(time.time() - t)}
     t = time.time()
     items = list(fin['stamps'].items())
@@ -512,7 +517,7 @@ def run_all(cands: list, shards: list, workers: int = 4) -> dict:
     return stats
 
 
-def run(data_root='/data', osu_shards='', phira_limit=0, out=None, workers=4):
+def run(data_root='/data', osu_shards='', phira_limit=0, out=None, workers=4, *, clock_mode='original'):
     """Local entry: ingest the corpus under ``data_root`` and write a stats JSON."""
     from beatfcn.train.data import selected_for_training
     set_root(data_root)
@@ -535,7 +540,7 @@ def run(data_root='/data', osu_shards='', phira_limit=0, out=None, workers=4):
         cands = cands[:phira_limit]
     shards = [int(x) for x in osu_shards.split(',')] if osu_shards else list(range(N_OSU_SHARDS))
     print(f'phira candidates {len(cands)}, osu shards {len(shards)}')
-    stats = run_all(cands, shards, workers=workers)
+    stats = run_all(cands, shards, workers=workers, clock_mode=clock_mode)
     out = out or os.path.join(data_root, 'manifest', 'stats.json')
     os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     with open(out, 'w') as f:

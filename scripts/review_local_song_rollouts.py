@@ -192,9 +192,9 @@ def run(plan_path):
             full_note_f1=2*counts['matched']/(counts['pred']+counts['true']) if counts['pred']+counts['true'] else None,
             scores=scores, capability=capability, tap_hold_music=tap_hold,
             controls={name: raw_controls('phira', es, [(0, duration)]) for name, es in [('model', p), ('human', h)]},
-            long_gaps=gaps_with_context, export=export, source_offset_decision=row['offset_decision'],
+            long_gaps=gaps_with_context, export=export, source_offset_decision=row.get('offset_decision'),
             audio_selected_detail_scope_us=active_scope,
-            model_clock='Unedited frozen offset-v2 model view; no new fit or snapping during export',
+            model_clock='Frozen offset-v2 model view' if row.get('offset_decision') else 'Original chart timing',
             preview=str((folder/'index.html').relative_to(ROOT)),
             original_human_package_sha256=sha(native), assistant_review_complete=False, human_playtest=False)
         (folder/'analysis.json').write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False)+'\n')

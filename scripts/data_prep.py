@@ -35,7 +35,8 @@ def _write(path, value):
 def _run_ingest(args):
     from beatfcn.data_prep import ingest
     return ingest.run(data_root=args.data_root, osu_shards=args.osu_shards,
-                      phira_limit=args.phira_limit, out=args.out, workers=args.workers)
+                      phira_limit=args.phira_limit, out=args.out, workers=args.workers,
+                      clock_mode=args.clock_mode)
 
 
 def _run_extract(args):
@@ -124,6 +125,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
 
     p = sub.add_parser('ingest', help='download and parse the corpus')
+    p.add_argument('--clock-mode', choices=('original', 'acoustic'), default='original',
+                   help='Original chart timing by default. Acoustic research mode can shift or quarantine charts.')
     p.add_argument('--data-root', default='/data')
     p.add_argument('--osu-shards', default='', help='comma list, empty means all 205')
     p.add_argument('--phira-limit', type=int, default=0)

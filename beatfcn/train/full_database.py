@@ -16,7 +16,7 @@ import numpy as np
 from beatfcn.events.canonical import TYPES
 from beatfcn.model.event_canvas import RhythmEvent
 from beatfcn.audio.local_mel_cache import complete_song_mel
-from beatfcn.train.data import chart_from_canon, model_shift_us
+from beatfcn.train.data import chart_from_canon, model_shift_us, validate_target_clock
 from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 
 
@@ -53,7 +53,7 @@ def event_arrays(document, row):
     native = chart_from_canon(document)
     if native.mode not in ('phira', 'mania_4k'):
         raise ValueError('Unsupported game mode')
-    shift = model_shift_us(row, True) if row.get('offset_decision') else 0
+    shift = model_shift_us(row, True)
     events = [RhythmEvent.from_event(e, native.mode) for e in native.events]
     raw = np.asarray([(e.onset_us, e.end_us, TYPES.index(e.type), e.lane)
                       for e in events], dtype=np.int64).reshape(-1, 4)
@@ -80,7 +80,7 @@ def event_arrays(document, row):
                             or row.get('clock_calibration') == 'verified'))
 
 
-def prepare_chart(row, canonical, output_root, *, canonical_sha256=None):
+def prepare_chart(row, canonical, output_root, *, canonical_sha256=None, allow_clock_reset=False):
     """Materialize all chart objects even when admission still has blockers."""
     canonical = Path(canonical)
     source_sha = digest(canonical)
@@ -97,7 +97,11 @@ def prepare_chart(row, canonical, output_root, *, canonical_sha256=None):
         if (prior.get('canonical_sha256') != source_sha or prior.get('chart_id') != row.get('chart_id')
                 or prior.get('audio_sha256') != row.get('audio_sha256')):
             raise ValueError('Existing target receipt belongs to another contract or manifest row')
-        expected_shift = model_shift_us(row, True) if row.get('offset_decision') else 0
+        # A full ZIP import reaches this cache before the manifest backfill.
+        # Never silently overwrite a shifted database on an original-clock rerun.
+        if 'offset_decision' not in row and not allow_clock_reset:
+            validate_target_clock(row, prior)
+        expected_shift = model_shift_us(row, True)
         same_target = (prior.get('rule') == RULE and prior.get('split') == row.get('split')
                        and prior.get('statistics', {}).get('model_shift_us') == expected_shift)
         if same_target:

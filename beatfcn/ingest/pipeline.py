@@ -2,8 +2,8 @@
 
 Pass 1 (per item, parallel): store raw bytes, decode audio once per SHA256 -> mel10, parse with the P0
 parsers, validate, offset + timing diagnostics, write canon/{source}/{id}.json and a draft row
-(work/rows/...). Pass 2 (finalize, one container): song groups + split, per-(source, codec) train
-constant c, v1 offset decision, disagreement flags, manifest/charts.jsonl and stats.
+(work/rows/...). Pass 2 assigns song groups, splits and structural admission. Acoustic
+measurements stay in the diagnostic cache unless acoustic research mode is requested.
 Every item fails closed with a reason code; nothing here repairs a chart.
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ from beatfcn.events.canonical import UnsupportedFormat, build_model_view
 from beatfcn.events import validate as V
 from beatfcn.events.group_split import group_rows, split_of, work_key
 from . import offset as OFF
+from .clock import check_clock_mode, clear_acoustic_fields
 from .timing import timing_reliability
 
 ROW_VERSION = 3
@@ -312,6 +313,16 @@ def assign_splits(rows: list, seed: int = SEED) -> tuple[dict, dict, dict]:
     return groups, c2g, g2s
 
 
+def _set_admission(row, extra_reasons=()):
+    if row.get('status') == 'parsed':
+        reasons = list(row.get('p0_quarantine') or []) + list(row.get('validation_quarantine') or [])
+        reasons.extend(extra_reasons)
+    else:
+        reasons = [row.get('status_code')]
+    row['quarantine_reasons'] = list(dict.fromkeys(reasons))
+    row['quarantined'], row['kept'] = bool(reasons), not reasons
+
+
 def apply_offset_decisions(rows: list, th=OFF.V1) -> dict:
     """Fit the per-(source, codec) clock constant on train rows and decide every row.
 
@@ -339,8 +350,7 @@ def apply_offset_decisions(rows: list, th=OFF.V1) -> dict:
                          'basis': 'source_pooled' if src_pool[key[0]] else 'default_zero'}
     for r in rows:
         if r.get('status') != 'parsed':
-            r['quarantine_reasons'] = [r.get('status_code')]
-            r['quarantined'], r['kept'] = True, False
+            _set_admission(r)
             continue
         c = ctab[(r['source'], r.get('codec'))]
         dec = OFF.decide(r.get('offset') or {}, c['c_ms'], th)
@@ -354,23 +364,22 @@ def apply_offset_decisions(rows: list, th=OFF.V1) -> dict:
         if r.get('status') != 'parsed':
             continue
         r['offset_disagreement'] = r['chart_id'] in dis
-        reasons = (list(r.get('p0_quarantine') or [])
-                   + list(r.get('validation_quarantine') or [])
-                   + list(r['offset_decision']['reasons']))
-        r['quarantine_reasons'] = list(dict.fromkeys(reasons))
-        r['quarantined'] = bool(reasons)
-        r['kept'] = not reasons
+        _set_admission(r, r['offset_decision']['reasons'])
     return ctab
 
 
-def finalize_rows(rows: list, seed: int = SEED, th=OFF.V1) -> tuple[list, dict]:
-    """Assign split, c, decisions and flags. Returns (manifest rows, c table)."""
+def finalize_rows(rows: list, seed: int = SEED, th=OFF.V1, *, clock_mode='original') -> tuple[list, dict]:
+    """Assign splits and admission. Only acoustic research mode fits a clock."""
+    check_clock_mode(clock_mode)
     groups, c2g, g2s = assign_splits(rows, seed)
     for r in rows:
         r['song_group'] = c2g[r['chart_id']]
         r['split'] = g2s[r['song_group']]
-    ctab = apply_offset_decisions(rows, th)
+    ctab = apply_offset_decisions(rows, th) if clock_mode == 'acoustic' else {}
     for r in rows:
+        if clock_mode == 'original':
+            clear_acoustic_fields(r)
+            _set_admission(r)
         if r.get('status') == 'parsed':
             r['timing_unreliable'] = r['timing']['unreliable']
     return rows, {f'{s}|{c}': v for (s, c), v in sorted(ctab.items(), key=lambda x: (x[0][0], str(x[0][1])))}
@@ -391,7 +400,9 @@ def _q(x, qs=(0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99)):
 
 
 def corpus_stats(rows: list, ctab: dict, extra: dict | None = None) -> dict:
-    S = {'seed': SEED, 'row_version': ROW_VERSION, 'thresholds_offset_v1': OFF.V1, **(extra or {})}
+    S = {'seed': SEED, 'row_version': ROW_VERSION, **(extra or {})}
+    if ctab:
+        S['thresholds_offset_v1'] = OFF.V1
     by_src = defaultdict(list)
     for r in rows:
         by_src[r['source']].append(r)
@@ -455,7 +466,7 @@ def corpus_stats(rows: list, ctab: dict, extra: dict | None = None) -> dict:
     S['offset'] = od
     S['offset_disagreement_charts'] = sum(r.get('offset_disagreement', False) for r in parsed)
     S['offset_disagreement_audios'] = len({r['audio_sha256'] for r in parsed if r.get('offset_disagreement')})
-    S['offset_r_hist_ms'] = _rhist(parsed)
+    S['offset_r_hist_ms'] = _rhist(parsed) if ctab else {}
     # timing
     tm = {}
     for s in sorted(by_src):

@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import shutil
 
+from beatfcn.ingest.clock import row_clock_mode
 from beatfcn.ingest.coverage import native_tier
 from beatfcn.train.data import dup_only,selected_for_training
 from beatfcn.train.local_cohort import connected_songs,estimate_feature_bytes,stratified_song_order
@@ -50,8 +51,8 @@ def main():
         duration=row.get('audio_sec')
         if not isinstance(duration,(int,float)) or not math.isfinite(duration) or duration<8:
             excluded_reasons['missing_or_short_duration']+=1;continue
-        if row.get('offset_decision',{}).get('decision_version')!=2:
-            excluded_reasons['missing_offset_v2']+=1;continue
+        if row_clock_mode(row) is None:
+            excluded_reasons['invalid_clock_metadata']+=1;continue
         if mode=='phira':
             joined=overlay.get(cid)
             if not joined or joined['source_row_sha256']!=row_sha(row):

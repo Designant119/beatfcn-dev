@@ -150,12 +150,26 @@ class GroupAndFinalize(unittest.TestCase):
     def test_finalize_c_from_train_only(self):
         rows = [row(f'osu:{i}', 'osu', f'song {i}', f's{i}', 10) for i in range(200)]
         rows.append(row('osu:x', 'osu', 'few', 'sx', None))
-        out, ctab = finalize_rows(rows)
+        out, ctab = finalize_rows(rows, clock_mode='acoustic')
         self.assertEqual(ctab['osu|mp3']['c_ms'], 10)
         self.assertEqual(ctab['osu|mp3']['n_train'], sum(r['split'] == 'train' for r in out) - (out[-1]['split'] == 'train'))
         self.assertTrue(all(r['kept'] for r in out[:-1]))
         self.assertEqual(out[-1]['quarantine_reasons'], ['offset_too_few_notes'])
         self.assertEqual({r['split'] for r in out}, {'train', 'val', 'test'})
+
+    def test_original_clock_retains_structural_admission(self):
+        rows = [row(f'phira:{i}', 'phira', f'song {i}', f's{i}', None) for i in range(3)]
+        rows[0].update(offset_decision={'shift_ms': 99}, offset_disagreement=True, kept=False)
+        rows[1]['p0_quarantine'] = ['invalid_chart']
+        rows[2]['validation_quarantine'] = ['invalid_duration']
+        out, ctab = finalize_rows(rows)
+        self.assertEqual(ctab, {})
+        self.assertEqual([r['kept'] for r in out], [True, False, False])
+        self.assertEqual([r['quarantine_reasons'] for r in out], [[], ['invalid_chart'], ['invalid_duration']])
+        for r in out:
+            self.assertFalse({'offset', 'offset_decision', 'offset_disagreement'} & r.keys())
+        with self.assertRaisesRegex(ValueError, 'clock mode'):
+            finalize_rows(rows, clock_mode='typo')
 
 
 if __name__ == '__main__':

@@ -148,21 +148,19 @@ def validate_receipt_for_tape(folder, receipt, document):
     return validate_target_values(values, mode, duration_us)
 
 
-def write_manifest_from_db(out, *, rebake=True):
-    """从已落盘的 targets 回执和 canon 生成下游 tape 需要的 manifest/charts.jsonl。
+def write_manifest_from_db(out, *, clock_mode='original', rebake=True):
+    """Rebuild the manifest from verified receipts, preserving splits.
 
-    回填时补上正式流水线的偏移决策：读 canon 里的 diagnostics.offset，按
-    train 集各 (source, codec) 的中位偏移算公共 c，再对每张谱面做 keep /
-    shift / quarantine。保留原 split，不重新切分。旧的简化入库漏了这一步，
-    导致训练永远按 0 偏移、clock_verified=false；现在回填后若派生 target
-    的 model_shift_us 与决策不一致，会按新 manifest 重烤 targets。
-
-    只收「targets 回执完整 + canon 文件存在且 sha 对得上」的谱面；重复运行幂等。
+    Original mode never rewrites targets. A different target clock is a database
+    mismatch and must abort before replacing the manifest. Acoustic research
+    explicitly opts into diagnostic admission and optional target rebaking.
     """
+    from beatfcn.ingest.clock import check_clock_mode
     from beatfcn.ingest.pipeline import apply_offset_decisions
-    from beatfcn.train.data import model_shift_us
+    from beatfcn.train.data import model_shift_us, validate_target_clock
     from beatfcn.train.full_database import event_arrays, prepare_chart
 
+    check_clock_mode(clock_mode)
     out = Path(out)
     targets = out / 'targets'
     raw_rows, skipped = [], []
@@ -201,29 +199,30 @@ def write_manifest_from_db(out, *, rebake=True):
             title=document.get('title') or '', artist=document.get('artist') or '',
             audio_sec=document.get('audio_sec'), codec=document.get('codec'),
             audio_ext=document.get('audio_ext'),
-            p0_quarantine=[], validation_quarantine=[],
-            offset=(document.get('diagnostics') or {}).get('offset'),
             _document=document, _receipt=receipt, _folder=receipt_path.parent,
             _canonical=canonical, _canon_sha=canon_sha))
 
-    # 用全部 parsed 谱面（含后面会因 target 冲突被拒的）拟合 c，和正式 finalize_rows 同口径。
-    apply_offset_decisions(raw_rows)
+    if clock_mode == 'acoustic':
+        for row in raw_rows:
+            row.update(p0_quarantine=[], validation_quarantine=[],
+                       offset=(row['_document'].get('diagnostics') or {}).get('offset'))
+        apply_offset_decisions(raw_rows)
 
     manifest_rows, rebaked = [], 0
     for row in raw_rows:
         document, receipt, folder = row.pop('_document'), row.pop('_receipt'), row.pop('_folder')
         canonical, canon_sha = row.pop('_canonical'), row.pop('_canon_sha')
+        if clock_mode == 'original':
+            validate_target_clock(row, receipt)
         problem = validate_receipt_for_tape(folder, receipt, document)
         if problem:
             skipped.append({'receipt': str(folder / 'receipt.json'), 'chart_id': row['chart_id'],
                             'why': problem})
             continue
-        if row['kept'] and rebake:
+        if clock_mode == 'acoustic' and row['kept'] and rebake:
             expected_shift = model_shift_us(row, True)
             stats = receipt.get('statistics')
             old_shift = (stats or {}).get('model_shift_us', 0)
-            # 旧库回执带 statistics 且 clock_verified=false，必须重烤；测试夹具
-            # 只给最小 receipt（没有 statistics）且 shift 相同，不强行造事件。
             clock_verified = bool((stats or {}).get('clock_verified'))
             needs_clock_receipt = isinstance(stats, dict) and not clock_verified
             if old_shift != expected_shift or needs_clock_receipt:
@@ -243,6 +242,8 @@ def write_manifest_from_db(out, *, rebake=True):
                                     'why': 'rebaked: ' + problem})
                     continue
             row['audio_sha256'] = receipt.get('audio_sha256') or row['audio_sha256']
+        if clock_mode == 'acoustic' and row['kept']:
+            validate_target_clock(row, receipt)
         # stale internal receipt object shouldn't leak into manifest; fields above already set.
         offset = row.get('offset')
         if isinstance(offset, dict):
@@ -257,12 +258,13 @@ def write_manifest_from_db(out, *, rebake=True):
                                  for row in sorted(manifest_rows, key=lambda r: r['chart_id'])),
                          encoding='utf-8')
     temporary.replace(manifest)
-    return dict(rows=len(manifest_rows), kept=sum(bool(r.get('kept')) for r in manifest_rows),
+    return dict(clock_mode=clock_mode, rows=len(manifest_rows), kept=sum(bool(r.get('kept')) for r in manifest_rows),
                 quarantined=sum(bool(r.get('quarantined')) for r in manifest_rows),
                 rebaked=rebaked, skipped=skipped, path=str(manifest))
 
 
-def main():
+def main(argv=None):
+    from beatfcn.ingest.clock import CLOCK_MODES, clear_acoustic_fields
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--zips', help='谱面 zip 目录')
     ap.add_argument('--meta', default=str(ROOT / 'phira_charts_meta.json'), help='谱面元数据 json/jsonl')
@@ -270,10 +272,14 @@ def main():
     ap.add_argument('--limit', type=int, default=0, help='只处理前 N 个（冒烟用）')
     ap.add_argument('--every', type=int, default=200, help='每处理多少个打一次进度')
     ap.add_argument('--manifest-only', action='store_true', help='只从已有的 canon/targets 回填 manifest，不重新解压 zip')
-    args = ap.parse_args()
+    ap.add_argument('--clock-mode', choices=CLOCK_MODES, default='original',
+                    help='Original chart timing by default. Acoustic research mode can quarantine charts '
+                         'and rewrite targets even with --manifest-only.')
+    args = ap.parse_args(argv)
     if args.manifest_only:
-        info = write_manifest_from_db(args.out)
-        print(json.dumps({'manifest': info['path'], 'rows': info['rows'], 'skipped': info['skipped'][:10]},
+        info = write_manifest_from_db(args.out, clock_mode=args.clock_mode)
+        print(json.dumps({'manifest': info['path'], 'clock_mode': info['clock_mode'],
+                          'rows': info['rows'], 'rebaked': info['rebaked'], 'skipped': info['skipped'][:10]},
                          ensure_ascii=False))
         return 0
     if not args.zips:
@@ -314,6 +320,8 @@ def main():
             counts[status or 'unknown'] += 1
             failed.append({'zip': zpath.name, 'why': status or 'unknown'})
             continue
+        if args.clock_mode == 'original':
+            clear_acoustic_fields(row)
         canon = canon_dir / f'{pid}.json'
         if not canon.is_file():
             counts['canon_missing'] += 1
@@ -326,7 +334,8 @@ def main():
                 audio = row.get('audio_sha256')
             row['split'] = split_for(audio)
         try:
-            receipt = prepare_chart(row, canon, out, canonical_sha256=digest(canon))
+            receipt = prepare_chart(row, canon, out, canonical_sha256=digest(canon),
+                                    allow_clock_reset=args.clock_mode == 'acoustic')
         except Exception as e:                    # noqa: BLE001
             counts['target_error'] += 1
             failed.append({'zip': zpath.name, 'why': f'{type(e).__name__}: {e}'[:200]})
@@ -337,7 +346,7 @@ def main():
             print(f'[{i}/{len(files)}] ok={counts["ok"]} 失败={len(failed)} '
                   f'{i / max(el, 1e-9):.2f} 个/秒', flush=True)
 
-    manifest = write_manifest_from_db(out)
+    manifest = write_manifest_from_db(out, clock_mode=args.clock_mode)
     report = {'zips': len(files), 'elapsed_s': round(time.time() - started, 1),
               'counts': dict(counts), 'failed': failed[:200],
               'failed_total': len(failed), 'out': str(out), 'manifest': manifest}

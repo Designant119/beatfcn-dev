@@ -88,6 +88,9 @@ def main():
     assert len(selected) == plan['expected_charts']
     assert len({r['audio_sha256'] for r in selected}) == plan['expected_audio']
     assert not set(plan['excluded_evaluation_audio_sha256']) & {r['audio_sha256'] for r in selected}
+    if any(not r.get('offset_decision') or not r.get('offset') for r in selected):
+        raise ValueError('This historical acoustic audit requires frozen offset diagnostics and decisions. '
+                         'Original-clock rows have no residual to compare.')
     metadata = metadata_summary(load_manifest(str(cache)), plan['tolerance_ms'])
     records, health = [], {}
     for index, row in enumerate(selected):

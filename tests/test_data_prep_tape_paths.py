@@ -7,6 +7,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -83,7 +84,7 @@ class ManifestBackfillTests(unittest.TestCase):
         (folder / 'receipt.json').write_text(json.dumps(dict(
             chart_id=chart_id, audio_sha256='a' * 64, split='val',
             canonical_sha256=sha, mode='phira', targets_prepared=True,
-            rule=rule, files=files)), encoding='utf-8')
+            rule=rule, files=files, statistics=dict(model_shift_us=0, clock_verified=False))), encoding='utf-8')
         return canonical
 
     def _overwrite_filtered(self, values):
@@ -113,10 +114,38 @@ class ManifestBackfillTests(unittest.TestCase):
         self.assertEqual(row['audio_sha256'], 'a' * 64)
         self.assertTrue(tape.manifest_row_admitted(row))
         self.assertEqual((row['title'], row['artist'], row['audio_sec']), ('Song', 'Artist', 123.4))
-        self.assertEqual(row['offset_decision']['decision_version'], 2)
-        self.assertEqual(row['offset_decision']['action'], 'keep')
-        self.assertNotIn('agree_counts', row['offset'])
+        self.assertEqual(set(row), {'chart_id', 'source', 'native_id', 'status', 'kept', 'quarantine_reasons',
+                                    'split', 'audio_sha256', 'canonical_sha256', 'mode', 'title', 'artist',
+                                    'audio_sec', 'codec', 'audio_ext'})
+        self.assertEqual((result['clock_mode'], result['rebaked']), ('original', 0))
         self.assertTrue(row['kept'])
+
+    def test_manifest_only_ignores_acoustic_quarantine_and_protects_existing_manifest(self):
+        from scripts.ingest_phira_dataset import main
+        canonical = self.write_fixture()
+        doc = json.loads(canonical.read_text())
+        doc['diagnostics']['offset'] = dict(status='too_few_notes')
+        canonical.write_text(json.dumps(doc))
+        path = self.out / 'targets' / 'chart-folder' / 'receipt.json'
+        receipt = json.loads(path.read_text())
+        receipt['canonical_sha256'] = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        path.write_text(json.dumps(receipt))
+        args = ['--manifest-only', '--out', str(self.out)]
+        with patch('beatfcn.ingest.pipeline.apply_offset_decisions', side_effect=AssertionError), \
+                patch('beatfcn.train.full_database.prepare_chart', side_effect=AssertionError):
+            self.assertEqual(main(args), 0)
+            manifest = self.out / 'manifest' / 'charts.jsonl'
+            before = manifest.read_bytes()
+            row = json.loads(before)
+            self.assertTrue(row['kept'])
+            self.assertEqual(row['quarantine_reasons'], [])
+            self.assertNotIn('offset_decision', row)
+            self.assertNotIn('offset', row)
+            for stats in ({'model_shift_us': 40_000}, {}, {'model_shift_us': False}):
+                path.write_text(json.dumps(dict(receipt, statistics=stats)))
+                with self.assertRaisesRegex(ValueError, 'model_shift_us'):
+                    main(args + ['--clock-mode', 'original'])
+                self.assertEqual(manifest.read_bytes(), before)
 
     def test_backfill_applies_offset_decision_and_rebakes_targets(self):
         from scripts.ingest_phira_dataset import write_manifest_from_db
@@ -144,16 +173,33 @@ class ManifestBackfillTests(unittest.TestCase):
             canonical_sha256=sha, mode='phira', targets_prepared=True,
             rule=rule, files=files,
             statistics=dict(model_shift_us=0, clock_verified=False))), encoding='utf-8')
-        result = write_manifest_from_db(self.out)
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        result = write_manifest_from_db(self.out, clock_mode='original')
+        self.assertEqual((result['rows'], result['rebaked']), (1, 0))
+        self.assertEqual(before, {p.name: p.read_bytes() for p in folder.iterdir()})
+        self.assertNotIn('offset_decision', json.loads((self.out / 'manifest' / 'charts.jsonl').read_text()))
+        result = write_manifest_from_db(self.out, clock_mode='acoustic')
         self.assertEqual((result['rows'], result['rebaked']), (1, 1))
         row = json.loads((self.out / 'manifest' / 'charts.jsonl').read_text())
         self.assertEqual(row['offset_decision']['action'], 'shift')
+        self.assertEqual(row['offset_decision']['decision_version'], 2)
+        self.assertNotIn('agree_counts', row['offset'])
         self.assertEqual(row['offset_decision']['shift_ms'], 40)
         receipt = json.loads((folder / 'receipt.json').read_text())
         self.assertEqual(receipt['statistics']['model_shift_us'], 40_000)
         self.assertTrue(receipt['statistics']['clock_verified'])
         target = np.load(folder / 'filtered.npy')
         self.assertEqual(int(target[0, 0]), 1_040_000)
+        # A regular ZIP rerun reaches prepare_chart before manifest-only checks.
+        # An existing research database must be left intact in either entry point.
+        from beatfcn.train.full_database import prepare_chart
+        original = dict(chart_id='phira:123', audio_sha256='a' * 64, split='val')
+        shifted = {p.name: p.read_bytes() for p in folder.iterdir()}
+        with self.assertRaisesRegex(ValueError, 'model_shift_us=40000, expected 0'):
+            prepare_chart(original, canonical, self.out)
+        with self.assertRaisesRegex(ValueError, 'model_shift_us=40000, expected 0'):
+            write_manifest_from_db(self.out)
+        self.assertEqual(shifted, {p.name: p.read_bytes() for p in folder.iterdir()})
 
     def test_rejects_target_events_beyond_audio_clock_and_quantization_collisions(self):
         from scripts.ingest_phira_dataset import write_manifest_from_db

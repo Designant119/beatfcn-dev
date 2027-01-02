@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 from beatfcn.ingest.coverage import native_tier, phira_native_difficulty
+from beatfcn.train.data import model_shift_us
 from scripts.audit_plain_packages import package_members
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,14 +83,13 @@ def main():
                                    music_member=members['music']['path'])
                 if sha(ROOT / audio) != audio_sha:
                     raise ValueError('audio identity mismatch')
-                offset = row['offset_decision']
-                clock_shift_us = 1000 * (int(offset.get('shift_ms') or 0) + int(offset.get('c_ms') or 0))
+                clock_shift_us = model_shift_us(row, True)
                 selected.append(dict(chart_id=row['chart_id'], title=row['title'], mode=mode,
                     tier=tier, native_difficulty=value, difficulty_evidence=evidence,
                     split=row['split'], song_group=row['song_group'], audio=str(audio),
                     audio_sha256=audio_sha, declared_audio_sec=row['audio_sec'],
                     canonical=str(canon), canonical_sha256=sha(ROOT / canon), package=package,
-                    offset_decision=offset, frozen_model_shift_us=clock_shift_us,
+                    offset_decision=row.get('offset_decision'), frozen_model_shift_us=clock_shift_us,
                     measured_controls=row['measured_controls'], types=row['types'],
                     events=len(chart['events']), fakes_excluded=len(chart.get('fakes', [])),
                     feature_cache_status=row['feature_cache_status'], training_ready=row['training_ready']))

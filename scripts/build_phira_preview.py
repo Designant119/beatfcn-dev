@@ -21,6 +21,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from beatfcn.events.phira import parse_phira, load_package
+from beatfcn.ingest.clock import preview_correction_ms
 
 OUT = ROOT / 'artifacts/chart-preview-20261025/phira'
 RECORDS = ROOT / 'reports/condition_v1_benchmark/records'
@@ -114,7 +115,7 @@ def main():
         assert record['chart_id']==row['chart_id'] and record['request_kind']=='from_scratch'
     raw_events = {k:r['generated_events'] for k,r in records.items()}
     raw_events['human'] = records['latest']['truth_events']
-    correction = row['offset_decision']['c_ms']
+    correction = preview_correction_ms(row)
     versions = {k:layout(es, correction) for k,es in raw_events.items()}
     manifest = dict(title=row['title'], artist=row['artist'], duration_s=row['audio_sec'],
                     audio_sha256=audio_hash, source_clock_correction_ms=-correction,

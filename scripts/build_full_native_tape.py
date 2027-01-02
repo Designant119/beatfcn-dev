@@ -18,6 +18,7 @@ import numpy as np
 from beatfcn.audio.mert2 import SR
 from beatfcn.data_prep.tape import manifest_row_admitted
 from beatfcn.events.canonical import Event, LaneLoc, LineLoc, TYPES, build_model_view
+from beatfcn.train.data import validate_target_clock
 from beatfcn.train.same_onset_filter import RULE, cap_same_onset_mask
 from scripts.prepare_local_request_tape import requests_for_chart
 
@@ -224,6 +225,11 @@ def main():
                     return folder, None, None, dict(
                         reason=f'stale_canonical_error:{type(exc).__name__}: {exc}',
                         chart_id=receipt.get('chart_id'))
+            # Validate before de-duplication and before a cached sidecar can be reused.
+            try:
+                validate_target_clock(row, receipt)
+            except ValueError as exc:
+                return folder, None, str(exc), None
         return folder, receipt, None, None
 
     from concurrent.futures import ThreadPoolExecutor

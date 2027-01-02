@@ -27,6 +27,15 @@ class LocalCanonicalAuditTests(unittest.TestCase):
         self.assertFalse(result['training_ready'])
         self.assertFalse(result['audio_clock_verified'])
 
+    def test_original_clock_still_rejects_stale_acoustic_metadata(self):
+        doc, row = self.fixture()
+        del row['offset_decision']
+        result, events = audit_document(doc, row)
+        self.assertEqual((result['model_shift_us'], events[0].onset_us), (0, 1_000_000))
+        self.assertFalse(result['audio_clock_verified'])
+        with self.assertRaisesRegex(ValueError, 'offset-v2'):
+            audit_document(doc, dict(row, offset_decision=dict(decision_version=1)))
+
     def test_playable_fake_and_shared_event_id_fail_closed(self):
         doc, row = self.fixture()
         doc['events'][0]['fake'] = True

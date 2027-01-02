@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from beatfcn.train.data import selected_for_training, chart_from_canon, dup_only, check_stacks
 from beatfcn.events.osu_mania import parse_osu
+from beatfcn.ingest.clock import preview_correction_ms
 
 OUT = ROOT / 'artifacts/chart-preview-20261025'
 SOURCE = ROOT / 'reports/condition_v1_benchmark/records/412740394827aa998f539b5f.json'
@@ -164,7 +165,7 @@ def osu(row, events, version):
               'Tags:private-preview saved-model-timing placeholder-bpm','','[Difficulty]','HPDrainRate:5',
               'CircleSize:4','OverallDifficulty:6','ApproachRate:5','SliderMultiplier:1.4','SliderTickRate:1','',
               '[TimingPoints]','0,500,4,2,0,40,1,0','','[HitObjects]']
-    shift = row['offset_decision']['c_ms']
+    shift = preview_correction_ms(row)
     for e in sorted(events,key=lambda x:(x['onset_us'],x['location']['lane'])):
         t, end, lane = e['onset_us']//1000-shift, e['end_us']//1000-shift, e['location']['lane']
         if t < 0 or end < t:
@@ -190,7 +191,7 @@ def main():
     original_by_id={e['event_id']:e for e in original}
     manifest=dict(title=row['title'],artist=row['artist'],duration_s=row['audio_sec'],checkpoint=record['checkpoint'],
                   source_record=str(SOURCE.relative_to(ROOT)),source_sha256=hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
-                  audio_sha256=row['audio_sha256'],source_clock_correction_ms=-row['offset_decision']['c_ms'],
+                  audio_sha256=row['audio_sha256'],source_clock_correction_ms=-preview_correction_ms(row),
                   timing_type_duration_multiplicity_unchanged=True,
                   changed_lanes=sum(e['location']!=original_by_id[e['event_id']]['location'] for e in arranged),
                   original=a,arranged=b,pattern_sources=patterns[3],

@@ -47,8 +47,7 @@ def capacity_audit(manifest):
     for cid in (12870, 56053):
         row = next(r for r in manifest['rows'] if r['chart_id'] == f'phira:{cid}')
         doc = json.loads((ROOT / f'reports/phira_{cid}_canon_audit.json').read_text())
-        shift = (int(row.get('offset_decision', {}).get('shift_ms', 0)) +
-                 int(row.get('offset_decision', {}).get('c_ms', -2))) * 1000
+        shift = model_shift_us(row, True)
         chart = chart_from_canon(doc, shift)
         for kind in ('middle_holes', 'reference'):
             sample = build_request(chart, kind=kind, seed=row['benchmark_seed'], audio_id=row['audio_sha256'],

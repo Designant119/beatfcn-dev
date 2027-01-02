@@ -15,6 +15,7 @@ from beatfcn.events.canonical import (
     BpmSegment, Event, LaneLoc, LineLoc, MODE_TYPES, TimingMap,
     build_model_view, sec_to_us,
 )
+from beatfcn.ingest.clock import row_clock_mode
 from beatfcn.train.data import chart_from_canon, model_shift_us
 
 
@@ -80,8 +81,8 @@ def audit_document(doc, row):
     if (not math.isfinite(duration) or duration <= 0
             or abs(doc['audio_sec']-duration) > 1e-6):
         raise ValueError('Canonical/manifest audio duration mismatch')
-    if row.get('offset_decision', {}).get('decision_version') != 2:
-        raise ValueError('Frozen offset-v2 decision required')
+    if row_clock_mode(row) is None:
+        raise ValueError('Expected original chart timing or a frozen offset-v2 decision')
     chart = chart_from_canon(doc)
     fakes = []
     for raw in doc.get('fakes', []):

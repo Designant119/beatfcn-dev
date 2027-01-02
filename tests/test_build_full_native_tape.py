@@ -26,7 +26,7 @@ def chart(root, features, name, audio, split, mode='phira', chart_id=None):
                                   sha256=hashlib.sha256((folder/'filtered.npy').read_bytes()).hexdigest())}
     (folder/'receipt.json').write_text(json.dumps(dict(chart_id=chart_id or f'phira:{name}', audio_sha256=audio,
         split=split, mode=mode, canonical_sha256='c'*64, component='a:'+audio, rule=RULE,
-        files=files)))
+        files=files, statistics=dict(model_shift_us=0))))
     (features/audio).mkdir(exist_ok=True)
     (features/audio/'receipt.json').write_text(json.dumps(dict(metadata=dict(real_samples=10*SR))))
 
@@ -141,6 +141,38 @@ class FullNativeTapeTests(unittest.TestCase):
             self.assertEqual({row['chart_id'] for row in tape['missing_charts']},
                              {'phira:1', 'phira:2'})
             self.assertEqual(tape['charts'], [])
+
+    def test_manifest_rejects_archival_clock_before_cached_sidecar_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.targets, self.features, self.output = tmp/'t', tmp/'f', tmp/'o'
+            self.targets.mkdir()
+            self.features.mkdir()
+            audio = 'a'*64
+            canonical = tmp/'canon'/'phira'/'1.json'
+            canonical.parent.mkdir(parents=True)
+            canonical.write_text(json.dumps({'audio_sha256': audio}))
+            chart(self.targets, self.features, '1', audio, 'train')
+            path = self.targets/'1'/'receipt.json'
+            receipt = json.loads(path.read_text())
+            receipt.update(canonical_sha256=hashlib.sha256(canonical.read_bytes()).hexdigest(),
+                           statistics=dict(model_shift_us=37_000))
+            path.write_text(json.dumps(receipt))
+            manifest = tmp/'charts.jsonl'
+            row = dict(chart_id='phira:1', status='parsed', kept=True, source='phira',
+                       split='train', audio_sha256=audio)
+            manifest.write_text(json.dumps(dict(row, offset_decision=dict(
+                decision_version=2, c_ms=17, shift_ms=20))))
+            args = ['--manifest', str(manifest), '--canonical-root', str(tmp/'canon')]
+            self.run_builder(*args)
+            self.assertTrue((self.output/'phira-1-chart.json').is_file())
+            manifest.write_text(json.dumps(row))
+            result = self.run_builder(*args, check=False)
+            self.assertEqual(result.returncode, 1)
+            tape = json.loads((self.output/'tape.json').read_text())
+            self.assertFalse(tape['complete'])
+            self.assertEqual(tape['charts'], [])
+            self.assertIn('model_shift_us=37000, expected 0', tape['failures'][0]['reason'])
 
     def test_old_sidecar_without_source_signature_is_rebuilt_and_upgraded(self):
         with tempfile.TemporaryDirectory() as tmp:

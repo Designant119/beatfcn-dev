@@ -143,6 +143,7 @@ class DraftSongTests(unittest.TestCase):
         # 「压着 END 必然超限」这个场景由 test_incomplete_samples_are_never_exported... 专门验，那条用默认温度。
         with end_bias(-2.):
             r = run_main(['--model', self.model, '--audio', self.audio, '--mode', 'mania_4k', '--out-dir', out,
+                          '--clock-mode', 'acoustic',
                           '--timing', self.timing, '--device', 'cpu', '--temperature', '1.0', '--features-dir', feat],
                          extractor=mert)
         audio_sha = sha(self.audio)
@@ -203,11 +204,14 @@ class DraftSongTests(unittest.TestCase):
         for key in ('decode_s', 'mert_s', 'mel_s', 'model_load_s', 'generation_s', 'export_s', 'total_s'):
             self.assertIn(key, disk['timings'])
 
-    def test_phira_tier_preset_product_decoding_and_phira_constant(self):
+    def test_phira_tier_preset_product_decoding_and_original_clock(self):
         from beatfcn.events.phira import load_package
         out = self.out('phira')
+        manifest = self.out('charts.jsonl')
+        manifest.write_text(json.dumps(dict(chart_id='phira:1', status='parsed', source='phira', codec='mp3')))
         with end_bias(-3.):
             r = run_main(['--model', self.model, '--audio', self.audio, '--mode', 'phira', '--out-dir', out,
+                          '--manifest', manifest,
                           '--tier', 'medium', '--device', 'cpu'], extractor=FakeMert())
         self.assertTrue(r['complete'])
         self.assertTrue(r['decoding']['matches_product_default'])
@@ -220,13 +224,12 @@ class DraftSongTests(unittest.TestCase):
         self.assertTrue(all(s['charter_timing_cores'] == 0 for s in r['samples']))
         self.assertGreater(r['draft']['notes'], 0)
         self.assertFalse(r['features']['temporary'] and Path(r['features']['dir']).exists())  # temp dir removed
-        # c(phira, mp3) = -2 ms: written = model + 2 ms.
-        self.assertEqual(r['clock']['c_ms'], -2)
+        self.assertEqual((r['clock']['clock_mode'], r['clock']['c_ms']), ('original', 0))
         events = json.loads((out/'draft-events.json').read_text())['events']
         chart = load_package(r['export']['chart']['path'])
         self.assertFalse(chart.quarantined)
         self.assertEqual(sorted((e.onset_us, e.end_us, e.type) for e in chart.events),
-                         sorted((e['onset_us']+2_000, e['end_us']+2_000, e['type']) for e in events))
+                         sorted((e['onset_us'], e['end_us'], e['type']) for e in events))
 
     def test_kind_bias_is_recorded_in_decoding_receipt(self):
         out = self.out('kind-bias')
@@ -398,6 +401,26 @@ class DraftSongTests(unittest.TestCase):
 
 
 class TableTests(unittest.TestCase):
+    def test_clock_mode_manifest_and_legacy_constants(self):
+        self.assertEqual(ds.draft_clock('phira', 'pcm_s16le', 'original')['c_ms'], 0)
+        self.assertEqual(ds.draft_clock('mania_4k', 'mp3', 'original')['c_ms'], 0)
+        self.assertEqual(ds.draft_clock('phira', 'mp3', 'acoustic')['c_ms'], -2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'charts.jsonl'
+            original = dict(chart_id='phira:1', status='parsed', source='phira', codec='mp3')
+            acoustic = dict(original, offset_decision=dict(decision_version=2, c_ms=16, shift_ms=-55))
+            path.write_text(json.dumps(original))
+            with self.assertRaisesRegex(ValueError, 'clock-mode'):
+                ds.manifest_constants(path, 'acoustic')
+            path.write_text(json.dumps(acoustic))
+            constants = ds.manifest_constants(path, 'acoustic')
+            self.assertEqual(ds.draft_clock('phira', 'mp3', 'acoustic', constants)['c_ms'], 16)
+            with self.assertRaisesRegex(ValueError, 'No acoustic manifest constant'):
+                ds.draft_clock('phira', 'vorbis', 'acoustic', constants)
+            path.write_text(json.dumps(original)+'\n'+json.dumps(acoustic))
+            with self.assertRaisesRegex(ValueError, 'clock-mode'):
+                ds.manifest_constants(path, 'original')
+
     def test_codec_constants_match_the_database_table(self):
         stats = ROOT/ds.CODEC_TABLE_SOURCE['path']
         if not stats.is_file():

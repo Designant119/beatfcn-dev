@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 from beatfcn.events.canonical import Event, LaneLoc, MODE_TYPES
 from beatfcn.events.requests import build_request
+from beatfcn.ingest.clock import row_clock_mode
 from beatfcn.model.benchmark import VERSION, audio_features, capability_metrics, scorecard, metric_source_sha256
 from beatfcn.train.data import Corpus, selected_for_training
 
@@ -29,16 +30,29 @@ def read_rows(path):
 
 def eligible(row):
     return (row.get('kept') and selected_for_training(row) and row.get('mode') in MODE_TYPES
-            and row.get('offset_decision', {}).get('decision_version') == 2 and row.get('audio_sec', 0) >= 20)
+            and row_clock_mode(row) is not None and row.get('audio_sec', 0) >= 20)
 
 
-def select_rows(rows, count, seed):
+def select_rows(rows, count, seed, *, root=None):
     """Round robin over mode and density bands, audio hash disjoint across BOTH modes."""
     if count <= 0:
         raise ValueError('song count must be positive')
+    if len({row_clock_mode(r) for r in rows}) > 1:
+        raise ValueError('Cannot combine different target clocks in one benchmark')
     pools = {}
     for row in sorted(rows, key=lambda r: digest([seed, r['chart_id']])):
-        density = row['n_events'] / row['audio_sec']
+        # The compact Phira manifest omits the event count. Recover the same
+        # pre-filter count from its hash-bound canonical file for stratification.
+        count_events = row.get('n_events')
+        if count_events is None:
+            if root is None:
+                raise ValueError('Compact manifest rows require a corpus root for canonical counts')
+            path = root / 'canon' / row['source'] / (row['native_id'] + '.json')
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != row.get('canonical_sha256'):
+                raise ValueError(f'Canonical hash mismatch for {path}')
+            count_events = len(json.loads(raw)['events'])
+        density = count_events / row['audio_sec']
         band = 'density_lt2' if density < 2 else 'density_2to5' if density < 5 else 'density_ge5'
         pools.setdefault((row['mode'], band), []).append({**row, 'benchmark_stratum': band})
     chosen, seen = [], set()
@@ -58,7 +72,8 @@ def select_rows(rows, count, seed):
 def freeze(args):
     rows = read_rows(args.rows)
     # Validation is the iterative development suite; test split stays sealed.
-    chosen = select_rows([r for r in rows if eligible(r) and r.get('split') == 'val'], args.songs, args.seed)
+    chosen = select_rows([r for r in rows if eligible(r) and r.get('split') == 'val'], args.songs, args.seed,
+                         root=Path(args.rows).parent.parent)
     if len(chosen) != args.songs:
         raise ValueError(f'only {len(chosen)} eligible distinct held-out audio files')
     chosen = [{**r, 'benchmark_seed':args.seed+i} for i, r in enumerate(chosen)]
@@ -66,7 +81,8 @@ def freeze(args):
                'seed': args.seed, 'source_rows_sha256': digest(rows), 'rows_sha256': digest(chosen),
                'request_kinds': ['from_scratch', 'middle_holes', 'reference'],
                'controls': 'allowed_types_only; explicit density conditions are a separate paired suite',
-               'audio_clock': 'Corpus.model_shift_us with frozen offset-v2; no generated-chart alignment fit',
+               'audio_clock': ('Original chart timing, zero model shift' if row_clock_mode(chosen[0]) == 'original'
+                               else 'Corpus.model_shift_us with frozen offset-v2; no generated-chart alignment fit'),
                'requests': [{'chart_id':r['chart_id'], 'song':r['audio_sha256'], 'mode':r['mode'],
                              'kind':kind, 'seed':args.seed+i, 'stratum':r['benchmark_stratum']}
                             for i, r in enumerate(chosen) for kind in ('from_scratch', 'middle_holes', 'reference')],
@@ -82,7 +98,7 @@ def sanity(args):
     available = [r for r in rows if eligible(r) and
                  (root / 'canon' / r['source'] / f"{r['native_id']}.json").exists() and
                  (root / 'mel10' / f"{r['audio_sha256']}.npy").exists()]
-    chosen = select_rows(available, args.songs, args.seed)
+    chosen = select_rows(available, args.songs, args.seed, root=root)
     corpus = Corpus(root=str(root))
     corpus.train_rows(chosen)
     records, failures = [], []

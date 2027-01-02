@@ -16,10 +16,8 @@ Every stage reuses the database / benchmark code; nothing here re-implements a m
                  --tier (train-median heads/s of the tier, charter_difficulty_preset) or --density
                  (charter_intent_density), --timing (charter_timing_input beat features; config.beat_features models).
   5. aggregation scripts.run_workflow_benchmark.consensus_draft (D6: 30 ms onset clusters, majority vote).
-  6. export      scripts.run_workflow_benchmark.export_song on the PLAYBACK clock: written time = model time - c,
-                 c = the database's per-(source, codec) constant (osu: mp3/ogg +14 ms; Phira: mp3 -2, ogg +10 ms,
-                 ...). With --timing the chart's [TimingPoints] block is written verbatim (it already is on the
-                 playback clock) and the model sees it shifted by +c.
+  6. export      Original chart timing by default, including --timing beat inputs.
+                 Only --clock-mode acoustic applies a codec constant (+c to the beat grid, -c at export).
   7. receipts    <out-dir>/draft-receipt.json (decoding settings, model sha256, feature identity, clock shift,
                  timings) and <out-dir>/draft-events.json (the draft on the model clock).
 
@@ -61,6 +59,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import scripts.run_workflow_benchmark as wb  # noqa: E402
+from beatfcn.ingest.clock import CLOCK_MODES, preview_correction_ms, row_clock_mode  # noqa: E402
 from beatfcn.model import features as FE  # noqa: E402
 
 SCHEMA = 'beatfcn.draft-song.v1'
@@ -163,6 +162,43 @@ def tool_version(name):
 
 
 # ------------------------------------------------------------------ clock
+def manifest_constants(path, clock_mode):
+    """Check the requested clock before extraction. Never infer it from an audio codec."""
+    constants = {}
+    parsed = 0
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get('status') != 'parsed':
+                continue
+            parsed += 1
+            if row_clock_mode(row) != clock_mode:
+                raise ValueError(f"{row['chart_id']}: manifest disagrees with --clock-mode {clock_mode}")
+            if clock_mode == 'acoustic':
+                key = row['source'], row['codec']
+                value = preview_correction_ms(row)
+                if constants.setdefault(key, value) != value:
+                    raise ValueError(f'Inconsistent manifest codec constants for {key}')
+    if not parsed:
+        raise ValueError('Clock manifest has no parsed charts')
+    return constants
+
+
+def draft_clock(mode, codec, clock_mode, constants=None):
+    source = PLATFORM_SOURCE[mode]
+    if clock_mode == 'original':
+        return dict(source=source, codec=codec, c_ms=0, basis='original chart timing')
+    if clock_mode != 'acoustic':
+        raise ValueError(f'Unknown clock mode {clock_mode!r}')
+    if constants is None:
+        return codec_constant(mode, codec)
+    if (source, codec) not in constants:
+        raise ValueError(f'No acoustic manifest constant for {source}/{codec}')
+    return dict(source=source, codec=codec, c_ms=constants[source, codec], basis='manifest')
+
+
 def codec_constant(mode, codec, override_ms=None):
     """Model clock -> playback clock for an export to ``mode``'s platform with audio ``codec``."""
     source = PLATFORM_SOURCE[mode]
@@ -841,6 +877,10 @@ def parse_args(argv=None):
     p.add_argument('--out-dir', type=Path, required=True)
     p.add_argument('--model', type=Path, help='exported model (scripts/export_final_model.py) or training checkpoint')
     p.add_argument('--mode', choices=MODES)
+    p.add_argument('--clock-mode', choices=CLOCK_MODES, default='original',
+                   help='Use original chart times by default. Acoustic mode uses --manifest constants '
+                        'or the historical codec table when no manifest is supplied.')
+    p.add_argument('--manifest', type=Path, help='Verify --clock-mode against the training manifest/charts.jsonl')
     p.add_argument('--phrase-bounds', choices=('none', 'mert', 'auto'), default='auto',
                    help='cut cores at MERT/Foole phrase boundaries instead of every CORE_US '
                         '(uses the stored L12/L23 features; one core per phrase). auto = mert when '
@@ -946,6 +986,7 @@ def code_identity():
 def run(args, *, extractor=None, decoder=None):
     """Execute one draft (or extraction) and return the receipt; ``extractor`` / ``decoder`` are injectable."""
     started = time.monotonic()
+    constants = manifest_constants(args.manifest, args.clock_mode) if args.manifest else None
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     receipt_path = out/'draft-receipt.json'
@@ -1017,17 +1058,17 @@ def run(args, *, extractor=None, decoder=None):
         features = open_features(features_dir, audio_sha, stats, request_window=request_window)
         duration_us = int(features.records[audio_sha]['duration_us'])
         receipt['audio']['duration_us'] = duration_us
-        clock = codec_constant(args.mode, codec, None)
+        clock = draft_clock(args.mode, codec, args.clock_mode, constants)
         shift_us = clock['c_ms']*1000
-        receipt['clock'] = dict(clock, shift_us=shift_us,
-                                model_clock='decoded-audio clock (ffmpeg 24 kHz mono); database targets = raw chart '
-                                            'time + model_shift_us (offset decision + c)',
-                                rule='written (playback) time = model time - c; a new song has no offset decision, '
-                                     'so the per-chart residual shift is 0')
+        receipt['clock'] = dict(clock, clock_mode=args.clock_mode, shift_us=shift_us,
+                                manifest=str(args.manifest) if args.manifest else None,
+                                model_clock='decoded-audio clock (ffmpeg 24 kHz mono)',
+                                rule='written time = model time' if args.clock_mode == 'original'
+                                else 'written time = model time - c')
         timing, timing_provider = None, None
         if args.timing:
             timing = read_timing(args.timing)
-            beat_clock = codec_constant('mania_4k', codec, None)  # the .osu's own platform
+            beat_clock = draft_clock('mania_4k', codec, args.clock_mode, constants)
             beat = dict(used=False, shift_us=beat_clock['c_ms']*1000, clock=beat_clock,
                         meter_source=timing['meter_source'])
             if not getattr(model.c, 'beat_features', False):
@@ -1222,8 +1263,7 @@ def run(args, *, extractor=None, decoder=None):
                                     title=audio_path.stem, artist='unknown', version=version,
                                     timing_points=timing['red_points'] if timing and args.mode == 'mania_4k' else None,
                                     clock_shift_us=shift_us,
-                                    clock_source=f"database constant c({clock['source']}, {codec}) = {clock['c_ms']} ms "
-                                                 f"[{clock['basis']}]")
+                                    clock_source=f"{clock['basis']} ({clock['source']}, {codec}) = {clock['c_ms']} ms")
         if export.get('failed'):
             raise SystemExit('Export failed: ' + export['failed'])
         if args.mode == 'phira' and timing is not None:

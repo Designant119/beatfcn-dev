@@ -1,7 +1,7 @@
 """Corpus access for training/probes: manifest rows, canon charts, song caches (DATA_RULES §6).
 
-Model-view time = native time + offset_decision.shift_ms + the per-(source,codec) constant c
-(DATA_RULES v2: osu c = +14 ms for both mp3 and vorbis, Phira -2..-6 ms; export subtracts c).
+Original-clock rows use native chart time. Acoustic research rows additionally
+apply offset_decision.shift_ms and optionally the per-(source,codec) constant c.
 Native charts on the Volume are never modified. Charts whose shifted events leave the audio
 are skipped by the request builder rather than clipped.
 """
@@ -36,8 +36,12 @@ def load_manifest(root=DATA, split=None, kept_only=True, select=True, dup_collap
         for line in f:
             r = json.loads(line)
             if require_offset_version is not None and r.get('status') == 'parsed':
-                if r.get('offset_decision', {}).get('decision_version', 1) != require_offset_version:
-                    raise ValueError('stale offset decisions: migrate the manifest before starting a new training baseline')
+                if 'offset_decision' not in r:
+                    raise ValueError(f"{r.get('chart_id')}: require_offset_version={require_offset_version} "
+                                     "requires acoustic decisions. For original-clock data omit this option.")
+                decision = r['offset_decision']
+                if not isinstance(decision, dict) or decision.get('decision_version', 1) != require_offset_version:
+                    raise ValueError(f"{r.get('chart_id')}: stale offset decisions, expected version {require_offset_version}")
             if kept_only and not r.get('kept') and not (dup_collapse and dup_only(r)):
                 continue
             if split and r.get('split') != split:
@@ -125,6 +129,20 @@ def model_shift_us(row, apply_codec_constant=False) -> int:
     d = row.get('offset_decision') or {}
     ms = int(d.get('shift_ms') or 0) + (int(d.get('c_ms') or 0) if apply_codec_constant else 0)
     return ms * 1000
+
+
+def validate_target_clock(row, receipt):
+    """Reject missing or inconsistent clock evidence before admitting cached arrays."""
+    if 'offset_decision' in row:
+        decision = row['offset_decision']
+        if not isinstance(decision, dict) or any(type(decision.get(k)) is not int for k in ('shift_ms', 'c_ms')):
+            raise ValueError(f"{row['chart_id']}: incomplete offset_decision")
+    expected = model_shift_us(row, True)
+    stats = receipt.get('statistics')
+    actual = stats.get('model_shift_us') if isinstance(stats, dict) else None
+    if type(actual) is not int or actual != expected:
+        raise ValueError(f"{row['chart_id']}: receipt statistics.model_shift_us={actual!r}, "
+                         f"expected {expected}. Use matching targets and manifest.")
 
 
 def check_stacks(events, max_stack=None):
